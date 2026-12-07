@@ -127,9 +127,15 @@ def main():
                 packed = archive.extract('libs/arm64-v8a/' + lib, temp)
                 if allocated_sections(Path(packed)) != allocated_sections(native / lib):
                     raise ValueError(f'Packaged native code differs from phone build: {lib}')
-        dest = PHONE / 'outputs' / f'chromium-phone-{identity["versionName"]}-arm64-{kind}.hap'
-        copy(hap, dest)
+        dest = PHONE / 'outputs' / f'Chromium_phone_{kind}.hap'
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=dest.parent) as stage:
+            staged = Path(stage) / dest.name
+            shutil.copy2(hap, staged)
+            staged.replace(dest)
         print(dest, flush=True)
+    if not args.build_profile:
+        (PHONE / 'outputs/Chromium_phone_signed.hap').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

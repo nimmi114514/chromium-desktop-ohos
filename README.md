@@ -133,16 +133,17 @@ bash scripts/prepare_chromium_runtime.sh \
 
 ### 4. 安装
 
-签名包生成在本工程的：
+桌面版构建产物位于仓库根目录的 `outputs/`。配置签名后会同时生成两个文件。
 
 ```text
-chromium/build/default/outputs/default/chromium-default-signed.hap
+outputs/Chromium_desktop_unsigned.hap
+outputs/Chromium_desktop_signed.hap
 ```
 
 使用 DevEco Studio SDK 提供的 `hdc` 安装和启动：
 
 ```sh
-hdc install -r chromium/build/default/outputs/default/chromium-default-signed.hap
+hdc install -r outputs/Chromium_desktop_signed.hap
 hdc shell aa start -a EntryAbility -b com.example.ohos.chromium
 ```
 

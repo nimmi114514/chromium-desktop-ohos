@@ -19,11 +19,11 @@ python3 phone/build.py
 
 脚本在 WSL 的私有 overlayfs 挂载中应用 `native/phone-ui.patch` 并增量编译。HAP 构建从桌面 1.0.7 提取共用源码到 `phone/build/project`，在该副本中应用 `native/phone-hap.patch`，再用 Windows DevEco Studio 26 打包。只修改 ArkTS 后可运行 `python3 phone/build.py --reuse-phone-engine`。
 
-默认产物为 `phone/outputs/chromium-phone-1.0.7-arm64-unsigned.hap`。若已有与手机包名匹配的本机签名配置，可复用上一步编译的手机内核，生成签名包并安装：
+默认产物为 `phone/outputs/Chromium_phone_unsigned.hap`。若已有与手机包名匹配的本机签名配置，可复用上一步编译的手机内核，生成签名包并安装：
 
 ```sh
 python3 phone/build.py --reuse-phone-engine --build-profile /path/to/build-profile.json5
-hdc install -r phone/outputs/chromium-phone-1.0.7-arm64-signed.hap
+hdc install -r phone/outputs/Chromium_phone_signed.hap
 ```
 
 ## 运行限制
