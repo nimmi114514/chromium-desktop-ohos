@@ -85,6 +85,7 @@ def main():
                        ('ets/PhoneLibrary.ets', 'chromium/src/main/ets/pages/PhoneLibrary.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
+    shutil.copytree(PHONE / 'app-resources', project / 'AppScope/resources', dirs_exist_ok=True)
     shutil.copytree(PHONE / 'resources', project / 'chromium/src/main/resources', dirs_exist_ok=True)
     pages = project / 'chromium/src/main/resources/base/profile/main_pages.json'
     shared_pages = json.loads(pages.read_text())['src']

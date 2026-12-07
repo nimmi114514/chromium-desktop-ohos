@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:phone_launcher_background",
+    "foreground": "$media:phone_launcher_foreground"
+  }
+}

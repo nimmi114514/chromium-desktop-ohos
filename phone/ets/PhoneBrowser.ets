@@ -1,4 +1,5 @@
 import { picker } from '@kit.CoreFileKit';
+import { VERSION_NAME } from 'BuildProfile';
 import { pickPhoneUpload, uploadMediaTypes } from 'web_engine/src/main/ets/utils/PhoneUpload';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -184,6 +185,7 @@ interface BrowserState extends PhoneSiteDetails {
   signinWebTab?: number;
   navigationTab?: number;
   showStartPage?: boolean;
+  startupContentReady?: boolean;
   webDocument?: boolean;
   loadProgress?: number;
   leavePhoneWindow?: boolean;
@@ -284,7 +286,7 @@ function receiveState(widget: number, json: string): void {
   listeners.get(widget)?.(JSON.parse(json) as BrowserState);
 }
 
-PersistentStorage.persistProp('phoneRegularStartedAtHome', true);
+PersistentStorage.persistProp('phoneRegularLaunchSurface', 'home');
 PersistentStorage.persistProp('phoneLastSearchEngine', '');
 PersistentStorage.persistProp('phoneBackdrop', '');
 PersistentStorage.persistProp('phoneCompletedSigninWelcome', false);
@@ -415,7 +417,8 @@ struct PhoneNativeSelection {
 struct PhoneBrowser {
   @LocalStorageLink('xcomponentId') windowId: string = '';
   @LocalStorageLink('startUri') launchUri: string = '';
-  @StorageLink('phoneRegularStartedAtHome') lastRegularHome: boolean = true;
+  @StorageLink('phoneRegularLaunchSurface') lastRegularSurface: string = 'home';
+  @State private restoringWebPage: boolean = false;
   @StorageLink('phoneLastSearchEngine') lastSearchEngine: string = '';
   @StorageLink('phoneBackdrop') savedBackdrop: string = '';
   @State private mountingEngine: boolean = false;
@@ -647,7 +650,11 @@ struct PhoneBrowser {
   private useNodes: boolean = this.nativeContext.IsSupportNodeHandleFeature();
 
   aboutToAppear(): void {
-    this.showStartPage = this.lastRegularHome && !this.launchUri;
+    const external = !!this.launchUri && !this.isStart(this.launchUri);
+    this.emptyRegularHub = !external && this.lastRegularSurface === 'hub';
+    this.tabSheet = this.emptyRegularHub;
+    this.showStartPage = !external && this.lastRegularSurface === 'home';
+    this.restoringWebPage = !this.showStartPage && !this.emptyRegularHub;
     this.engine = this.lastSearchEngine;
     if (!this.savedBackdrop && (!this.welcomeDone || this.backgroundName || this.colorName)) {
       this.savedBackdrop = '{}';
@@ -966,9 +973,10 @@ struct PhoneBrowser {
       this.regularTabs = state.tabs;
       if (this.awaitingRestore && state.regularModelReady) {
         this.awaitingRestore = false;
+        this.restoringWebPage = !state.emptyOverview && !(state.showStartPage ?? this.showStartPage);
         this.maybeOfferNotifications();
       }
-      if (!this.privateMode) { this.presentRegular(state); }
+      if (!this.privateMode && !this.awaitingRestore) { this.presentRegular(state); }
       if (!this.awaitingRestore && this.earlyCommand) {
         const cmd = this.earlyCommand;
         this.earlyCommand = '';
@@ -990,6 +998,8 @@ struct PhoneBrowser {
   private presentRegular(state: BrowserState): void {
     this.desktopSite = !!state.desktopSite;
     if (state.emptyOverview) {
+      this.restoringWebPage = false;
+      if (this.lastRegularSurface !== 'hub') { this.lastRegularSurface = 'hub'; }
       if (!this.emptyRegularHub) {
         this.resetTabMotion();
         this.dismissSiteDialogs();
@@ -1047,8 +1057,12 @@ struct PhoneBrowser {
   private updateNavigation(state: BrowserState): void {
     if (this.awaitingRestore) { return; }
     this.regularWebDocument = !!state.webDocument;
-    this.showStartPage = !!state.showStartPage;
-    if (this.lastRegularHome !== this.showStartPage) { this.lastRegularHome = this.showStartPage; }
+    if (state.showStartPage !== undefined) {
+      this.showStartPage = state.showStartPage;
+      const surface = this.showStartPage ? 'home' : 'web';
+      if (this.lastRegularSurface !== surface) { this.lastRegularSurface = surface; }
+    }
+    if (this.showStartPage || state.startupContentReady) { this.restoringWebPage = false; }
     this.loading = !!state.loading;
     this.loadProgress = state.loadProgress ?? -1;
   }
@@ -1266,6 +1280,7 @@ struct PhoneBrowser {
 
   onPageHide(): void {
     this.finishClosures();
+    if (!this.awaitingRestore) { this.send('saveRegular'); }
     this.pageVisible = false;
     this.onKeyboardDidHide();
     this.dismissSiteDialogs();
@@ -3057,7 +3072,8 @@ struct PhoneBrowser {
       title: this.hubPrivate ? '要关闭所有无痕式标签页吗？' : '关闭所有标签页？', message: '将关闭 ' + this.hubTabs().length + ' 个标签页。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '关闭所有标签页', action: () => {
-        if (this.hubPrivate && this.privateMode) { this.changeModel(false, 'tabs', true); }
+        if (!this.hubPrivate) { this.send('stagePhoneCloseAll'); }
+        else if (this.privateMode) { this.changeModel(false, 'tabs', true); }
         else { this.hubCommand({ command: 'close', ids: this.hubTabs().map((t: PhoneTab) => t.id) }); }
       } }
     });
@@ -4344,7 +4360,8 @@ struct PhoneBrowser {
         } else if (name === '首页') {
           this.homeSettings()
         } else if (name === '关于 Chromium') {
-          PreferenceValue({ label: '应用版本', detail: 'Chromium 158.0.8116.0' })
+          PreferenceValue({ label: '应用版本', detail: VERSION_NAME })
+          PreferenceValue({ label: '内核版本', detail: 'Chromium 158.0.8116.0' })
           PreferenceValue({ label: '操作系统', detail: deviceInfo.osFullName })
           PreferenceRow({ label: '法律信息', summary: '开源许可和服务条款',
             open: () => this.openPreference('法律信息') })
@@ -4664,6 +4681,12 @@ struct PhoneBrowser {
         }.width('100%').height('100%').padding({top:this.topInset})
         if (this.showStartPage) {
           if (this.privateMode) { this.privateStartPage() } else { this.startPage() }
+        } else if (this.restoringWebPage && !this.privateMode && !this.signinStage) {
+          Column() {
+            LoadingProgress().width(32).height(32).color($r('app.color.phone_accent'))
+              .accessibilityText('正在恢复标签页')
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+            .backgroundColor($r('app.color.phone_toolbar')).hitTestBehavior(HitTestMode.None)
         }
       }.id('phoneTabSurface').width('100%').height('100%')
         .translate({ x: this.toolbarDragX * 0.72, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })

@@ -34,7 +34,7 @@
    if (param.type == CommandType::kGetWidget) {
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,179 @@
+@@ -2,17 +2,181 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -193,6 +193,8 @@
 +#include "base/strings/utf_string_conversions.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "components/sessions/core/session_constants.h"
 +#include "components/tabs/public/tab_interface.h"
 +#include "components/tabs/public/tab_group.h"
 +#include "chrome/browser/ui/tabs/tab_group_model.h"
@@ -214,7 +216,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +189,22 @@
+@@ -27,10 +191,22 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -237,7 +239,7 @@
  
  using namespace ohos::adapter;
  
-@@ -53,6 +227,2923 @@
+@@ -53,6 +229,3076 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -775,11 +777,17 @@
 +void SetPhoneNavigationState(content::WebContents* contents, base::DictValue& state) {
 +  const auto* pending = contents->GetController().GetPendingEntry();
 +  state.Set("webDocument", contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
-+  state.Set("showStartPage", PhoneStartPage(contents->GetLastCommittedURL()) &&
-+      (!pending || PhoneStartPage(pending->GetVirtualURL())));
++  const auto* entry = pending ? pending : contents->GetController().GetLastCommittedEntry();
++  if (entry && !entry->IsInitialEntry())
++    state.Set("showStartPage", PhoneStartPage(entry->GetVirtualURL()) || PhoneStartPage(entry->GetURL()));
++  state.Set("startupContentReady", contents->CompletedFirstVisuallyNonEmptyPaint() ||
++      (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
++       !contents->GetController().GetLastCommittedEntry()->IsInitialEntry()));
 +  state.Set("loading", contents->IsLoading());
 +  state.Set("loadProgress", contents->ShouldShowLoadingUI() ? contents->GetLoadProgress() : -1.0);
 +}
++
++void SchedulePhoneNavigationSave(content::WebContents* contents);
 +
 +class PhonePageColors : public content::WebContentsObserver,
 +                        public content::OhosPhoneRefreshClient {
@@ -818,8 +826,13 @@
 +    EndPull(false);
 +    PublishNavigation();
 +  }
++  void NavigationEntryCommitted(const content::LoadCommittedDetails&) override {
++    SchedulePhoneNavigationSave(web_contents());
++  }
++  void NavigationEntriesDeleted() override { SchedulePhoneNavigationSave(web_contents()); }
 +  void DidStartLoading() override { PublishNavigation(); }
 +  void DidStopLoading() override { PublishNavigation(); }
++  void DidFirstVisuallyNonEmptyPaint() override { PublishNavigation(); }
 +  void LoadProgressChanged(double) override { PublishNavigation(); }
 +  void OnBackgroundColorChanged() override {
 +    base::DictValue state;
@@ -1636,7 +1649,8 @@
 +// travel exclusively through an anonymous memory region during a mode change.
 +base::SequencedTaskRunner* PhoneSessionRunner() {
 +  static const base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
-+      base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock(), base::TaskPriority::USER_VISIBLE}));
++      base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++          base::TaskShutdownBehavior::BLOCK_SHUTDOWN}));
 +  return runner->get();
 +}
 +constexpr size_t kPhoneSessionLimit = 32 * 1024 * 1024;
@@ -1647,10 +1661,39 @@
 +
 +// Keep the WebContents in its original slot until the undo bar is resolved.
 +// Tab handles, navigation entries, groups and live form state survive an undo.
-+struct PhonePendingClose : public base::SupportsUserData::Data {
++// Keep the native window alive while the phone hub has no tabs. Attach the
++// marker to our own WebContents so a website cannot hide a tab by navigating.
++const char kEmptyPhoneHubSlot = 0;
++bool IsEmptyPhoneHubSlot(content::WebContents* contents) {
++  return contents && contents->GetUserData(&kEmptyPhoneHubSlot);
++}
++
++void CancelPhoneClose(base::WeakPtr<BrowserWindowInterface> browser,
++                      base::WeakPtr<content::WebContents> tab);
++
++struct PhonePendingClose : public base::SupportsUserData::Data,
++                           public content::WebContentsObserver {
 +  static inline const char kKey = 0;
-+  explicit PhonePendingClose(bool muted) : was_muted(muted) {}
++  PhonePendingClose(BrowserWindowInterface* window, content::WebContents* tab)
++      : WebContentsObserver(tab), browser(window->GetWeakPtr()), was_muted(tab->IsAudioMuted()) {}
++
++  void BeforeUnloadFired(bool proceed) override {
++    if (!proceed) CloseCancelled();
++  }
++  void BeforeUnloadDialogCancelled() override { CloseCancelled(); }
++
++  void CloseCancelled() {
++    if (!committing || cancellation_posted) return;
++    cancellation_posted = true;
++    // The model can still be inside CloseTabs. Restore selection after it returns.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(
++        &CancelPhoneClose, browser, web_contents()->GetWeakPtr()));
++  }
++
++  const base::WeakPtr<BrowserWindowInterface> browser;
 +  const bool was_muted;
++  bool committing = false;
++  bool cancellation_posted = false;
 +};
 +
 +PhonePendingClose* PendingPhoneClose(content::WebContents* tab) {
@@ -1660,11 +1703,14 @@
 +std::unique_ptr<base::Pickle> SnapshotPhoneTabs(BrowserWindowInterface* browser) {
 +  auto* tabs = browser->GetTabStripModel();
 +  auto checkpoint = std::make_unique<base::Pickle>();
-+  checkpoint->WriteInt(2);
++  checkpoint->WriteInt(3);
 +  std::vector<int> visible;
 +  int active = 0;
 +  for (int i = 0; i < tabs->count(); ++i) {
-+    if (PendingPhoneClose(tabs->GetWebContentsAt(i)))
++    auto* contents = tabs->GetWebContentsAt(i);
++    auto* signin = DiceTabHelper::FromWebContents(contents);
++    if (PendingPhoneClose(contents) || IsEmptyPhoneHubSlot(contents) ||
++        (signin && signin->IsChromeSigninPage()))
 +      continue;
 +    if (i == tabs->active_index())
 +      active = static_cast<int>(visible.size());
@@ -1672,7 +1718,7 @@
 +  }
 +  checkpoint->WriteInt(static_cast<int>(visible.size()));
 +  checkpoint->WriteInt(active);
-+  bool valid = !visible.empty() && visible.size() <= 8192;
++  bool valid = visible.size() <= 8192;
 +  for (int i : visible) {
 +    if (!valid)
 +      break;
@@ -1682,12 +1728,19 @@
 +    checkpoint->WriteString(group ? group->ToString() : "");
 +    checkpoint->WriteString16(group ? tabs->group_model()->GetTabGroup(*group)->visual_data()->title() : std::u16string());
 +    checkpoint->WriteBool(tabs->IsTabPinned(i));
-+    const int count = navigation.GetEntryCount();
++    const int current = navigation.GetLastCommittedEntryIndex();
++    const int first = std::max(0, current - sessions::gMaxPersistNavigationCount);
++    const int end = std::min(navigation.GetEntryCount(), current + sessions::gMaxPersistNavigationCount + 1);
++    const bool initial = navigation.GetLastCommittedEntry()->IsInitialEntry();
++    auto* visible_entry = navigation.GetVisibleEntry();
++    const bool save_pending = initial && visible_entry && !visible_entry->IsInitialEntry();
++    const int count = initial ? (save_pending ? 1 : 0) : end - first;
 +    checkpoint->WriteInt(count);
-+    checkpoint->WriteInt(navigation.GetLastCommittedEntryIndex());
++    checkpoint->WriteInt(initial ? 0 : current - first);
 +    for (int n = 0; n < count; ++n) {
++      auto* item = save_pending ? visible_entry : navigation.GetEntryAtIndex(first + n);
 +      base::Pickle entry;
-+      sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(n, navigation.GetEntryAtIndex(n)).WriteToPickle(64 * 1024, &entry);
++      sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(n, item).WriteToPickle(64 * 1024, &entry);
 +      checkpoint->WriteString(entry.AsStringView());
 +      if (checkpoint->AsBytes().size() > kPhoneSessionLimit) { valid = false; break; }
 +    }
@@ -1718,24 +1771,18 @@
 +  std::u16string title;
 +};
 +
-+void ClearPhoneCheckpoint(Profile* profile) {
-+  if (profile->IsOffTheRecord()) return;
-+  PhoneSessionRunner()->PostTask(FROM_HERE, base::BindOnce([](base::FilePath file) {
-+    base::DeleteFile(file);
-+  }, PhoneSessionFile(profile)));
-+}
-+
 +bool RestorePhoneTabs(base::WeakPtr<BrowserWindowInterface> window, std::string_view bytes, int preferred_handle) {
 +  if (!window || bytes.empty()) return false;
 +  auto it = base::PickleIterator::WithData(base::as_byte_span(bytes));
 +  int version, count, selected;
-+  if (!it.ReadInt(&version) || (version != 1 && version != 2) || !it.ReadInt(&count) || count < 1 ||
-+      count > 8192 || !it.ReadInt(&selected) || selected < 0 || selected >= count) return false;
++  if (!it.ReadInt(&version) || (version < 1 || version > 3) || !it.ReadInt(&count) ||
++      count < (version < 3 ? 1 : 0) || count > 8192 || !it.ReadInt(&selected) ||
++      selected < 0 || selected >= std::max(1, count)) return false;
 +  std::vector<std::unique_ptr<PhoneRestoredTab>> entries;
 +  for (int i = 0; i < count; ++i) {
 +    auto row = std::make_unique<PhoneRestoredTab>();
 +    int nav_count;
-+    if (version == 2 && !it.ReadInt(&row->previous_handle)) return false;
++    if (version >= 2 && !it.ReadInt(&row->previous_handle)) return false;
 +    if (!it.ReadString(&row->group) || !it.ReadString16(&row->title) || !it.ReadBool(&row->tab.pinned) ||
 +        !it.ReadInt(&nav_count) || nav_count < 0 || nav_count > 4096 ||
 +        !it.ReadInt(&row->tab.current_navigation_index)) return false;
@@ -1751,9 +1798,21 @@
 +  auto* tabs = window->GetTabStripModel();
 +  auto* startup = tabs->GetActiveWebContents();
 +
++  if (!startup) return false;
 +  const GURL& startup_url = startup->GetVisibleURL();
++  const auto* pending = startup->GetController().GetPendingEntry();
 +  const bool replace_blank = tabs->count() == 1 &&
-+      (startup_url.is_empty() || startup_url.IsAboutBlank() || PhoneStartPage(startup_url));
++      (!pending || PhoneStartPage(pending->GetVirtualURL()) || pending->GetVirtualURL() == GURL("about:blank")) &&
++      (startup_url.is_empty() || startup_url == GURL("about:blank") || PhoneStartPage(startup_url));
++  if (!window->GetProfile()->IsOffTheRecord()) {
++    LOG(INFO) << "Phone tab session restore: saved=" << count << " selected=" << selected
++              << " startup_tabs=" << tabs->count() << " replace_startup=" << replace_blank;
++  }
++  if (count == 0) {
++    if (replace_blank)
++      startup->SetUserData(&kEmptyPhoneHubSlot, std::make_unique<base::SupportsUserData::Data>());
++    return true;
++  }
 +  std::map<std::string, std::vector<int>> groups;
 +  std::map<std::string, std::u16string> titles;
 +  std::vector<content::WebContents*> restored;
@@ -1774,7 +1833,13 @@
 +    restored.push_back(tab);
 +    if (!entry->group.empty() && !entry->tab.pinned) titles[entry->group] = entry->title;
 +  }
-+  if (replace_blank) CloseWebContents(window.get(), startup, false);
++  // Select the saved tab before removing the placeholder. Otherwise closing
++  // the active placeholder first can start loading an unrelated background tab.
++  if (replace_blank) {
++    tabs->ActivateTabAt(tabs->GetIndexOfWebContents(restored[selected]));
++    CloseWebContents(window.get(), startup, false);
++    restored[selected]->GetController().LoadIfNecessary();
++  }
 +  for (int i = 0; i < count; ++i)
 +    if (titles.contains(entries[i]->group)) groups[entries[i]->group].push_back(tabs->GetIndexOfWebContents(restored[i]));
 +  for (const auto& [key, indices] : groups) {
@@ -1794,13 +1859,76 @@
 +                                    .Set("id", static_cast<int>(tab->GetHandle().raw_value())));
 +  }
 +  SendPhoneMessage(PhoneWidget(window.get()), base::DictValue().Set("restoredHandles", std::move(handles)));
-+  // An external link can arrive while the normal checkpoint is being read.
-+  // Keep that tab selected if it has already replaced the startup page.
-+  tabs->ActivateTabAt(tabs->GetIndexOfWebContents(replace_blank ? restored[selected] : startup));
 +  return true;
 +}
 +
++// Attached only after the saved model has been read. The temporary startup
++// tab must never replace the last good session while restoration is in flight.
 +const char kPhoneRegularModelReady = 0;
++class PhoneRegularSession : public base::SupportsUserData::Data,
++                           public TabStripModelObserver {
++ public:
++  explicit PhoneRegularSession(BrowserWindowInterface* window)
++      : window_(window->GetWeakPtr()) {
++    window->GetTabStripModel()->AddObserver(this);
++    ScheduleSave();
++  }
++
++  static PhoneRegularSession* Get(Profile* profile) {
++    return static_cast<PhoneRegularSession*>(profile->GetUserData(&kPhoneRegularModelReady));
++  }
++
++  void ScheduleSave() {
++    if (!timer_.IsRunning())
++      timer_.Start(FROM_HERE, base::Milliseconds(250), this, &PhoneRegularSession::Save);
++  }
++
++  void Save() {
++    timer_.Stop();
++    if (!window_ || window_->IsDeleteScheduled() || browser_shutdown::IsTryingToQuit())
++      return;
++    auto* tabs = window_->GetTabStripModel();
++    if (tabs->closing_all() || !tabs->GetActiveWebContents())
++      return;
++    auto checkpoint = SnapshotPhoneTabs(window_.get());
++    if (!checkpoint)
++      return;
++    // Ordered writes also cover a foreground/background transition arriving
++    // while an earlier atomic replacement is still in flight.
++    PhoneSessionRunner()->PostTask(FROM_HERE, base::BindOnce(
++        [](base::FilePath file, std::unique_ptr<base::Pickle> data) {
++          if (!base::ImportantFileWriter::WriteFileAtomically(file, data->AsStringView()))
++            LOG(ERROR) << "Could not save the regular phone tab session";
++        }, PhoneSessionFile(window_->GetProfile()), std::move(checkpoint)));
++  }
++
++  void OnTabStripModelChanged(TabStripModel*, const TabStripModelChange&,
++                              const TabStripSelectionChange&) override { ScheduleSave(); }
++  void OnTabChangedAt(tabs::TabInterface*, TabChangeType change) override {
++    if (change == TabChangeType::kAll)
++      ScheduleSave();
++  }
++  void OnTabCloseCancelled(const tabs::TabInterface* tab) override {
++    if (auto* pending = PendingPhoneClose(tab->GetContents()))
++      pending->CloseCancelled();
++  }
++  void OnTabPinnedStateChanged(tabs::TabInterface*, int) override { ScheduleSave(); }
++  void OnTabGroupChanged(const TabGroupChange&) override { ScheduleSave(); }
++  void OnTabStripModelDestroyed(TabStripModel*) override {
++    timer_.Stop();
++    window_.reset();
++  }
++
++ private:
++  base::WeakPtr<BrowserWindowInterface> window_;
++  base::OneShotTimer timer_;
++};
++
++void SchedulePhoneNavigationSave(content::WebContents* contents) {
++  if (auto* session = PhoneRegularSession::Get(
++          Profile::FromBrowserContext(contents->GetBrowserContext())))
++    session->ScheduleSave();
++}
 +
 +void MaybeResumePhoneWindow(BrowserWindowInterface* browser, int preferred_handle) {
 +  static const char requested = 0;
@@ -1815,9 +1943,9 @@
 +        return state;
 +      }, PhoneSessionFile(profile)), base::BindOnce([](base::WeakPtr<BrowserWindowInterface> window, int preferred, std::string bytes) {
 +        if (!window) return;
-+        const bool restored = !bytes.empty() && RestorePhoneTabs(window, bytes, preferred);
-+        if (restored) ClearPhoneCheckpoint(window->GetProfile());
-+        window->GetProfile()->SetUserData(&kPhoneRegularModelReady, std::make_unique<base::SupportsUserData::Data>());
++        if (!bytes.empty() && !RestorePhoneTabs(window, bytes, preferred))
++          LOG(WARNING) << "Could not restore the regular phone tab session";
++        window->GetProfile()->SetUserData(&kPhoneRegularModelReady, std::make_unique<PhoneRegularSession>(window.get()));
 +        PublishPhoneTabs(window.get());
 +      }, browser->GetWeakPtr(), preferred_handle));
 +}
@@ -1872,15 +2000,34 @@
 +
 +// The Hub can display both tab lists without starting the other profile. Carry
 +// its card metadata in anonymous memory, including when the suspended list is private.
-+// Keep the native window alive while the phone hub has no tabs. Attach the
-+// marker to our own WebContents so a website cannot hide a tab by navigating.
-+const char kEmptyPhoneHubSlot = 0;
-+bool IsEmptyPhoneHubSlot(content::WebContents* contents) {
-+  return contents && contents->GetUserData(&kEmptyPhoneHubSlot);
-+}
-+void AddEmptyPhoneHubSlot(BrowserWindowInterface* browser) {
-+  if (auto* slot = AddAndReturnTabAt(browser, GURL("about:blank"), -1, false))
++content::WebContents* AddEmptyPhoneHubSlot(BrowserWindowInterface* browser) {
++  auto* slot = AddAndReturnTabAt(browser, GURL("about:blank"), -1, false);
++  if (slot)
 +    slot->SetUserData(&kEmptyPhoneHubSlot, std::make_unique<base::SupportsUserData::Data>());
++  return slot;
++}
++
++void FinishPhoneTabReopen(TabStripModel* tabs, content::WebContents* reopened) {
++  if (IsEmptyPhoneHubSlot(tabs->GetActiveWebContents()))
++    tabs->ActivateTabAt(tabs->GetIndexOfWebContents(reopened));
++  for (int i = tabs->count() - 1; i >= 0; --i) {
++    if (IsEmptyPhoneHubSlot(tabs->GetWebContentsAt(i)))
++      tabs->CloseWebContentsAt(i, 0);
++  }
++}
++
++void CancelPhoneClose(base::WeakPtr<BrowserWindowInterface> browser,
++                      base::WeakPtr<content::WebContents> tab) {
++  if (!browser || !tab || browser->GetTabStripModel()->GetIndexOfWebContents(tab.get()) == TabStripModel::kNoTab)
++    return;
++  auto* pending = PendingPhoneClose(tab.get());
++  if (!pending || !pending->committing) return;
++  tab->SetAudioMuted(pending->was_muted);
++  tab->RemoveUserData(&PhonePendingClose::kKey);
++  FinishPhoneTabReopen(browser->GetTabStripModel(), tab.get());
++  if (auto* session = PhoneRegularSession::Get(browser->GetProfile()))
++    session->Save();
++  PublishPhoneTabs(browser.get());
 +}
 +
 +
@@ -1889,13 +2036,14 @@
 +                          const std::string& value) {
 +  if (browser->GetProfile()->IsOffTheRecord())
 +    return;
-+  auto parsed = base::JSONReader::ReadList(value, base::JSON_PARSE_RFC);
-+  if (!parsed)
-+    return;
++  const bool all = action == "stagePhoneCloseAll";
 +  std::set<int> requested;
-+  for (const auto& id : *parsed) {
-+    if (id.is_int())
-+      requested.insert(id.GetInt());
++  if (!all) {
++    auto parsed = base::JSONReader::ReadList(value, base::JSON_PARSE_RFC);
++    if (!parsed) return;
++    for (const auto& id : *parsed) {
++      if (id.is_int()) requested.insert(id.GetInt());
++    }
 +  }
 +  auto* tabs = browser->GetTabStripModel();
 +  base::ListValue closed;
@@ -1904,25 +2052,28 @@
 +  for (int i = 0; i < tabs->count(); ++i) {
 +    auto* tab = tabs->GetWebContentsAt(i);
 +    const int id = static_cast<int>(tabs->GetTabAtIndex(i)->GetHandle().raw_value());
-+    if (!requested.contains(id) || IsEmptyPhoneHubSlot(tab))
++    if ((!all && !requested.contains(id)) || IsEmptyPhoneHubSlot(tab))
 +      continue;
 +    auto* pending = PendingPhoneClose(tab);
-+    if (action == "stagePhoneClose") {
++    if (all || action == "stagePhoneClose") {
 +      if (pending)
 +        continue;
 +      tab->SetUserData(&PhonePendingClose::kKey,
-+                       std::make_unique<PhonePendingClose>(tab->IsAudioMuted()));
++                       std::make_unique<PhonePendingClose>(browser, tab));
 +      tab->SetAudioMuted(true);
 +      closed.Append(base::DictValue().Set("id", id)
 +                        .Set("title", base::UTF16ToUTF8(tab->GetTitle()))
 +                        .Set("start", PhoneStartPage(tab->GetVisibleURL()) || tab->GetVisibleURL().IsAboutBlank()));
-+    } else if (pending) {
-+      tab->SetAudioMuted(pending->was_muted);
-+      tab->RemoveUserData(&PhonePendingClose::kKey);
++    } else if (pending && !pending->committing) {
 +      if (action == "commitPhoneClose") {
++        // A beforeunload handler may defer the physical removal. Keep the
++        // tab out of the hub and session file until it detaches or cancels.
++        pending->committing = true;
 +        committing.push_back(tab->GetWeakPtr());
-+      } else if (first_restored < 0) {
-+        first_restored = i;
++      } else {
++        tab->SetAudioMuted(pending->was_muted);
++        tab->RemoveUserData(&PhonePendingClose::kKey);
++        if (first_restored < 0) first_restored = i;
 +      }
 +    }
 +  }
@@ -1940,22 +2091,19 @@
 +        }
 +      }
 +      if (next < 0) {
-+        AddEmptyPhoneHubSlot(browser);
-+        next = tabs->count() - 1;
++        if (auto* slot = AddEmptyPhoneHubSlot(browser))
++          next = tabs->GetIndexOfWebContents(slot);
 +      }
-+      tabs->ActivateTabAt(next);
++      if (next >= 0) tabs->ActivateTabAt(next);
 +    }
++    if (auto* session = PhoneRegularSession::Get(browser->GetProfile()))
++      session->Save();
 +    SendPhoneMessage(PhoneWidget(browser),
 +                     base::DictValue().Set("pendingClosedTabs", std::move(closed)));
 +  } else if (first_restored >= 0) {
-+    auto* active = tabs->GetActiveWebContents();
-+    if (IsEmptyPhoneHubSlot(active))
-+      tabs->ActivateTabAt(first_restored);
-+    // An external navigation can have opened another tab while the hub was empty.
-+    for (int i = tabs->count() - 1; i >= 0; --i) {
-+      if (IsEmptyPhoneHubSlot(tabs->GetWebContentsAt(i)))
-+        tabs->CloseWebContentsAt(i, 0);
-+    }
++    FinishPhoneTabReopen(tabs, tabs->GetWebContentsAt(first_restored));
++    if (auto* session = PhoneRegularSession::Get(browser->GetProfile()))
++      session->Save();
 +  }
 +  for (const auto& tab : committing) {
 +    if (tab && tabs->GetIndexOfWebContents(tab.get()) != TabStripModel::kNoTab)
@@ -2269,7 +2417,11 @@
 +  }
 +  if (action == "suspendPrivate") { SuspendPrivateTabs(browser); return; }
 +  if (action == "resumePrivate") { ResumePrivateTabs(browser, value); return; }
-+  if (action == "cancelPrivate") { ClearPhoneCheckpoint(browser->GetProfile()); return; }
++  if (action == "saveRegular") {
++    if (auto* session = PhoneRegularSession::Get(browser->GetProfile()))
++      session->Save();
++    return;
++  }
 +  if (action == "preparePrivate") {
 +    PreparePhonePrivate(browser);
 +    return;
@@ -2837,10 +2989,13 @@
 +    if (value.empty() || target.SchemeIsHTTPOrHTTPS()) {
 +      const GURL url = value.empty() ? GURL("about:blank#newtab") : target;
 +      if (IsEmptyPhoneHubSlot(contents)) {
-+        contents->RemoveUserData(&kEmptyPhoneHubSlot);
-+        content::NavigationController::LoadURLParams params(url);
-+        params.should_clear_history_list = true;
-+        navigation.LoadURLWithParams(params);
++        // Snapshot the new tab's own navigation controller. The placeholder
++        // still holds its old committed entry until a replacement navigation commits.
++        if (AddAndReturnTabAt(browser, url, -1, true)) {
++          CloseWebContents(browser, contents, false);
++          if (auto* session = PhoneRegularSession::Get(browser->GetProfile()))
++            session->Save();
++        }
 +      } else {
 +        AddTabAt(browser, url, -1, true);
 +      }
@@ -3019,7 +3174,7 @@
 +    navigation.GoForward();
 +  } else if (action == "reload") {
 +    navigation.Reload(content::ReloadType::NORMAL, true);
-+  } else if (action == "stagePhoneClose" || action == "undoPhoneClose" ||
++  } else if (action == "stagePhoneClose" || action == "stagePhoneCloseAll" || action == "undoPhoneClose" ||
 +             action == "commitPhoneClose") {
 +    UpdatePhoneTabClosure(browser, action, value);
 +  } else if (action == "select" || action == "close") {
@@ -3161,7 +3316,7 @@
  }
  
  // static
-@@ -103,12 +3194,31 @@
+@@ -103,12 +3349,31 @@
  
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {

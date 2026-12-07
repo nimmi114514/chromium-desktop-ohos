@@ -1,12 +1,23 @@
-# Chromium Desktop for OHOS
+# Chromium for OHOS
 
-面向 **HarmonyOS / OHOS 平板与 2in1 设备**的 Chromium 桌面浏览器 HAP 应用工程，当前接入 **Chromium 158.0.8116.0 / arm64 / API 26**。
+本仓库提供两个独立的 arm64 / API 26 安装包，当前应用版本均为 **1.0.7**。
+
+| 版本 | 设备 | 界面与内核 |
+| --- | --- | --- |
+| 桌面版 | 平板、2in1 | Chromium 158.0.8116.0 桌面浏览器，支持多窗口 |
+| 手机版（预览） | 手机 | ArkUI 手机界面，普通标签使用自编 Chromium 158，无痕标签使用系统 ArkWeb |
 
 **本仓库在 [Nyaacho0v0/chromium-2in1-hap](https://github.com/Nyaacho0v0/chromium-2in1-hap) 的 Chromium 132 HAP 工程基础上继续开发。** 原作者及上游社区提供了应用壳、系统接口桥接和打包基础；本项目在这些工作的基础上接入158内核并进行兼容性适配。感谢原作者与相关贡献者。
 
 原132基线提交：[`cc241f6d431c52144afe58f3d4232ca7c9658c43`](https://github.com/Nyaacho0v0/chromium-2in1-hap/commit/cc241f6d431c52144afe58f3d4232ca7c9658c43)。本仓库保留该基线的 Git 历史及沿用文件中的版权和许可声明。
 
-手机预览版在同一仓库的 [phone/](phone/README.md) 单独构建，使用独立包名和输出目录。
+## 手机版 1.0.7
+
+- 新标签页、标签总览、历史记录、书签和下载采用手机布局，支持 Google 账号登录和同步。
+- 冷启动时恢复上次选中的普通标签及其前进、后退记录。全部关闭后保留空总览，等待撤销的标签不会写入下次启动的会话。
+- 网页可调用鸿蒙系统分享、图片选择和密码自动填充。手机桌面图标采用 Android Chromium 风格的白底蓝色圆标。
+
+手机包使用独立包名 `com.example.ohos.chromium.phone`，构建产物位于 `phone/outputs/`。[手机版构建与签名说明](phone/README.md)
 
 ## 配套内核仓库
 
@@ -30,7 +41,7 @@
 
 标签栏、渲染、媒体解码、密码填充策略及窗口隐私状态等 C++ 改动位于配套内核仓库。
 
-## 当前状态与限制
+## 桌面版状态与限制
 
 项目仍在适配和回归阶段。已有桌面界面、中文资源、AVC/HEVC硬件解码、HDR本地样本和WebGPU等方向的实现与验证记录，不表示所有网站、扩展和系统功能均已验收。
 
@@ -50,6 +61,7 @@ AppScope/                   应用身份、名称、图标与应用级资源
 chromium/                   HAP 入口模块
 web_engine/                 ArkTS 系统接口与浏览器应用封装
 scripts/                    内核运行时准备脚本
+phone/                      手机版 ArkUI 界面、内核补丁、资源和独立打包脚本
 build-profile.json5         API 26 构建配置，仓库不含个人签名配置
 chromium/libs/arm64-v8a/     同步后的原生库，不提交
 web_engine/src/main/resources/resfile/
@@ -76,7 +88,7 @@ workspace/
 
 也可使用 HTTPS 克隆。若修改本地目录名，打包时需通过内核脚本的 `--hap-project` 指定本工程路径。
 
-## 构建与打包
+## 桌面版构建与打包
 
 已用环境为 Windows DevEco Studio 26 + API 26 SDK，以及负责原生内核编译的 WSL2。首次构建请完整执行[内核仓库的构建流程](https://github.com/nimmi114514/chromium-ohos#从两个仓库构建完整-hap)：包括固定depot_tools、gclient同步Git及CIPD/GCS依赖、prepare_build生成版本文件、补丁、SDK导入与原生编译。下面是完成那些步骤后的HAP阶段说明。
 
