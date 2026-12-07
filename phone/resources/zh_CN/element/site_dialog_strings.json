@@ -1,0 +1,92 @@
+{
+  "string": [
+    {
+      "name": "phone_site_camera",
+      "value": "%s 想使用您的摄像头"
+    },
+    {
+      "name": "phone_site_microphone",
+      "value": "%s 想使用您的麦克风"
+    },
+    {
+      "name": "phone_site_media",
+      "value": "%s 想使用您的摄像头和麦克风"
+    },
+    {
+      "name": "phone_site_clipboard",
+      "value": "%s 想查看复制到剪贴板的文字和图片"
+    },
+    {
+      "name": "phone_site_notifications",
+      "value": "%s 想向您发送通知"
+    },
+    {
+      "name": "phone_site_location",
+      "value": "%s 想使用您设备的位置信息"
+    },
+    {
+      "name": "phone_site_approximate",
+      "value": "%s 想要使用您的大致位置信息"
+    },
+    {
+      "name": "phone_site_upgrade",
+      "value": "%s 想要将位置信息访问权限从大致位置改为精确位置"
+    },
+    {
+      "name": "phone_site_upgrade_action",
+      "value": "改为精确位置"
+    },
+    {
+      "name": "phone_site_keep_action",
+      "value": "继续使用大致位置"
+    },
+    {
+      "name": "phone_external_title",
+      "value": "打开外部应用？"
+    },
+    {
+      "name": "phone_external_open",
+      "value": "打开"
+    },
+    {
+      "name": "phone_external_failed",
+      "value": "无法使用应用打开此链接"
+    },
+    {
+      "name": "phone_dismiss_message",
+      "value": "关闭提示"
+    },
+    {
+      "name": "phone_context_share_link",
+      "value": "分享链接"
+    },
+    {
+      "name": "phone_context_private_tab",
+      "value": "在无痕式标签页中打开"
+    },
+    {
+      "name": "phone_hub_empty_title",
+      "value": "您打开的标签页会显示在此处"
+    },
+    {
+      "name": "phone_hub_empty_detail",
+      "value": "打开多个标签页即可同时访问不同网页"
+    },
+    {
+      "name": "phone_tab_closed",
+      "value": "已关闭“%s”"
+    },
+    {
+      "name": "phone_tabs_closed",
+      "value": "已关闭 %d 个标签页"
+    },
+    {
+      "name": "phone_closure_undo",
+      "value": "撤销"
+    },
+    {
+      "name": "phone_new_tab_closed",
+      "value": "已关闭“新标签页”"
+    }
+  ]
+}

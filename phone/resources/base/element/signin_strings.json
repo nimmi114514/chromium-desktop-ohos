@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "phone_fre_welcome",
+      "value": "Welcome to Chromium"
+    },
+    {
+      "name": "phone_signin_fre_title",
+      "value": "Make Chromium your own"
+    },
+    {
+      "name": "phone_signin_fre_subtitle",
+      "value": "Sign in to get your bookmarks, passwords, and more on all your devices"
+    },
+    {
+      "name": "phone_signin_fre_stay_signed_out_button",
+      "value": "Stay signed out"
+    },
+    {
+      "name": "phone_signin_add_account_to_device",
+      "value": "Add account to device"
+    },
+    {
+      "name": "phone_signin_account_picker_dialog_title",
+      "value": "Choose an account"
+    },
+    {
+      "name": "phone_signin_account_picker_bottom_sheet_title",
+      "value": "Sign in to Chromium"
+    },
+    {
+      "name": "phone_sync_promo_continue_as",
+      "value": "Continue as %s"
+    },
+    {
+      "name": "phone_sync_promo_continue",
+      "value": "Continue"
+    },
+    {
+      "name": "phone_tos_before",
+      "value": "By continuing, you agree to the "
+    },
+    {
+      "name": "phone_tos_link",
+      "value": "Terms of Service"
+    },
+    {
+      "name": "phone_tos_after",
+      "value": "."
+    },
+    {
+      "name": "phone_history_sync_title",
+      "value": "Save time, type less"
+    },
+    {
+      "name": "phone_history_sync_subtitle",
+      "value": "To quickly get back to sites you’ve visited, sync your history and tabs"
+    },
+    {
+      "name": "phone_history_sync_primary_action",
+      "value": "Yes, I’m in"
+    },
+    {
+      "name": "phone_history_sync_secondary_action",
+      "value": "No thanks"
+    },
+    {
+      "name": "phone_history_sync_footer_without_email",
+      "value": "You can stop syncing anytime in settings. Google may personalize Search and other services based on your history."
+    },
+    {
+      "name": "phone_signin_account_picker_general_error_button",
+      "value": "Try again"
+    },
+    {
+      "name": "phone_signin_account_picker_general_error_subtitle",
+      "value": "Something went wrong during sign-in"
+    },
+    {
+      "name": "phone_signin_account_picker_bottom_sheet_error_title",
+      "value": "Can't sign in"
+    },
+    {
+      "name": "phone_fre_signing_in",
+      "value": "Getting your stuff…"
+    },
+    {
+      "name": "phone_notification_dialog_title",
+      "value": "Chromium notifications make things easier"
+    },
+    {
+      "name": "phone_notification_dialog_message",
+      "value": "You’ll be able to easily manage media controls, Incognito sessions, downloads and more"
+    },
+    {
+      "name": "phone_notification_accept_button_text",
+      "value": "Continue"
+    },
+    {
+      "name": "phone_notification_reject_button_text",
+      "value": "No thanks"
+    },
+    {
+      "name": "phone_notification_open_settings_message",
+      "value": "To receive notifications, turn on Allow notifications in system settings."
+    },
+    {
+      "name": "phone_notification_open_settings",
+      "value": "Open settings"
+    }
+  ]
+}

@@ -1,0 +1,376 @@
+diff --git a/web_engine/src/main/ets/ability/WebAbility.ets b/web_engine/src/main/ets/ability/WebAbility.ets
+index dcc1126..dae6b04 100644
+--- a/web_engine/src/main/ets/ability/WebAbility.ets
++++ b/web_engine/src/main/ets/ability/WebAbility.ets
+@@ -135,6 +135,11 @@ export class WebAbility extends WebBaseAbility {
+     }
+   }
+ 
++  // The phone shell lays out its rendering surface below the system status bar.
++  protected usesMeasuredSurfaceBounds(): boolean {
++    return false;
++  }
++
+   onWindowStageCreate(windowStage: window.WindowStage) {
+     LogUtil.info(TAG, '[ohoswindow] in WebAbility onWindowStageCreate.');
+     super.onWindowStageCreate(windowStage);
+@@ -173,6 +178,7 @@ export class WebAbility extends WebBaseAbility {
+ 
+       try {
+         data.on('windowSizeChange', (size) => {
++          if (this.usesMeasuredSurfaceBounds()) { return; }
+           const prop = data.getWindowProperties();
+           let windowBound: WindowBound = {
+             left: prop.windowRect.left + prop.drawableRect.left,
+@@ -188,6 +194,7 @@ export class WebAbility extends WebBaseAbility {
+ 
+       try {
+         data.on("windowRectChange", (option) => {
++          if (this.usesMeasuredSurfaceBounds()) { return; }
+           const prop = data.getWindowProperties();
+           const rect = option.rect;
+           let statusBarHeight = 0;
+diff --git a/web_engine/src/main/ets/adapter/AppWindowAdapter.ets b/web_engine/src/main/ets/adapter/AppWindowAdapter.ets
+index 81ec531..cc35a0f 100644
+--- a/web_engine/src/main/ets/adapter/AppWindowAdapter.ets
++++ b/web_engine/src/main/ets/adapter/AppWindowAdapter.ets
+@@ -53,7 +53,7 @@ const TAG: string = 'AppWindow';
+ @injectable()
+ export class AppWindowAdapter extends BaseAdapter {
+   private abilityManager: AbilityManager;
+-  private bundleName: string = 'com.example.ohos.chromium';
++  private bundleName: string;
+   private bundleFlags = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION |
+                         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_METADATA;
+   private queryWindowNum: number = 10;                      
+@@ -77,6 +77,7 @@ export class AppWindowAdapter extends BaseAdapter {
+     super();
+     this.abilityManager = abilityManager;
+     this.ctxAdapter = ctxAdapter;
++    this.bundleName = ctxAdapter.getContext().applicationInfo.name;
+     this.deviceInfoAdapter = deviceInfoAdapter;
+     this.themeAdapter = themeAdapter;
+     this.nodeHandleManager = nodeHandleManager;
+diff --git a/web_engine/src/main/ets/adapter/WebAppAdapter.ets b/web_engine/src/main/ets/adapter/WebAppAdapter.ets
+index d62bb37..864d919 100644
+--- a/web_engine/src/main/ets/adapter/WebAppAdapter.ets
++++ b/web_engine/src/main/ets/adapter/WebAppAdapter.ets
+@@ -62,7 +62,7 @@ export class WebAppAdapter extends BaseAdapter {
+       LogUtil.error(TAG, 'getBundleInfoForSelfSync failed. Cause: ' + JSON.stringify(exception));
+     }
+     const want: Want = {
+-      bundleName: "com.example.ohos.chromium",
++      bundleName: uiContext.applicationInfo.name,
+       moduleName: this.moduleName,
+       abilityName: "EntryAbility",
+       parameters: {
+diff --git a/web_engine/src/main/ets/components/WebNodeHandleWindow.ets b/web_engine/src/main/ets/components/WebNodeHandleWindow.ets
+index 39c7ebd..37bd4dd 100755
+--- a/web_engine/src/main/ets/components/WebNodeHandleWindow.ets
++++ b/web_engine/src/main/ets/components/WebNodeHandleWindow.ets
+@@ -39,6 +39,7 @@ import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+ 
+ @Component
+ export struct WebNodeHandleWindow {
++  phoneUi: boolean = false;
+   private static TAG: string = 'WebNodeHandleWindow';
+   @LocalStorageLink('xcomponentId') xComponentId: string = '';
+   @LocalStorageLink('startUri') startUri: string = '';
+@@ -58,7 +59,7 @@ export struct WebNodeHandleWindow {
+     this.contextAdapter.setActiveWindow(this.xComponentId);
+  
+     this.setDefaultBounds();
+-    let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId);
++    let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId, this.phoneUi);
+     CmdArgsHelper.preProcessArgs(vec_args);
+     this.nativeContext.runBrowser(vec_args);
+   }
+diff --git a/web_engine/src/main/ets/components/WebWindow.ets b/web_engine/src/main/ets/components/WebWindow.ets
+index cfdfb4d..1de60cb 100644
+--- a/web_engine/src/main/ets/components/WebWindow.ets
++++ b/web_engine/src/main/ets/components/WebWindow.ets
+@@ -41,6 +41,7 @@ import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+ 
+ @Component
+ export struct WebWindow {
++  phoneUi: boolean = false;
+   private static TAG: string = 'WebWindow';
+   @LocalStorageLink('xcomponentId') xComponentId: string = '';
+   @LocalStorageLink('startUri') startUri: string = '';
+@@ -145,7 +146,7 @@ export struct WebWindow {
+       .onLoad(() => {
+         LogUtil.info(WebWindow.TAG, 'onLoad xComponentId:' + this.xComponentId);
+         this.setDefaultBounds();
+-        let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId);
++        let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId, this.phoneUi);
+         CmdArgsHelper.preProcessArgs(vec_args);
+         this.nativeContext.runBrowser(vec_args);
+ 
+diff --git a/web_engine/src/main/ets/utils/CmdArgsHelper.ets b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
+index 9eb6b3d..7cc1b06 100644
+--- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
++++ b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
+@@ -26,6 +26,7 @@
+  * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
++import childProcessManager from '@ohos.app.ability.childProcessManager';
+ import LogUtil from "./LogUtil";
+ import { deviceInfo } from '@kit.BasicServicesKit';
+ import { NativeContext } from "../interface/CommonInterface";
+@@ -100,7 +101,7 @@ export class CmdArgsHelper {
+     }
+   }
+ 
+-  public static buildArgs(startUri: string, userInputArgs?: string[], appId?: string): string[] {
++  public static buildArgs(startUri: string, userInputArgs?: string[], appId?: string, phoneUi: boolean = false): string[] {
+     // 添加默认参数
+     // Copy the defaults so each window gets an independent argument list.
+     let vec_args = [...CmdArgsHelper.DEFAULT_ARGS];
+@@ -126,7 +127,7 @@ export class CmdArgsHelper {
+     if (googleConfig) {
+       vec_args.push('--gaia-config=' + googleConfig);
+     }
+-    vec_args.push(startUri);
++    vec_args.push(startUri || (phoneUi ? 'about:blank#newtab' : ''));
+     if (appId !== undefined) {
+       vec_args.push(appId);
+     }
+@@ -167,6 +168,20 @@ export class CmdArgsHelper {
+       }
+     }
+ 
++    if (phoneUi) {
++      vec_args = vec_args.filter(arg => !arg.startsWith('--user-agent=') && !arg.startsWith('--js-flags='));
++      // The phone profile targets API 26, which exposes the platform capability query.
++      let canStartRenderer = false;
++      try {
++        canStartRenderer = childProcessManager.isNativeChildProcessSupported();
++      } catch {
++        LogUtil.warn(TAG, 'Native child process capability unavailable on phone');
++      }
++      if (!canStartRenderer) {
++        vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
++      }
++      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--js-flags=--jitless', '--in-process-gpu');
++    }
+     return vec_args;
+   }
+ 
+diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
+--- a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
++++ b/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
+@@ -34,9 +34,7 @@
+ import LogMethod from '../common/LogDecorator';
+ import LaunchHelper from '../utils/LaunchHelper';
+ import { ContextAdapter } from './ContextAdapter';
+-import LogUtil from '../utils/LogUtil';
+-
+-const TAG: string = 'ExternalProtocolAdapter';
++import { externalTargetUrl } from '../utils/PhoneExternalLinks';
+ 
+ @injectable()
+ export class ExternalProtocolAdapter extends BaseAdapter {
+@@ -49,50 +47,16 @@
+ 
+   @LogMethod
+   async openExternal(urlStr: string) {
+-    let cleanURL = urlStr;
+-    const hashIndex = urlStr.indexOf('#');
+-    if (hashIndex !== -1) {
+-      cleanURL = urlStr.substring(0, hashIndex);
+-    }
+-
+     const want: Want = {
+       flags: wantConstant.Flags.FLAG_START_WITHOUT_TIPS,
+-      uri: cleanURL,
+-      action: "ohos.want.action.viewData"
+-    }
+-    // Launch target app
+-    const launchResult = await LaunchHelper.AsyncLaunch(this.ctxAdapter.getActiveContext(), want);
+-
+-    if (!launchResult) {
+-      let marketReferrer: undefined | string;
+-      const hash = urlStr.substring(hashIndex + 1);
+-      const match = hash.match(/want;(.*?);end/);
+-      if (match) {
+-        const payload = match[1];
+-        const pairs = payload.split(';');
+-        for (const pair of pairs) {
+-          if (pair.startsWith('S.market_referrer=')) {
+-            try {
+-              marketReferrer = decodeURIComponent(pair.slice('S.market_referrer='.length));
+-              if (!marketReferrer.startsWith('store://')) {
+-                marketReferrer = undefined;
+-                throw new Error('Invalid market referrer scheme.');
+-              }
+-              break;
+-            } catch (err) {
+-              LogUtil.error(TAG, `Failed to decode market referrer. ${err.name}: ${err.message}`);
+-            }
+-          }
+-        }
+-      }
+-      if (marketReferrer) {
+-        const jumpToStore: Want = {
+-          action: 'ohos.want.action.viewData',
+-          uri: marketReferrer,
+-        };
+-        // Failed to launch the target app, fallback to launching the app store
+-        LaunchHelper.Launch(this.ctxAdapter.getActiveContext(), jumpToStore);
+-      }
++      uri: externalTargetUrl(urlStr),
++      action: 'ohos.want.action.viewData'
++    };
++    const context = this.ctxAdapter.getActiveContext();
++    if (!await LaunchHelper.AsyncLaunch(context, want)) {
++      const ui = this.ctxAdapter.getActiveProxy()?.getWindow()?.getUIContext();
++      const message = context?.resourceManager.getStringByNameSync('phone_external_failed');
++      if (message) { ui?.getPromptAction().showToast({ message }); }
+     }
+   }
+ }
+--- a/web_engine/src/main/ets/adapter/FilePickerAdapter.ets
++++ b/web_engine/src/main/ets/adapter/FilePickerAdapter.ets
+@@ -32,6 +32,9 @@
+ import LogUtil from '../utils/LogUtil';
+ import LogMethod from '../common/LogDecorator';
+ import picker from '@ohos.file.picker';
++import { deviceInfo } from '@kit.BasicServicesKit';
++import { pickPhoneUpload } from '../utils/PhoneUpload';
++import { util } from '@kit.ArkTS';
+ 
+ import { BaseAdapter } from '../common/BaseAdapter';
+ import { inject, injectable } from 'inversify';
+@@ -45,6 +48,11 @@
+ import { MenuItem,InstallationParams, WrappedInstallationBuilder} from '../utils/InstallationPackageDialog';
+ import { BusinessError } from '@kit.BasicServicesKit';
+ 
++interface SelectedPhoto {
++  path: string;
++  name: string;
++}
++
+ const TAG: string = "FilePicker";
+ 
+ @injectable()
+@@ -64,29 +72,63 @@
+   }
+ 
+   @LogMethod
+-  showDocumentViewPicker(params: SelectFileDialogParams, callback: (path: string) => void) {
+-    let DocumentSelectOptions = new picker.DocumentSelectOptions();
+-    if (params.multi_files) {
+-      DocumentSelectOptions.maxSelectNumber = FilePickerAdapter.MAX_SELECT_NUMBER;
+-    }
+-    const context = this.ctxAdapter.getContext();
+-    let allFileDescription = context.resourceManager.getStringSync(this.allFIleDescriptionId);
+-    if (params.extensions.length > 0) {
+-      DocumentSelectOptions.fileSuffixFilters = this.getFilterArray(params.extensions, params.descriptions);
+-      if (params.include_all_files) {
+-        DocumentSelectOptions.fileSuffixFilters.push(allFileDescription + "|.*");
+-      }
+-    } else {
+-      DocumentSelectOptions.fileSuffixFilters = [allFileDescription + "|.*"];
+-    }
+-    let documentPicker = new picker.DocumentViewPicker();
+-    documentPicker.select(DocumentSelectOptions).then((selectResult) => {
+-      selectResult = this.dirFilter(selectResult);
+-      callback(JSON.stringify(selectResult));
+-    }).catch((err: Error) => {
+-      callback('');
+-      LogUtil.error(TAG, `select failed with err: ${JSON.stringify(err)}`);
+-    });
++  async showDocumentViewPicker(params: SelectFileDialogParams, callback: (path: string) => void) {
++    let result = '[]';
++    try {
++      const context = this.ctxAdapter.getActiveContext();
++      if (context) {
++        const documents = async (): Promise<string[]> => {
++          const options = new picker.DocumentSelectOptions();
++          options.maxSelectNumber = params.multi_files ? FilePickerAdapter.MAX_SELECT_NUMBER : 1;
++          if (params.extensions.length > 0) {
++            options.fileSuffixFilters = this.getFilterArray(params.extensions, params.descriptions);
++            if (params.include_all_files) {
++              options.fileSuffixFilters.push(context.resourceManager.getStringSync(this.allFIleDescriptionId) + '|.*');
++            }
++          }
++          return new picker.DocumentViewPicker(context).select(options);
++        };
++        if (params.photos) {
++          const ui = this.ctxAdapter.getActiveProxy()?.getWindow()?.getUIContext();
++          if (ui) {
++            const selection = await pickPhoneUpload(ui, context, params.photo_types, params.multi_files, params.capture, documents);
++            result = selection.documents ? JSON.stringify(this.dirFilter(selection.uris)) :
++              JSON.stringify(await this.stageMedia(selection.uris));
++          }
++        } else {
++          result = JSON.stringify(this.dirFilter(await documents()));
++        }
++      }
++    } catch (error) {
++      LogUtil.debug(TAG, 'Upload picker closed: ' + (error as BusinessError).code);
++    }
++    callback(result);
++  }
++
++  private async stageMedia(uris: string[]): Promise<SelectedPhoto[]> {
++    const photos: SelectedPhoto[] = [];
++    try {
++      const tempDir = this.ctxAdapter.getContext().tempDir;
++      for (const uri of uris) {
++        const name = new fileUri.FileUri(uri).name;
++        const extension = name.match(/\.[a-zA-Z0-9]{1,12}$/);
++        const path = tempDir + '/chromium-photo-' + util.generateRandomUUID(true) + (extension ? extension[0] : '');
++        const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
++        try {
++          photos.push({ path, name });
++          await fs.copyFile(file.fd, path);
++        } finally {
++          await fs.close(file);
++        }
++      }
++      return photos;
++    } catch (error) {
++      for (const photo of photos) {
++        try { await fs.unlink(photo.path); } catch {}
++      }
++      LogUtil.error(TAG, 'Photo selection failed: ' + (error as BusinessError).code);
++      return [];
++    }
+   }
+ 
+   @LogMethod
+@@ -116,6 +158,9 @@
+   @LogMethod
+   showSaveAsDocumentViewPicker(params: SaveAsDialogParams, callback: (path: string) => void) {
+     let DocumentSaveOptions = new picker.DocumentSaveOptions();
++    // Let Chromium create the target. On supported phones the picker then
++    // grants create/delete access to this file as well as read/write access.
++    if (deviceInfo.sdkApiVersion >= 23) { DocumentSaveOptions.autoCreateEmptyFile = false; }
+     DocumentSaveOptions.newFileNames = [`${params.file_name}`];
+     DocumentSaveOptions.defaultFilePathUri = FilePickerAdapter.PREFIX + params.dir_name;
+     const context = this.ctxAdapter.getContext();
+--- a/web_engine/src/main/ets/interface/CommonInterface.ts
++++ b/web_engine/src/main/ets/interface/CommonInterface.ts
+@@ -341,6 +341,9 @@
+ }
+ 
+ export interface SelectFileDialogParams {
++  photos: boolean,
++  capture: boolean,
++  photo_types: Array<string>,
+   multi_files: boolean,
+   extensions: Array<Array<string>>,
+   descriptions: Array<string>,
+--- a/web_engine/src/main/ets/adapter/PermissionManagerAdapter.ets
++++ b/web_engine/src/main/ets/adapter/PermissionManagerAdapter.ets
+@@ -75,7 +75,7 @@
+       'ohos.permission.CAMERA',
+     ]],
+     ['pasteboard', [
+-      'ohos.permission.READ_PASTEBOARD'
++      'ohos.permission.SECURE_PASTE'
+     ]],
+     ['bluetooth', [
+       'ohos.permission.ACCESS_BLUETOOTH',

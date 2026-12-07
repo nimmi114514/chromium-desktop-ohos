@@ -1,0 +1,68 @@
+{
+  "string": [
+    {
+      "name": "phone_dl_title",
+      "value": "Downloads"
+    },
+    {
+      "name": "phone_dl_search",
+      "value": "Search your downloads"
+    },
+    {
+      "name": "phone_dl_empty",
+      "value": "You’ll find your downloads here"
+    },
+    {
+      "name": "phone_dl_hint",
+      "value": "You can save images and files to view offline or share in other apps"
+    },
+    {
+      "name": "phone_dl_none",
+      "value": "No search results found"
+    },
+    {
+      "name": "phone_dl_storage",
+      "value": "Using %1$s of %2$s"
+    },
+    {
+      "name": "phone_dl_now",
+      "value": "Just now"
+    },
+    {
+      "name": "phone_dl_all",
+      "value": "All"
+    },
+    {
+      "name": "phone_dl_site",
+      "value": "Pages"
+    },
+    {
+      "name": "phone_dl_image",
+      "value": "Images"
+    },
+    {
+      "name": "phone_dl_video",
+      "value": "Videos"
+    },
+    {
+      "name": "phone_dl_audio",
+      "value": "Audio"
+    },
+    {
+      "name": "phone_dl_other",
+      "value": "Other"
+    },
+    {
+      "name": "phone_dl_deleted",
+      "value": "Deleted “%1$s”"
+    },
+    {
+      "name": "phone_dl_deleted_many",
+      "value": "%1$s downloads deleted"
+    },
+    {
+      "name": "phone_dl_undo",
+      "value": "Undo"
+    }
+  ]
+}

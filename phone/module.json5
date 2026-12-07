@@ -1,0 +1,29 @@
+{
+  "module": {
+    "name": "chromium",
+    "type": "entry",
+    "deviceTypes": ["phone"],
+    "querySchemes": ["baidu", "baiduapp", "baiduboxapp", "clash"],
+    "compressNativeLibs": true,
+    "srcEntry": "./ets/Application/AbilityStage.ets",
+    "mainElement": "EntryAbility",
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [{
+      "name": "EntryAbility",
+      "srcEntry": "./ets/entryability/EntryAbility.ets",
+      "label": "$string:phone_app_name",
+      "icon": "$media:app_icon",
+      "startWindowIcon": "$media:app_icon",
+      "startWindowBackground": "$color:start_window_background",
+      "launchType": "singleton",
+      "exported": true,
+      "skills": [
+        { "entities": ["entity.system.home"], "actions": ["action.system.home"] },
+        { "entities": ["entity.system.browsable"], "actions": ["ohos.want.action.viewData"],
+          "uris": [{"scheme":"http"}, {"scheme":"https"}] }
+      ]
+    }]
+  }
+}

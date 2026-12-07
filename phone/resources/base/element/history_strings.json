@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "phone_history_other_apps",
+      "value": "You may see the history from other apps that open links in Chrome."
+    },
+    {
+      "name": "phone_history_other_apps_and_activity",
+      "value": "You may see the history from other apps that open links in Chrome. Your Google Account may have other forms of browsing history at myactivity.google.com."
+    }
+  ]
+}

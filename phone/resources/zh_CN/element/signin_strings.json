@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "phone_fre_welcome",
+      "value": "欢迎使用 Chromium"
+    },
+    {
+      "name": "phone_signin_fre_title",
+      "value": "定制您的专属 Chromium"
+    },
+    {
+      "name": "phone_signin_fre_subtitle",
+      "value": "登录后即可在任何设备上使用您的书签、密码等信息"
+    },
+    {
+      "name": "phone_signin_fre_stay_signed_out_button",
+      "value": "保持未登录状态"
+    },
+    {
+      "name": "phone_signin_add_account_to_device",
+      "value": "向设备添加账号"
+    },
+    {
+      "name": "phone_signin_account_picker_dialog_title",
+      "value": "选择账号"
+    },
+    {
+      "name": "phone_signin_account_picker_bottom_sheet_title",
+      "value": "登录 Chromium"
+    },
+    {
+      "name": "phone_sync_promo_continue_as",
+      "value": "以“%s”的身份继续"
+    },
+    {
+      "name": "phone_sync_promo_continue",
+      "value": "继续"
+    },
+    {
+      "name": "phone_tos_before",
+      "value": "继续操作即表示您同意遵守"
+    },
+    {
+      "name": "phone_tos_link",
+      "value": "《服务条款》"
+    },
+    {
+      "name": "phone_tos_after",
+      "value": "。"
+    },
+    {
+      "name": "phone_history_sync_title",
+      "value": "减少输入，节省时间"
+    },
+    {
+      "name": "phone_history_sync_subtitle",
+      "value": "如果想快速重新访问浏览过的网站，请同步您的历史记录和标签页"
+    },
+    {
+      "name": "phone_history_sync_primary_action",
+      "value": "立即开启"
+    },
+    {
+      "name": "phone_history_sync_secondary_action",
+      "value": "不用了"
+    },
+    {
+      "name": "phone_history_sync_footer_without_email",
+      "value": "您可以随时在设置中停止同步。Google 可能会根据您的历史记录，在 Google 搜索及其他服务中提供个性化的体验。"
+    },
+    {
+      "name": "phone_signin_account_picker_general_error_button",
+      "value": "重试"
+    },
+    {
+      "name": "phone_signin_account_picker_general_error_subtitle",
+      "value": "登录期间出了点问题"
+    },
+    {
+      "name": "phone_signin_account_picker_bottom_sheet_error_title",
+      "value": "无法登录"
+    },
+    {
+      "name": "phone_fre_signing_in",
+      "value": "正在获取您的数据…"
+    },
+    {
+      "name": "phone_notification_dialog_title",
+      "value": "Chromium 通知让一切更轻松"
+    },
+    {
+      "name": "phone_notification_dialog_message",
+      "value": "您将能轻松管理媒体控件、无痕式会话、下载内容等等"
+    },
+    {
+      "name": "phone_notification_accept_button_text",
+      "value": "继续"
+    },
+    {
+      "name": "phone_notification_reject_button_text",
+      "value": "不用了"
+    },
+    {
+      "name": "phone_notification_open_settings_message",
+      "value": "如需接收通知，请在系统设置中开启“允许通知”。"
+    },
+    {
+      "name": "phone_notification_open_settings",
+      "value": "前往设置"
+    }
+  ]
+}

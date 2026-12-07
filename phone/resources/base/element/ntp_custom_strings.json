@@ -1,0 +1,92 @@
+{
+  "string": [
+    {
+      "name": "ntp_custom_cards",
+      "value": "New tab page cards"
+    },
+    {
+      "name": "ntp_custom_manage_cards",
+      "value": "Manage your cards"
+    },
+    {
+      "name": "ntp_custom_resume",
+      "value": "Continue with this tab"
+    },
+    {
+      "name": "ntp_custom_heading",
+      "value": "Customize your new tab page"
+    },
+    {
+      "name": "ntp_custom_intro",
+      "value": "Quickly get to what matters to you"
+    },
+    {
+      "name": "ntp_custom_shortcuts",
+      "value": "My shortcuts"
+    },
+    {
+      "name": "ntp_custom_feed",
+      "value": "Discover feed"
+    },
+    {
+      "name": "ntp_custom_appearance",
+      "value": "Appearance"
+    },
+    {
+      "name": "ntp_custom_manage_feed",
+      "value": "Manage your feed"
+    },
+    {
+      "name": "ntp_custom_default",
+      "value": "Chrome default"
+    },
+    {
+      "name": "ntp_custom_upload",
+      "value": "Upload an image"
+    },
+    {
+      "name": "ntp_custom_colors",
+      "value": "Chrome colors"
+    },
+    {
+      "name": "ntp_custom_catalog",
+      "value": "Theme collections"
+    },
+    {
+      "name": "ntp_custom_daily",
+      "value": "Refresh daily"
+    },
+    {
+      "name": "ntp_custom_activity",
+      "value": "Activity"
+    },
+    {
+      "name": "ntp_custom_activity_description",
+      "value": "Control your Google Account data"
+    },
+    {
+      "name": "ntp_custom_hidden",
+      "value": "Hidden"
+    },
+    {
+      "name": "ntp_custom_hidden_description",
+      "value": "Hide and unhide topics"
+    },
+    {
+      "name": "ntp_custom_following",
+      "value": "Following"
+    },
+    {
+      "name": "ntp_custom_following_description",
+      "value": "Manage the topics and sites you're interested in"
+    },
+    {
+      "name": "ntp_custom_interests",
+      "value": "Interests"
+    },
+    {
+      "name": "ntp_custom_interests_description",
+      "value": "Manage content you follow and suggested topics and searches"
+    }
+  ]
+}

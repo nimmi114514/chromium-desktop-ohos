@@ -1,0 +1,112 @@
+{
+  "color": [
+    {
+      "name": "ntp_blue_primary",
+      "value": "#81A3E2"
+    },
+    {
+      "name": "ntp_blue_surface",
+      "value": "#2D3341"
+    },
+    {
+      "name": "ntp_blue_accent",
+      "value": "#3C475E"
+    },
+    {
+      "name": "ntp_aqua_primary",
+      "value": "#5FB0A7"
+    },
+    {
+      "name": "ntp_aqua_surface",
+      "value": "#283538"
+    },
+    {
+      "name": "ntp_aqua_accent",
+      "value": "#324A4C"
+    },
+    {
+      "name": "ntp_green_primary",
+      "value": "#7EB06E"
+    },
+    {
+      "name": "ntp_green_surface",
+      "value": "#2C3530"
+    },
+    {
+      "name": "ntp_green_accent",
+      "value": "#3B4A3B"
+    },
+    {
+      "name": "ntp_viridian_primary",
+      "value": "#9AA695"
+    },
+    {
+      "name": "ntp_viridian_surface",
+      "value": "#313336"
+    },
+    {
+      "name": "ntp_viridian_accent",
+      "value": "#434847"
+    },
+    {
+      "name": "ntp_citron_primary",
+      "value": "#BBA247"
+    },
+    {
+      "name": "ntp_citron_surface",
+      "value": "#36332A"
+    },
+    {
+      "name": "ntp_citron_accent",
+      "value": "#4D462F"
+    },
+    {
+      "name": "ntp_orange_primary",
+      "value": "#DF9058"
+    },
+    {
+      "name": "ntp_orange_surface",
+      "value": "#3B302D"
+    },
+    {
+      "name": "ntp_orange_accent",
+      "value": "#584134"
+    },
+    {
+      "name": "ntp_rose_primary",
+      "value": "#E2899C"
+    },
+    {
+      "name": "ntp_rose_surface",
+      "value": "#3B2F37"
+    },
+    {
+      "name": "ntp_rose_accent",
+      "value": "#593F49"
+    },
+    {
+      "name": "ntp_fuchsia_primary",
+      "value": "#CF8DC5"
+    },
+    {
+      "name": "ntp_fuchsia_surface",
+      "value": "#39303D"
+    },
+    {
+      "name": "ntp_fuchsia_accent",
+      "value": "#534055"
+    },
+    {
+      "name": "ntp_violet_primary",
+      "value": "#B196DE"
+    },
+    {
+      "name": "ntp_violet_surface",
+      "value": "#343141"
+    },
+    {
+      "name": "ntp_violet_accent",
+      "value": "#4A435C"
+    }
+  ]
+}

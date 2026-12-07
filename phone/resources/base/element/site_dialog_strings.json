@@ -1,0 +1,92 @@
+{
+  "string": [
+    {
+      "name": "phone_site_camera",
+      "value": "%s wants to use your camera"
+    },
+    {
+      "name": "phone_site_microphone",
+      "value": "%s wants to use your microphone"
+    },
+    {
+      "name": "phone_site_media",
+      "value": "%s wants to use your camera and microphone"
+    },
+    {
+      "name": "phone_site_clipboard",
+      "value": "%s wants to see text and images copied to the clipboard"
+    },
+    {
+      "name": "phone_site_notifications",
+      "value": "%s wants to send you notifications"
+    },
+    {
+      "name": "phone_site_location",
+      "value": "%s wants to use your device's location"
+    },
+    {
+      "name": "phone_site_approximate",
+      "value": "%s wants to use your approximate location"
+    },
+    {
+      "name": "phone_site_upgrade",
+      "value": "%s wants to change location access from approximate to precise"
+    },
+    {
+      "name": "phone_site_upgrade_action",
+      "value": "Change to precise"
+    },
+    {
+      "name": "phone_site_keep_action",
+      "value": "Keep approximate location"
+    },
+    {
+      "name": "phone_external_title",
+      "value": "Open an external app?"
+    },
+    {
+      "name": "phone_external_open",
+      "value": "Open"
+    },
+    {
+      "name": "phone_external_failed",
+      "value": "Couldn’t open this link in an app."
+    },
+    {
+      "name": "phone_dismiss_message",
+      "value": "Dismiss message"
+    },
+    {
+      "name": "phone_context_share_link",
+      "value": "Share link"
+    },
+    {
+      "name": "phone_context_private_tab",
+      "value": "Open in Incognito tab"
+    },
+    {
+      "name": "phone_hub_empty_title",
+      "value": "You’ll find your tabs here"
+    },
+    {
+      "name": "phone_hub_empty_detail",
+      "value": "Open tabs to visit different pages at the same time"
+    },
+    {
+      "name": "phone_tab_closed",
+      "value": "Closed %s"
+    },
+    {
+      "name": "phone_tabs_closed",
+      "value": "%d tabs closed"
+    },
+    {
+      "name": "phone_closure_undo",
+      "value": "Undo"
+    },
+    {
+      "name": "phone_new_tab_closed",
+      "value": "Closed New tab"
+    }
+  ]
+}

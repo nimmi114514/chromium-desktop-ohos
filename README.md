@@ -6,6 +6,8 @@
 
 原132基线提交：[`cc241f6d431c52144afe58f3d4232ca7c9658c43`](https://github.com/Nyaacho0v0/chromium-2in1-hap/commit/cc241f6d431c52144afe58f3d4232ca7c9658c43)。本仓库保留该基线的 Git 历史及沿用文件中的版权和许可声明。
 
+手机预览版在同一仓库的 [phone/](phone/README.md) 单独构建，使用独立包名和输出目录。
+
 ## 配套内核仓库
 
 | 仓库 | 内容 |

@@ -1,0 +1,112 @@
+{
+  "color": [
+    {
+      "name": "phone_toolbar",
+      "value": "#1E1F25"
+    },
+    {
+      "name": "phone_page",
+      "value": "#1E1F25"
+    },
+    {
+      "name": "phone_field",
+      "value": "#33343A"
+    },
+    {
+      "name": "phone_ink",
+      "value": "#E3E2E9"
+    },
+    {
+      "name": "phone_subtle",
+      "value": "#C5C6D0"
+    },
+    {
+      "name": "phone_selected",
+      "value": "#B2C5FF"
+    },
+    {
+      "name": "phone_accent",
+      "value": "#B2C5FF"
+    },
+    {
+      "name": "phone_on_selected",
+      "value": "#182E60"
+    },
+    {
+      "name": "phone_ntp",
+      "value": "#121318"
+    },
+    {
+      "name": "phone_module",
+      "value": "#1E1F24"
+    },
+    {
+      "name": "phone_tile",
+      "value": "#28292F"
+    },
+    {
+      "name": "phone_search",
+      "value": "#313747"
+    },
+    {
+      "name": "phone_hub_switch",
+      "value": "#292A2F"
+    },
+    {
+      "name": "phone_card",
+      "value": "#33343A"
+    },
+    {
+      "name": "phone_outline",
+      "value": "#8F909A"
+    },
+    {
+      "name": "phone_menu",
+      "value": "#38393E"
+    },
+    {
+      "name": "phone_bookmark_surface",
+      "value": "#121318"
+    },
+    {
+      "name": "phone_folder_tile",
+      "value": "#304575"
+    },
+    {
+      "name": "phone_folder_ink",
+      "value": "#DCE2FF"
+    },
+    {
+      "name": "phone_menu_tool",
+      "value": "#1E1F24"
+    },
+    {
+      "name": "phone_menu_tool_disabled",
+      "value": "#4C4D52"
+    },
+    {
+      "name": "phone_menu_icon",
+      "value": "#CACAD3"
+    },
+    {
+      "name": "phone_menu_icon_disabled",
+      "value": "#929298"
+    },
+    {
+      "name": "phone_menu_rule",
+      "value": "#46474C"
+    },
+    {
+      "name": "phone_snackbar_surface",
+      "value": "#E5E1E7"
+    },
+    {
+      "name": "phone_snackbar_text",
+      "value": "#303036"
+    },
+    {
+      "name": "phone_snackbar_action",
+      "value": "#495D92"
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+// The profile favicon database is consulted only for visible rows and tiles.
+export class SiteIcons {
+  private images: Map<string, string> = new Map();
+  private listeners: Map<string, Set<(image: string) => void>> = new Map();
+
+  read(url: string, deliver: (image: string) => void, fetch: (url: string) => void): void {
+    if (!/^https?:\/\//i.test(url)) { return; }
+    const previous = this.images.get(url);
+    if (previous !== undefined) {
+      deliver(previous);
+      return;
+    }
+    const pending = this.listeners.get(url);
+    if (pending) {
+      pending.add(deliver);
+    } else {
+      this.listeners.set(url, new Set([deliver]));
+      fetch(url);
+    }
+  }
+
+  detach(url: string, deliver: (image: string) => void): void {
+    const pending = this.listeners.get(url);
+    if (pending) {
+      pending.delete(deliver);
+      if (!pending.size) { this.listeners.delete(url); }
+    }
+  }
+
+  accept(url: string, png: string): void {
+    const image = png ? 'data:image/png;base64,' + png : '';
+    if (image) {
+      if (this.images.size >= 256) { this.images.delete(this.images.keys().next().value); }
+      this.images.set(url, image);
+    }
+    this.listeners.get(url)?.forEach((fn: (src: string) => void) => fn(image));
+    this.listeners.delete(url);
+  }
+}
+
+@Component
+export struct PhoneSiteIcon {
+  @Prop @Watch('load') url: string;
+  @Prop tile: boolean = false;
+  @Prop diameter: number = 36;
+  @Prop history: boolean = false;
+  icons: SiteIcons = new SiteIcons();
+  fetch: (url: string) => void = () => {};
+  @State private image: string = '';
+  private pending: string = '';
+  private deliver = (image: string): void => { this.image = image; };
+
+  private load(): void {
+    this.icons.detach(this.pending, this.deliver);
+    this.pending = this.url;
+    this.image = '';
+    this.icons.read(this.url, this.deliver, this.fetch);
+  }
+
+  aboutToAppear(): void { this.load(); }
+  aboutToDisappear(): void { this.icons.detach(this.pending, this.deliver); }
+
+  build() {
+    Stack() {
+      if (this.image) {
+        Image(this.image).width(this.history ? 16 : this.tile ? 24 : this.diameter * 0.75).height(this.history ? 16 : this.tile ? 24 : this.diameter * 0.75).objectFit(ImageFit.Contain)
+      } else {
+        Text(this.url.replace(/^https?:\/\/(www\.)?/i, '').charAt(0).toUpperCase())
+          .fontSize(this.history ? 11 : this.tile ? 14 : this.diameter * 0.43).fontColor(this.tile || this.history ? Color.White : $r('app.color.phone_ink'))
+          .textAlign(TextAlign.Center).width(this.history ? 16 : this.tile ? 26 : this.diameter).height(this.history ? 16 : this.tile ? 26 : this.diameter)
+          .borderRadius(this.diameter / 2).backgroundColor(this.tile || this.history ? '#787878' : Color.Transparent)
+      }
+    }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2)
+      .backgroundColor(this.tile ? $r('app.color.phone_tile') : $r('app.color.phone_field')).accessibilityLevel('no')
+  }
+}

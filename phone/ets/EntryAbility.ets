@@ -1,0 +1,29 @@
+import { Configuration } from '@ohos.app.ability.Configuration';
+import AbilityConstant from '@ohos.app.ability.AbilityConstant';
+import Want from '@ohos.app.ability.Want';
+import { WebAbility } from 'web_engine';
+import { CommandType, ConfigData } from 'web_engine/src/main/ets/common/Constants';
+
+export default class EntryAbility extends WebAbility {
+  protected usesMeasuredSurfaceBounds(): boolean {
+    return true;
+  }
+
+  protected getContentPath(): string {
+    return 'pages/PhoneBrowser';
+  }
+
+  onConfigurationUpdate(config: Configuration): void {
+    super.onConfigurationUpdate(config);
+    if (config.colorMode !== undefined) { AppStorage.setOrCreate('phoneEffectiveColorMode', config.colorMode); }
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (want.uri && /^https?:\/\//i.test(want.uri)) {
+      const widget = this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length);
+      this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {
+        url: want.uri, user_data: widget + '/new', is_webapp: false, is_sync: false
+      });
+    }
+  }
+}

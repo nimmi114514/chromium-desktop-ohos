@@ -1,0 +1,15 @@
+{
+  "string": [
+    { "name": "incognito_title", "value": "You’ve gone Incognito" },
+    { "name": "incognito_subtitle", "value": "Others who use this device won’t see your activity, so you can browse more privately. This won't change how data is collected by websites you visit and the services they use, including Google. Downloads, bookmarks and reading list items will be saved." },
+    { "name": "incognito_not_saved", "value": "Chromium won’t save:" },
+    { "name": "incognito_history", "value": "Your browsing history" },
+    { "name": "incognito_site_data", "value": "Cookies and site data" },
+    { "name": "incognito_forms", "value": "Information entered in forms" },
+    { "name": "incognito_visible", "value": "Your activity might still be visible to:" },
+    { "name": "incognito_sites", "value": "Websites you visit" },
+    { "name": "incognito_employer", "value": "Your employer or school" },
+    { "name": "incognito_provider", "value": "Your internet service provider" },
+    { "name": "incognito_learn_more", "value": "Learn more" }
+  ]
+}

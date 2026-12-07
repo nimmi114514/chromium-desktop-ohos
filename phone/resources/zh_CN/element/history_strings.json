@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "phone_history_other_apps",
+      "value": "您可能会看到在 Chrome 中打开了链接的其他应用的历史记录。"
+    },
+    {
+      "name": "phone_history_other_apps_and_activity",
+      "value": "您可能会看到在 Chrome 中打开了链接的其他应用的历史记录。您的 Google 账号在 myactivity.google.com 上可能有其他形式的浏览记录。"
+    }
+  ]
+}

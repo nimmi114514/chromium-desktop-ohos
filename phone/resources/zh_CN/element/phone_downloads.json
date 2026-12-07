@@ -1,0 +1,68 @@
+{
+  "string": [
+    {
+      "name": "phone_dl_title",
+      "value": "下载内容"
+    },
+    {
+      "name": "phone_dl_search",
+      "value": "搜索您的下载内容"
+    },
+    {
+      "name": "phone_dl_empty",
+      "value": "您下载的内容会显示在此处"
+    },
+    {
+      "name": "phone_dl_hint",
+      "value": "您可保存图片和文件以供离线查看或在其他应用中分享"
+    },
+    {
+      "name": "phone_dl_none",
+      "value": "未找到任何搜索结果"
+    },
+    {
+      "name": "phone_dl_storage",
+      "value": "已使用 %1$s，共 %2$s"
+    },
+    {
+      "name": "phone_dl_now",
+      "value": "刚刚"
+    },
+    {
+      "name": "phone_dl_all",
+      "value": "全部"
+    },
+    {
+      "name": "phone_dl_site",
+      "value": "页面"
+    },
+    {
+      "name": "phone_dl_image",
+      "value": "图片"
+    },
+    {
+      "name": "phone_dl_video",
+      "value": "视频"
+    },
+    {
+      "name": "phone_dl_audio",
+      "value": "音频"
+    },
+    {
+      "name": "phone_dl_other",
+      "value": "其他"
+    },
+    {
+      "name": "phone_dl_deleted",
+      "value": "已删除“%1$s”"
+    },
+    {
+      "name": "phone_dl_deleted_many",
+      "value": "已删除 %1$s 项下载内容"
+    },
+    {
+      "name": "phone_dl_undo",
+      "value": "撤销"
+    }
+  ]
+}

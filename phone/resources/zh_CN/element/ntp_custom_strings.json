@@ -1,0 +1,92 @@
+{
+  "string": [
+    {
+      "name": "ntp_custom_cards",
+      "value": "“新标签页”页面卡片"
+    },
+    {
+      "name": "ntp_custom_manage_cards",
+      "value": "管理您的卡"
+    },
+    {
+      "name": "ntp_custom_resume",
+      "value": "继续使用此标签页"
+    },
+    {
+      "name": "ntp_custom_heading",
+      "value": "自定义新标签页"
+    },
+    {
+      "name": "ntp_custom_intro",
+      "value": "快速获取重要信息"
+    },
+    {
+      "name": "ntp_custom_shortcuts",
+      "value": "我的快捷方式"
+    },
+    {
+      "name": "ntp_custom_feed",
+      "value": "探索信息流"
+    },
+    {
+      "name": "ntp_custom_appearance",
+      "value": "外观"
+    },
+    {
+      "name": "ntp_custom_manage_feed",
+      "value": "管理信息流"
+    },
+    {
+      "name": "ntp_custom_default",
+      "value": "Chrome 默认选项"
+    },
+    {
+      "name": "ntp_custom_upload",
+      "value": "上传图片"
+    },
+    {
+      "name": "ntp_custom_colors",
+      "value": "Chrome 颜色"
+    },
+    {
+      "name": "ntp_custom_catalog",
+      "value": "主题集合"
+    },
+    {
+      "name": "ntp_custom_daily",
+      "value": "每日刷新"
+    },
+    {
+      "name": "ntp_custom_activity",
+      "value": "活动"
+    },
+    {
+      "name": "ntp_custom_activity_description",
+      "value": "控制您的 Google 账号数据"
+    },
+    {
+      "name": "ntp_custom_hidden",
+      "value": "已隐藏"
+    },
+    {
+      "name": "ntp_custom_hidden_description",
+      "value": "隐藏和取消隐藏主题"
+    },
+    {
+      "name": "ntp_custom_following",
+      "value": "已关注"
+    },
+    {
+      "name": "ntp_custom_following_description",
+      "value": "管理您感兴趣的主题和网站"
+    },
+    {
+      "name": "ntp_custom_interests",
+      "value": "兴趣"
+    },
+    {
+      "name": "ntp_custom_interests_description",
+      "value": "管理您关注的内容以及建议的主题和搜索查询"
+    }
+  ]
+}

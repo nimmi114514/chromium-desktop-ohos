@@ -1,0 +1,15 @@
+{
+  "string": [
+    { "name": "incognito_title", "value": "您已进入无痕模式" },
+    { "name": "incognito_subtitle", "value": "与您共用设备的其他人不会看到您的活动记录，因此您可以获得更私密的浏览体验。无痕模式不会改变您访问的网站及其所用服务（包括 Google）收集数据的方式。下载内容、书签和阅读清单中的内容仍会保存在此设备上。" },
+    { "name": "incognito_not_saved", "value": "Chromium 不会保存：" },
+    { "name": "incognito_history", "value": "您的浏览记录" },
+    { "name": "incognito_site_data", "value": "Cookie 和网站数据" },
+    { "name": "incognito_forms", "value": "在表单中填写的信息" },
+    { "name": "incognito_visible", "value": "以下各方可能仍会看到您的活动：" },
+    { "name": "incognito_sites", "value": "您访问的网站" },
+    { "name": "incognito_employer", "value": "您的雇主或您所在的学校" },
+    { "name": "incognito_provider", "value": "您的互联网服务提供商" },
+    { "name": "incognito_learn_more", "value": "了解详情" }
+  ]
+}
