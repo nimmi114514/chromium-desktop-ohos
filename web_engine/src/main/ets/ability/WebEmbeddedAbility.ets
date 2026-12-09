@@ -28,6 +28,7 @@
  */
 
 import LogUtil from '../utils/LogUtil';
+import { BrowserStartupRequest } from '../utils/BrowserStartupRequest';
 import uiExtension from '@ohos.arkui.uiExtension';
 import Want from '@ohos.app.ability.Want';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
@@ -104,6 +105,10 @@ export class WebEmbeddedAbility extends WebBaseExtensionAbility {
   }
 
   onSessionDestroy(session: UIExtensionContentSession) {
+    BrowserStartupRequest.cancelWindow(this.xcomponentId);
+    if (!this.nativeContext.hasBrowserMainStarted()) {
+      return;
+    }
     LogUtil.info(TAG, `onSessionDestroy, id: ${this.xcomponentId}`);
     this.nativeContext.OnWindowEvent(this.xcomponentId, WebEmbeddedAbility.WINDOW_CLOSE);
   }

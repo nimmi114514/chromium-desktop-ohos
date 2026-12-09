@@ -71,6 +71,8 @@ export interface WinLimits {
 
 export interface NativeContext {
   runBrowser: (vec_args: string[]) => void;
+  tryRunBrowser: (vec_args: string[]) => number;
+  hasBrowserMainStarted: () => boolean;
   runArkProcess: (entryParams: string, fdsId: number[], fds: number[]) => void;
   BrowserDestroyed: () => boolean;
   runOtherProcessType: (processType: number) => void;

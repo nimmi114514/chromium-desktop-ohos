@@ -27,6 +27,8 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+import { BrowserStartupRequest, BrowserStartupState } from '../utils/BrowserStartupRequest';
+import { BrowserStartupNotice } from './BrowserStartupNotice';
 import { NativeContext, WindowBound } from '../interface/CommonInterface';
 import lazy { DragDropAdapter } from '../adapter/DragDropAdapter';
 import LogUtil from '../utils/LogUtil';
@@ -40,6 +42,7 @@ import { window } from '@kit.ArkUI';
 import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 
 interface ComponentConfig {
+  startBrowser: (args: string[]) => void,
   moduleName: string,
   xComponentId: string,
   uri: string,
@@ -96,7 +99,7 @@ class WindowNodeController extends NodeController {
         this.setDefaultBounds();
         let vec_args = CmdArgsHelper.buildArgs(this.config.uri, this.config.cmdArgs);
         CmdArgsHelper.preProcessArgs(vec_args);
-        this.config.nativeContext.runBrowser(vec_args);
+        this.config.startBrowser(vec_args);
       })
     node.appendChild(this.xComponent);
     return node;
@@ -132,6 +135,15 @@ class WindowNodeController extends NodeController {
 
 @Component
 export struct WebWindowNode {
+  private startup = new BrowserStartupRequest();
+  @State private startupState: BrowserStartupState = BrowserStartupState.Ready;
+
+  private startBrowser(args: string[]): void {
+    this.startup.start(this.xComponentId,
+      () => this.nativeContext.tryRunBrowser(args),
+      (state: BrowserStartupState) => { this.startupState = state; });
+  }
+
   @LocalStorageLink('xcomponentId') xComponentId: string = '';
   @LocalStorageLink('startUri') startUri: string = '';
   @LocalStorageLink('window') window: window.Window | undefined = undefined;
@@ -145,6 +157,7 @@ export struct WebWindowNode {
 
   private windowNodeController: WindowNodeController =
     new WindowNodeController({
+      startBrowser: (args: string[]) => this.startBrowser(args),
       moduleName: this.MODULE_NAME,
       xComponentId: this.xComponentId,
       uri: this.startUri,
@@ -162,11 +175,22 @@ export struct WebWindowNode {
   }
 
   aboutToDisappear(): void {
+    this.startup.cancel();
     this.dragParamManager.removeDragContextData(this.xComponentId);
     LogUtil.info(TAG, 'aboutToDisappear xComponentId' + this.xComponentId);
   }
 
   build() {
+    Stack() {
+      this.browserContent()
+      if (this.startupState !== BrowserStartupState.Ready) {
+        BrowserStartupNotice({ state: this.startupState, retry: () => this.startup.retry() })
+      }
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private browserContent() {
     NodeContainer(this.windowNodeController)
       .gesture(
         PanGesture({ direction: PanDirection.Vertical | PanDirection.Horizontal, distance: 1 })

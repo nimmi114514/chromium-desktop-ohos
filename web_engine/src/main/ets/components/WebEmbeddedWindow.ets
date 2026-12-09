@@ -27,6 +27,8 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+import { BrowserStartupRequest, BrowserStartupState } from '../utils/BrowserStartupRequest';
+import { BrowserStartupNotice } from './BrowserStartupNotice';
 import { NativeContext, WindowBound } from '../interface/CommonInterface';
 import lazy { DragDropAdapter } from '../adapter/DragDropAdapter';
 import LogUtil from '../utils/LogUtil';
@@ -41,6 +43,15 @@ import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 
 @Component
 export struct WebEmbeddedWindow {
+  private startup = new BrowserStartupRequest();
+  @State private startupState: BrowserStartupState = BrowserStartupState.Ready;
+
+  private startBrowser(args: string[]): void {
+    this.startup.start(this.xComponentId,
+      () => this.nativeContext.tryRunBrowser(args),
+      (state: BrowserStartupState) => { this.startupState = state; });
+  }
+
   private static TAG: string = 'WebEmbeddedWindow';
   @LocalStorageLink('xcomponentId') xComponentId: string = '';
   @LocalStorageLink('startUri') startUri: string = '';
@@ -64,10 +75,21 @@ export struct WebEmbeddedWindow {
   }
 
   aboutToDisappear(): void {
+    this.startup.cancel();
     this.dragParamManager.removeDragContextData(this.xComponentId);
   }
 
   build() {
+    Stack() {
+      this.browserContent()
+      if (this.startupState !== BrowserStartupState.Ready) {
+        BrowserStartupNotice({ state: this.startupState, retry: () => this.startup.retry() })
+      }
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private browserContent() {
     XComponent({
       id: this.MODULE_NAME,
       type: XComponentType.SURFACE,
@@ -130,7 +152,7 @@ export struct WebEmbeddedWindow {
           this.setDefaultBounds();
           let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs);
           CmdArgsHelper.preProcessArgs(vec_args);
-          this.nativeContext.runBrowser(vec_args);
+          this.startBrowser(vec_args);
         } else {
           this.nativeContext.ExecuteCommand(
             CommandType.kNewWidget,

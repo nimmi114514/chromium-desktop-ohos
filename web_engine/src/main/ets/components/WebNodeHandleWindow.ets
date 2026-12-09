@@ -27,6 +27,8 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
  
+import { BrowserStartupRequest, BrowserStartupState } from '../utils/BrowserStartupRequest';
+import { BrowserStartupNotice } from './BrowserStartupNotice';
 import { NativeContext, WindowBound } from '../interface/CommonInterface';
 import LogUtil from '../utils/LogUtil';
 import JsBindingUtils from '../utils/JsBindingUtils';
@@ -39,6 +41,15 @@ import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 
 @Component
 export struct WebNodeHandleWindow {
+  private startup = new BrowserStartupRequest();
+  @State private startupState: BrowserStartupState = BrowserStartupState.Ready;
+
+  private startBrowser(args: string[]): void {
+    this.startup.start(this.xComponentId,
+      () => this.nativeContext.tryRunBrowser(args),
+      (state: BrowserStartupState) => { this.startupState = state; });
+  }
+
   private static TAG: string = 'WebNodeHandleWindow';
   @LocalStorageLink('xcomponentId') xComponentId: string = '';
   @LocalStorageLink('startUri') startUri: string = '';
@@ -60,14 +71,25 @@ export struct WebNodeHandleWindow {
     this.setDefaultBounds();
     let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId);
     CmdArgsHelper.preProcessArgs(vec_args);
-    this.nativeContext.runBrowser(vec_args);
+    this.startBrowser(vec_args);
   }
  
   aboutToDisappear(): void {
+    this.startup.cancel();
     this.nodeHandleManager.removeNodeContent(this.xComponentId);
   }
  
   build() {
+    Stack() {
+      this.browserContent()
+      if (this.startupState !== BrowserStartupState.Ready) {
+        BrowserStartupNotice({ state: this.startupState, retry: () => this.startup.retry() })
+      }
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private browserContent() {
     ContentSlot(this.nodeContent)
   }
  
