@@ -55,7 +55,7 @@ export class WebAbility extends WebBaseAbility {
     if (this.closingBeforeStartup || this.deferredWants.length === 0) {
       return;
     }
-    if (!this.nativeContext.hasBrowserMainStarted() || this.nativeContext.GetLastActiveWidgetId() === 0) {
+    if (!this.canDeliverWant()) {
       this.wantTimer = setTimeout(() => this.deliverDeferredWants(), 400);
       return;
     }
@@ -415,17 +415,24 @@ export class WebAbility extends WebBaseAbility {
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     LogUtil.info(TAG, `[ohoswindow] in WebAbility onNewWant, want is ${JSON.stringify(want)}, param is ${JSON.stringify(launchParam)}.`);
-    if (!this.nativeContext.hasBrowserMainStarted() || this.deferredWants.length > 0) {
-      this.deferredWants.push(() => this.handleNewWant(want, launchParam));
-      if (this.wantTimer === -1) {
-        this.deliverDeferredWants();
-      }
+    if (this.closingBeforeStartup) {
       return;
     }
-    this.handleNewWant(want, launchParam);
+    if (this.deferredWants.length === 0 && this.canDeliverWant()) {
+      this.handleNewWant(want, launchParam);
+      return;
+    }
+    this.deferredWants.push(() => this.handleNewWant(want, launchParam));
+    if (this.wantTimer === -1) {
+      this.deliverDeferredWants();
+    }
   }
 
-  private handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+  private canDeliverWant(): boolean {
+    return this.nativeContext.hasBrowserMainStarted() && this.nativeContext.GetLastActiveWidgetId() !== 0;
+  }
+
+  protected handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     const params = want?.parameters;    
     let uriNotNull = want["uri"] !== undefined && want["uri"] !== '';
     if (want!== undefined && want !== null) {
