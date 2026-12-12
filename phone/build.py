@@ -77,6 +77,7 @@ def main():
                        ('ets/PhoneUpload.ets', 'web_engine/src/main/ets/utils/PhoneUpload.ets'),
                        ('ets/PhoneExternalLinks.ets', 'web_engine/src/main/ets/utils/PhoneExternalLinks.ets'),
                        ('ets/PhoneSiteDialog.ets', 'chromium/src/main/ets/pages/PhoneSiteDialog.ets'),
+                       ('ets/PhoneTabPreviews.ets', 'chromium/src/main/ets/pages/PhoneTabPreviews.ets'),
                        ('ets/PhoneDoodle.ets', 'chromium/src/main/ets/pages/PhoneDoodle.ets'),
                        ('ets/PhoneCustomization.ets', 'chromium/src/main/ets/pages/PhoneCustomization.ets'),
                        ('ets/PhoneDeletion.ets', 'chromium/src/main/ets/pages/PhoneDeletion.ets'),

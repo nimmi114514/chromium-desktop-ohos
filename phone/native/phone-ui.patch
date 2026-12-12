@@ -34,7 +34,7 @@
    if (param.type == CommandType::kGetWidget) {
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,181 @@
+@@ -2,17 +2,183 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -78,6 +78,8 @@
 +#include "net/cookies/cookie_util.h"
 +#include "services/network/public/mojom/cookie_manager.mojom.h"
 +#include "base/pickle.h"
++#include "base/token.h"
++#include "crypto/hash.h"
 +#include "base/task/thread_pool.h"
 +#include "components/sessions/content/content_serialized_navigation_builder.h"
 +#include "components/sessions/core/serialized_navigation_entry.h"
@@ -216,7 +218,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +191,22 @@
+@@ -27,10 +193,22 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -239,7 +241,7 @@
  
  using namespace ohos::adapter;
  
-@@ -53,6 +229,3076 @@
+@@ -53,6 +231,3126 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -780,8 +782,8 @@
 +  const auto* entry = pending ? pending : contents->GetController().GetLastCommittedEntry();
 +  if (entry && !entry->IsInitialEntry())
 +    state.Set("showStartPage", PhoneStartPage(entry->GetVirtualURL()) || PhoneStartPage(entry->GetURL()));
-+  state.Set("startupContentReady", contents->CompletedFirstVisuallyNonEmptyPaint() ||
-+      (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
++  state.Set("previewReady", contents->CompletedFirstVisuallyNonEmptyPaint());
++  state.Set("startupContentReady", contents->CompletedFirstVisuallyNonEmptyPaint() || (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
 +       !contents->GetController().GetLastCommittedEntry()->IsInitialEntry()));
 +  state.Set("loading", contents->IsLoading());
 +  state.Set("loadProgress", contents->ShouldShowLoadingUI() ? contents->GetLoadProgress() : -1.0);
@@ -1700,10 +1702,39 @@
 +  return static_cast<PhonePendingClose*>(tab->GetUserData(&PhonePendingClose::kKey));
 +}
 +
++// Runtime tab handles change on restore. Keep the thumbnail identity on the
++// logical tab across both session restores and a discarded WebContents.
++struct PhonePreviewId : base::SupportsUserData::Data {
++  static inline const char kKey = 0;
++  explicit PhonePreviewId(tabs::TabInterface* tab)
++      : discard(tab->RegisterWillDiscardContents(base::BindRepeating(
++            [](tabs::TabInterface*, content::WebContents* old_contents, content::WebContents* replacement) {
++              replacement->SetUserData(&kKey, old_contents->TakeUserData(&kKey));
++            }))) {}
++  static PhonePreviewId* Get(tabs::TabInterface* tab) {
++    auto* contents = tab->GetContents();
++    if (!contents->GetUserData(&kKey))
++      contents->SetUserData(&kKey, std::make_unique<PhonePreviewId>(tab));
++    return static_cast<PhonePreviewId*>(contents->GetUserData(&kKey));
++  }
++  base::Token token = base::Token::CreateRandom();
++  base::CallbackListSubscription discard;
++};
++
++std::string PhonePreviewKey(tabs::TabInterface* tab) {
++  auto* contents = tab->GetContents();
++  const GURL& url = contents->GetVisibleURL();
++  const auto* signin = DiceTabHelper::FromWebContents(contents);
++  if (contents->GetBrowserContext()->IsOffTheRecord() || (signin && signin->IsChromeSigninPage()) ||
++      (!url.SchemeIsHTTPOrHTTPS() && !PhoneStartPage(url)))
++    return {};
++  return PhonePreviewId::Get(tab)->token.ToString() + "-" +
++         base::HexEncode(crypto::hash::Sha256(PhoneStartPage(url) ? "newtab" : url.spec()));
++}
 +std::unique_ptr<base::Pickle> SnapshotPhoneTabs(BrowserWindowInterface* browser) {
 +  auto* tabs = browser->GetTabStripModel();
 +  auto checkpoint = std::make_unique<base::Pickle>();
-+  checkpoint->WriteInt(3);
++  checkpoint->WriteInt(4);
 +  std::vector<int> visible;
 +  int active = 0;
 +  for (int i = 0; i < tabs->count(); ++i) {
@@ -1723,6 +1754,7 @@
 +    if (!valid)
 +      break;
 +    checkpoint->WriteInt(static_cast<int>(tabs->GetTabAtIndex(i)->GetHandle().raw_value()));
++    checkpoint->WriteString(PhonePreviewId::Get(tabs->GetTabAtIndex(i))->token.ToString());
 +    auto& navigation = tabs->GetWebContentsAt(i)->GetController();
 +    const auto group = tabs->GetTabGroupForTab(i);
 +    checkpoint->WriteString(group ? group->ToString() : "");
@@ -1766,6 +1798,7 @@
 +
 +struct PhoneRestoredTab {
 +  int previous_handle = -1;
++  std::string preview_id;
 +  sessions::tab_restore::Tab tab;
 +  std::string group;
 +  std::u16string title;
@@ -1775,7 +1808,7 @@
 +  if (!window || bytes.empty()) return false;
 +  auto it = base::PickleIterator::WithData(base::as_byte_span(bytes));
 +  int version, count, selected;
-+  if (!it.ReadInt(&version) || (version < 1 || version > 3) || !it.ReadInt(&count) ||
++  if (!it.ReadInt(&version) || (version < 1 || version > 4) || !it.ReadInt(&count) ||
 +      count < (version < 3 ? 1 : 0) || count > 8192 || !it.ReadInt(&selected) ||
 +      selected < 0 || selected >= std::max(1, count)) return false;
 +  std::vector<std::unique_ptr<PhoneRestoredTab>> entries;
@@ -1783,6 +1816,7 @@
 +    auto row = std::make_unique<PhoneRestoredTab>();
 +    int nav_count;
 +    if (version >= 2 && !it.ReadInt(&row->previous_handle)) return false;
++    if (version >= 4 && !it.ReadString(&row->preview_id)) return false;
 +    if (!it.ReadString(&row->group) || !it.ReadString16(&row->title) || !it.ReadBool(&row->tab.pinned) ||
 +        !it.ReadInt(&nav_count) || nav_count < 0 || nav_count > 4096 ||
 +        !it.ReadInt(&row->tab.current_navigation_index)) return false;
@@ -1830,6 +1864,8 @@
 +          data.extra_data, false, std::nullopt);
 +    }
 +    if (!tab) return false;
++    if (auto token = base::Token::FromString(entry->preview_id); token && !token->is_zero())
++      PhonePreviewId::Get(tabs->GetTabAtIndex(tabs->GetIndexOfWebContents(tab)))->token = *token;
 +    restored.push_back(tab);
 +    if (!entry->group.empty() && !entry->tab.pinned) titles[entry->group] = entry->title;
 +  }
@@ -2119,6 +2155,7 @@
 +      continue;
 +    base::DictValue tab;
 +    tab.Set("id", static_cast<int>(tabs->GetTabAtIndex(index)->GetHandle().raw_value()));
++    tab.Set("previewKey", PhonePreviewKey(tabs->GetTabAtIndex(index)));
 +    tab.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
 +    if (tabs->SupportsTabGroups()) {
 +      if (auto group = tabs->GetTabGroupForTab(index)) {
@@ -3001,6 +3038,15 @@
 +      }
 +    }
 +  } else if (action == "overview" && !browser->GetProfile()->IsOffTheRecord()) {
++    auto* active_tab = tabs->GetActiveTab();
++    const int handle = static_cast<int>(active_tab->GetHandle().raw_value());
++    if ((!value.empty() && value != base::NumberToString(handle)) ||
++        !contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
++        contents->GetLastCommittedURL() != contents->GetVisibleURL() ||
++        !contents->CompletedFirstVisuallyNonEmptyPaint())
++      return;
++    const auto key = PhonePreviewKey(active_tab);
++    if (key.empty()) return;
 +    auto* view = contents->GetRenderWidgetHostView();
 +    if (!view || view->GetViewBounds().IsEmpty())
 +      return;
@@ -3009,7 +3055,7 @@
 +    const gfx::Size thumbnail(std::max(1, static_cast<int>(size.width() * scale)),
 +                              std::max(1, static_cast<int>(size.height() * scale)));
 +    view->CopyFromSurface(gfx::Rect(size), thumbnail, base::Milliseconds(450),
-+        base::BindOnce([](int widget, int tab_id, std::string url,
++        base::BindOnce([](int widget, int tab_id, std::string key, gfx::Size size,
 +                          const content::CopyFromSurfaceResult& result) {
 +          if (!result.has_value())
 +            return;
@@ -3021,14 +3067,14 @@
 +                auto jpeg = gfx::JPEGCodec::Encode(bitmap, 75);
 +                return jpeg ? base::Base64Encode(*jpeg) : std::string();
 +              }, std::move(pixels)),
-+              base::BindOnce([](int widget, int tab_id, std::string url, std::string jpeg) {
++              base::BindOnce([](int widget, int tab_id, std::string key, gfx::Size size, std::string jpeg) {
 +                if (jpeg.empty())
 +                  return;
 +                SendPhoneMessage(widget, base::DictValue().Set("previewId", tab_id)
-+                    .Set("previewUrl", std::move(url)).Set("jpeg", std::move(jpeg)));
-+              }, widget, tab_id, std::move(url)));
-+        }, PhoneWidget(browser), static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value()),
-+           contents->GetLastCommittedURL().spec()));
++                    .Set("previewKey", std::move(key)).Set("previewWidth", size.width())
++                    .Set("previewHeight", size.height()).Set("jpeg", std::move(jpeg)));
++              }, widget, tab_id, std::move(key), size));
++        }, PhoneWidget(browser), handle, key, thumbnail));
 +  } else if (action == "hideShortcut" && !browser->GetProfile()->IsOffTheRecord()) {
 +    const GURL url(value);
 +    if (url.SchemeIsHTTPOrHTTPS()) {
@@ -3306,6 +3352,12 @@
 +      break;
 +    }
 +  }
++  base::ListValue pending_previews;
++  for (int i = 0; i < tabs->count(); ++i) {
++    if (PendingPhoneClose(tabs->GetWebContentsAt(i)))
++      pending_previews.Append(PhonePreviewKey(tabs->GetTabAtIndex(i)));
++  }
++  state.Set("pendingPreviews", std::move(pending_previews));
 +  state.Set("emptyOverview", entries.empty() && IsEmptyPhoneHubSlot(active));
 +  state.Set("tabs", std::move(entries));
 +  state.Set("active", visible_active);
@@ -3316,7 +3368,7 @@
  }
  
  // static
-@@ -103,12 +3349,31 @@
+@@ -103,12 +3401,31 @@
  
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {

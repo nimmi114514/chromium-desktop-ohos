@@ -10,7 +10,7 @@ import inputMethod from '@ohos.inputMethod';
 import { canOfferExternalLink } from 'web_engine/src/main/ets/utils/PhoneExternalLinks';
 import notificationManager from '@ohos.notificationManager';
 import { ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
-import { PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, tabTravel, popupTransition, releaseSpring, resistedDrag, settleMotion } from './PhoneMotion';
+import { PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, animateTabTravel, tabToolbarFade, tabTravelDuration, popupTransition, releaseSpring, resistedDrag, settleMotion } from './PhoneMotion';
 import { image } from '@kit.ImageKit';
 import { systemShare } from '@kit.ShareKit';
 import defaultAppMgr from '@ohos.bundle.defaultAppManager';
@@ -21,6 +21,7 @@ import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { webview } from '@kit.ArkWeb';
 import { PhoneSnackbarItem, PhoneSnackbarOverlay, SnackbarSource } from './PhoneSnackbar';
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
+import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
 import { PhoneDownloads } from './PhoneDownloads';
 import { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
 import { HomeTheme, Palette, PALETTES, PhoneCustomization, ThemePane, ThemeTile, themeParent } from './PhoneCustomization';
@@ -51,6 +52,13 @@ interface TabBounds {
   height: number;
 }
 
+interface TabPreview {
+  key?: string;
+  url: string;
+  source: string;
+  aspect: number;
+}
+
 interface PhoneBookmarkCommand {
   tab: number;
   privateUrl?: string;
@@ -68,6 +76,7 @@ interface HubIntent {
   title?: string;
 }
 interface PhoneTab {
+  previewKey?: string;
   preview?: string;
   group?: string;
   groupName?: string;
@@ -189,6 +198,7 @@ interface BrowserState extends PhoneSiteDetails {
   navigationTab?: number;
   showStartPage?: boolean;
   startupContentReady?: boolean;
+  previewReady?: boolean;
   webDocument?: boolean;
   loadProgress?: number;
   leavePhoneWindow?: boolean;
@@ -278,7 +288,10 @@ interface BrowserState extends PhoneSiteDetails {
   forward: boolean;
   tabs: PhoneTab[];
   previewId?: number;
-  previewUrl?: string;
+  previewKey?: string;
+  previewWidth?: number;
+  previewHeight?: number;
+  pendingPreviews?: string[];
   jpeg?: string;
 }
 
@@ -630,7 +643,11 @@ struct PhoneBrowser {
   @StorageLink('phoneVisibleShortcuts') visibleShortcuts: boolean = true;
   @StorageLink('phoneResumeCard') showResume: boolean = true;
   private recentRequest: number = 0;
-  @State previews: Map<number, string> = new Map();
+  @State previews: Map<number, TabPreview> = new Map();
+  @State savedPreviews: Map<string, SavedTabPreview> = new Map();
+  private previewCache?: PhoneTabPreviews;
+  private scheduledPreview: string = '';
+  private previewTimer: number = -1;
   @State sites: SiteTile[] = [];
   @State tabQuery: string = '';
   @State groupId: string = '';
@@ -646,10 +663,11 @@ struct PhoneBrowser {
   @State homePreviews: HomeTabPreview[] = [];
   private hubImageUrl: string = '';
   @State hubBounds: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
+  @State flightPage: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
   @State hubFlying: boolean = false;
   @State hubOpacity: number = 1;
   @State hubCornerFraction: number = 0;
-  @State flightPreview: string = '';
+  @State flightPreview?: TabPreview = undefined;
   @State flightTab: PhoneTab | undefined = undefined;
   private hubRun: number = 0;
   private hubScroller: Scroller = new Scroller();
@@ -666,6 +684,17 @@ struct PhoneBrowser {
 
   aboutToAppear(): void {
     this.getUIContext().getHostContext()?.eventHub.on(PHONE_NOTICE_EVENT, this.showNotice);
+    const context = this.getUIContext().getHostContext();
+    if (context) {
+      this.previewCache = new PhoneTabPreviews(context.cacheDir, (key: string, preview?: SavedTabPreview) => {
+        if (preview) {
+          this.savedPreviews.set(key, preview);
+          const tab = this.regularTabs.find((t: PhoneTab) => t.previewKey === key);
+          if (tab) { this.previews.delete(tab.id); }
+        }
+        else { this.savedPreviews.delete(key); }
+      });
+    }
     const external = !!this.launchUri && !this.isStart(this.launchUri);
     this.emptyRegularHub = !external && this.lastRegularSurface === 'hub';
     this.tabSheet = this.emptyRegularHub;
@@ -959,8 +988,14 @@ struct PhoneBrowser {
       }
       if (state.previewId !== undefined) {
         const origin = this.regularTabs.find((t: PhoneTab) => t.id === state.previewId);
-        if (origin && origin.url === state.previewUrl && state.jpeg) {
-          this.previews.set(origin.id, 'data:image/jpeg;base64,' + state.jpeg);
+        if (origin?.previewKey && origin.previewKey === state.previewKey && state.jpeg && state.previewWidth && state.previewHeight) {
+          const width = state.previewWidth;
+          const height = state.previewHeight;
+          this.previews.set(origin.id, { url: origin.url, source: 'data:image/jpeg;base64,' + state.jpeg, aspect: width / height });
+          const key = origin.previewKey;
+          new util.Base64Helper().decode(state.jpeg).then((bytes: Uint8Array) => {
+            this.previewCache?.save(key, width, height, bytes.buffer as ArrayBuffer);
+          }).catch(() => {});
         }
         return;
       }
@@ -984,6 +1019,11 @@ struct PhoneBrowser {
       }
       this.regularState = state;
       this.regularTabs = state.tabs;
+      if (state.regularModelReady) {
+        const keys = new Set<string>(state.pendingPreviews || []);
+        state.tabs.forEach((tab: PhoneTab) => { if (tab.previewKey) { keys.add(tab.previewKey); } });
+        this.previewCache?.retain(keys);
+      }
       if (this.awaitingRestore && state.regularModelReady) {
         this.awaitingRestore = false;
         this.restoringWebPage = !state.emptyOverview && !(state.showStartPage ?? this.showStartPage);
@@ -1078,6 +1118,25 @@ struct PhoneBrowser {
     if (this.showStartPage || state.startupContentReady) { this.restoringWebPage = false; }
     this.loading = !!state.loading;
     this.loadProgress = state.loadProgress ?? -1;
+    const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
+    if (tab?.previewKey && (state.previewReady || this.isStart(tab.url))) { this.scheduleTabPreview(tab); }
+  }
+
+  private scheduleTabPreview(tab: PhoneTab): void {
+    if (this.privateMode || !this.pageVisible || this.tabSheet || this.scheduledPreview === tab.previewKey) { return; }
+    clearTimeout(this.previewTimer);
+    this.scheduledPreview = tab.previewKey!;
+    this.previewTimer = setTimeout(() => {
+      if (this.privateMode || !this.pageVisible || this.activeId !== tab.id || this.tabSheet ||
+          this.regularTabs.find((t: PhoneTab) => t.id === tab.id)?.previewKey !== tab.previewKey) {
+        this.scheduledPreview = '';
+        return;
+      }
+      if (this.isStart(tab.url)) {
+        const bounds = this.pageBounds();
+        if (bounds && this.showStartPage) { this.captureTab(this.hubRun, tab.id, '', bounds, true); }
+      } else { this.send('overview', String(tab.id)); }
+    }, 180);
   }
 
   private requestInitialState(): void {
@@ -1294,6 +1353,8 @@ struct PhoneBrowser {
   onPageHide(): void {
     this.clearSnackbars();
     if (!this.awaitingRestore) { this.send('saveRegular'); }
+    if (!this.privateMode && !this.showStartPage && !this.tabSheet && this.activeId >= 0) { this.send('overview', String(this.activeId)); }
+    this.scheduledPreview = '';
     this.pageVisible = false;
     this.onKeyboardDidHide();
     this.dismissSiteDialogs();
@@ -1313,6 +1374,7 @@ struct PhoneBrowser {
     this.getUIContext().getHostContext()?.eventHub.off(PHONE_NOTICE_EVENT, this.showNotice);
     this.clearSnackbars();
     clearTimeout(this.bookmarkTimer);
+    clearTimeout(this.previewTimer);
     this.dismissSiteDialogs();
     this.dismissPageAction();
     this.pageVisible = false;
@@ -1425,57 +1487,93 @@ struct PhoneBrowser {
     this.hubImage = undefined;
     this.hubImageTab = -1;
     this.hubImageUrl = '';
-    this.flightPreview = '';
+    this.flightPreview = undefined;
     this.flightTab = undefined;
   }
 
-  private pageBounds(bottom: boolean = this.toolbarAtBottom()): TabBounds {
+  private pageBounds(bottom: boolean = this.toolbarAtBottom()): TabBounds | undefined {
     const ui = this.getUIContext();
-    const size = ui.getComponentUtils().getRectangleById('phoneTabSurface').size;
-    const y = this.topInset + (bottom ? 0 : 56);
-    return { x: 0, y, width: ui.px2vp(size.width),
-      height: ui.px2vp(size.height) - y - this.bottomInset - (bottom ? 56 : 0) };
+    try {
+      const nodes = ui.getComponentUtils();
+      const root = nodes.getRectangleById('phoneTabScene');
+      const host = nodes.getRectangleById('phoneViewportHost');
+      const toolbar = nodes.getRectangleById('phoneBrowserToolbar');
+      const x = ui.px2vp(host.windowOffset.x - root.windowOffset.x);
+      const top = ui.px2vp(host.windowOffset.y - root.windowOffset.y);
+      const end = top + ui.px2vp(host.size.height);
+      const barHeight = ui.px2vp(toolbar.size.height);
+      const barY = ui.px2vp(toolbar.windowOffset.y - root.windowOffset.y);
+      const sameEdge = bottom === this.toolbarAtBottom();
+      const y = bottom ? top : (sameEdge ? barY + barHeight : top + barHeight);
+      // With a top toolbar the web surface extends behind the system gesture bar.
+      const bottomY = bottom ? (sameEdge ? barY : end - this.bottomInset - barHeight) : end;
+      if (host.size.width <= 0 || barHeight <= 0 || bottomY <= y) { return undefined; }
+      return { x, y, width: ui.px2vp(host.size.width), height: bottomY - y };
+    } catch (_) { return undefined; }
   }
 
   private thumbnailBounds(id: number): TabBounds | undefined {
     const ui = this.getUIContext();
     try {
-      const root = ui.getComponentUtils().getRectangleById('phoneTabSurface');
+      const root = ui.getComponentUtils().getRectangleById('phoneTabScene');
       const tab = this.hubTabs().find((item: PhoneTab) => item.id === id);
       const tileId = tab?.group && !this.groupId && !this.tabQuery ? 'phoneGroupTile' + tab.group : 'phoneThumbnail' + id;
       const tile = ui.getComponentUtils().getRectangleById(tileId);
       const y = tile.windowOffset.y - root.windowOffset.y;
-      if (tile.size.width <= 0 || tile.size.height <= 0 || y < 0 || y + tile.size.height > root.size.height) { return undefined; }
+      if (tile.size.width <= 0 || tile.size.height <= 0 || y >= root.size.height || y + tile.size.height <= 0) { return undefined; }
       return { x: ui.px2vp(tile.windowOffset.x - root.windowOffset.x), y: ui.px2vp(y),
         width: ui.px2vp(tile.size.width), height: ui.px2vp(tile.size.height) };
     } catch (_) { return undefined; }
   }
 
-  private moveTabImage(start: TabBounds, end: TabBounds, entering: boolean): void {
-    if (start.width <= 0 || start.height <= 0 || end.width <= 0 || end.height <= 0) {
-      this.resetTabMotion();
-      return;
-    }
+  private animateTab(entering: boolean, page?: TabBounds, tile?: TabBounds): void {
     const run = ++this.hubRun;
     const ui = this.getUIContext();
-    this.hubBounds = start;
-    this.hubCornerFraction = entering ? 0 : 1;
+    const tab = this.flightTab;
+    const hasImage = !!this.flightPreview || (!!tab && !this.hubPrivate && !!this.hubImage &&
+      this.hubImageTab === tab.id && this.hubImageUrl === (this.isStart(tab.url) ? '' : tab.url));
+    const start = entering ? page : tile;
+    const end = entering ? tile : page;
     this.hubFlying = true;
-    this.hubOpacity = 1;
-    ui.postFrameCallback(new PhoneMotionFrame(() => {
+    this.hubOpacity = entering ? 0 : 1;
+    this.hubCornerFraction = entering ? 0 : 1;
+    if (page && start && end && (hasImage || !this.hubPrivate && !!tab)) {
+      this.hubBounds = start;
+      this.flightPage = page;
+    }
+    else { this.flightTab = undefined; }
+    const finish = (): void => {
       if (run !== this.hubRun) { return; }
-      ui.animateTo({ curve: tabTravel(entering), onFinish: () => {
-        if (run !== this.hubRun) { return; }
-        this.hubFlying = false;
-        if (!this.tabSheet) { this.resetTabMotion(); }
-      } }, () => {
-        this.hubBounds = end;
-        this.hubCornerFraction = entering ? 1 : 0;
+      this.hubFlying = false;
+      if (!this.tabSheet) { this.resetTabMotion(); }
+    };
+    const play = (): void => {
+      if (run !== this.hubRun) { return; }
+      if (!start || !end || !this.flightTab) {
+        ui.animateTo({ duration: tabTravelDuration, curve: Curve.EaseInOut, onFinish: finish },
+          () => { this.hubOpacity = entering ? 1 : 0; });
+        return;
+      }
+      ui.animateTo({ duration: tabTravelDuration, curve: tabToolbarFade }, () => {
+        this.hubOpacity = entering ? 1 : 0;
       });
+      animateTabTravel(ui, (progress: number) => {
+        this.hubBounds = {
+          x: start.x + (end.x - start.x) * progress, y: start.y + (end.y - start.y) * progress,
+          width: start.width + (end.width - start.width) * progress,
+          height: start.height + (end.height - start.height) * progress
+        };
+        this.hubCornerFraction = entering ? progress : 1 - progress;
+      }, finish);
+    };
+    // onFrame precedes layout. Present the bitmap once at its starting size
+    // before starting the animation clock, including when it is already cached.
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      if (run === this.hubRun) { ui.postFrameCallback(new PhoneMotionFrame(play)); }
     }));
   }
 
-  private async captureTab(run: number, id: number, url: string, page: TabBounds): Promise<void> {
+  private async captureTab(run: number, id: number, url: string, page: TabBounds, homeOnly: boolean = false): Promise<void> {
     const ui = this.getUIContext();
     const win = this.insetWindow;
     if (!win) { return; }
@@ -1487,28 +1585,39 @@ struct PhoneBrowser {
       let cropped: image.PixelMap;
       try {
         if (run !== this.hubRun) { return; }
-        const root = ui.getComponentUtils().getRectangleById('phoneTabSurface');
+        const root = ui.getComponentUtils().getRectangleById('phoneTabScene');
+        const source = ui.getComponentUtils().getRectangleById('phoneTabSurface');
         const size = picture.getImageInfoSync().size;
-        const x = home ? 0 : Math.max(0, Math.round(root.windowOffset.x));
-        const y = Math.max(0, Math.round((home ? 0 : root.windowOffset.y) + ui.vp2px(page.y)));
+        const x = Math.max(0, Math.round(root.windowOffset.x + ui.vp2px(page.x) - (home ? source.windowOffset.x : 0)));
+        const y = Math.max(0, Math.round(root.windowOffset.y + ui.vp2px(page.y) - (home ? source.windowOffset.y : 0)));
         const width = Math.min(size.width - x, Math.round(ui.vp2px(page.width)));
         const height = Math.min(size.height - y, Math.round(ui.vp2px(page.height)));
         if (width <= 0 || height <= 0) { return; }
         const scale = Math.min(1, 720 / width);
         cropped = await picture.createCroppedAndScaledPixelMap({x, y, size:{width, height}}, scale, scale);
       } finally { await picture.release(); }
-      if (run !== this.hubRun || !this.tabSheet || this.privateMode || this.hubPrivate ||
+      if (run !== this.hubRun || (!homeOnly && (!this.tabSheet || this.hubPrivate)) || this.privateMode ||
           this.activeId !== id || this.currentUrl !== url || this.groupsPane) {
         await cropped.release();
         return;
       }
-      this.hubImage = cropped;
-      this.hubImageTab = id;
-      this.hubImageUrl = url;
-      this.hubImageAspect = page.width / page.height;
+      const aspect = page.width / page.height;
+      if (!homeOnly) {
+        this.hubImage = cropped;
+        this.hubImageTab = id;
+        this.hubImageUrl = url;
+        this.hubImageAspect = aspect;
+      }
       if (home) {
         const older = this.homePreviews.filter((p: HomeTabPreview) => p.id !== id).slice(-2);
-        this.homePreviews = older.concat([{ id: id, image: cropped, aspect: this.hubImageAspect }]);
+        this.homePreviews = older.concat([{ id, image: cropped, aspect }]);
+        const key = this.regularTabs.find((t: PhoneTab) => t.id === id)?.previewKey;
+        if (key) {
+          const size = cropped.getImageInfoSync().size;
+          const packer = image.createImagePacker();
+          try { this.previewCache?.save(key, size.width, size.height, await packer.packToData(cropped, {format:'image/jpeg', quality:75})); }
+          finally { await packer.release(); }
+        }
       }
     } catch (_) { /* The grid uses the card fallback if capture is unavailable. */ }
   }
@@ -1516,7 +1625,7 @@ struct PhoneBrowser {
   private expandTab(id: number): void {
     const current = this.hubTabs().find((t: PhoneTab) => t.id === id);
     const tile = this.thumbnailBounds(id);
-    if (!current || !tile) { this.resetTabMotion(); return; }
+    if (!current) { this.animateTab(false); return; }
     this.flightTab = current;
     const home = !this.hubPrivate && this.isStart(current.url) ? this.homePreview(id) : undefined;
     if (home) {
@@ -1527,10 +1636,9 @@ struct PhoneBrowser {
     }
     if (this.hubPrivate || !this.hubImage || id !== this.hubImageTab ||
         (this.isStart(current.url) ? '' : current.url) !== this.hubImageUrl) {
-      this.flightPreview = this.cardPreview(current) || '';
-      this.hubImage = undefined;
-    } else { this.flightPreview = ''; }
-    this.moveTabImage(tile, this.pageBounds(this.bottomToolbar && !this.isStart(current.url)), false);
+      this.flightPreview = this.cardPreview(current);
+    } else { this.flightPreview = undefined; }
+    this.animateTab(false, this.pageBounds(this.bottomToolbar && !this.isStart(current.url)), tile);
   }
 
   private showTabs(): void {
@@ -1549,7 +1657,7 @@ struct PhoneBrowser {
     this.chosenTabs = [];
     this.hubPrivate = this.privateMode;
     this.groupsPane = false;
-    if (!this.privateMode && !this.showStartPage) { this.send('overview'); }
+    if (!this.privateMode && !this.showStartPage) { this.send('overview', String(this.activeId)); }
     const id = this.hubActive();
     const tab = this.hubTabs().find((item: PhoneTab) => item.id === id);
     if (!tab) { this.tabSheet = true; return; }
@@ -1558,30 +1666,35 @@ struct PhoneBrowser {
     const preview = this.isStart(tab.url) ? undefined : this.cardPreview(tab);
     this.hubOpacity = 0;
     this.flightTab = tab;
+    const ui = this.getUIContext();
+    let attempts = 0;
     const enter = (): void => {
       if (run !== this.hubRun || !this.tabSheet) { return; }
-      if (id !== this.hubActive()) { this.resetTabMotion(); return; }
+      if (id !== this.hubActive() || this.groupsPane) { this.animateTab(true); return; }
       const tile = this.thumbnailBounds(id);
-      if (!tile) { this.resetTabMotion(); return; }
-      this.flightPreview = this.hubImage ? '' : (preview || this.cardPreview(tab) || '');
-      this.moveTabImage(page, tile, true);
+      // A frame callback can precede the grid's first layout or its scroll to
+      // the active tab. Keep the page visible until the thumbnail has bounds.
+      if (!tile && ++attempts < 8) {
+        ui.postFrameCallback(new PhoneMotionFrame(enter));
+        return;
+      }
+      this.flightPreview = this.hubImage ? undefined : (preview || this.cardPreview(tab));
+      this.animateTab(true, page, tile);
     };
-    if (canCapture && !preview) {
-      // Request the visible frame before mounting the hub. A slow snapshot
-      // falls back to the same card face used by the grid.
+    if (canCapture && page) {
       let scheduled = false;
       const schedule = (): void => {
         if (scheduled || run !== this.hubRun) { return; }
         scheduled = true;
-        this.getUIContext().postFrameCallback(new PhoneMotionFrame(enter));
+        ui.postFrameCallback(new PhoneMotionFrame(enter));
       };
-      const deadline = setTimeout(schedule, 80);
+      const deadline = setTimeout(schedule, 100);
       this.captureTab(run, id, this.currentUrl, page).finally(() => {
         clearTimeout(deadline);
         schedule();
       });
     } else {
-      this.getUIContext().postFrameCallback(new PhoneMotionFrame(enter));
+      ui.postFrameCallback(new PhoneMotionFrame(enter));
     }
     this.tabSheet = true;
   }
@@ -1662,7 +1775,7 @@ struct PhoneBrowser {
         this.send('systemBack');
         return true;
       }
-      if (this.hubPrivate === this.privateMode) { this.expandTab(this.activeId); }
+      if (this.hubPrivate === this.privateMode) { this.expandTab(this.hubActive()); }
       else { this.resetTabMotion(); }
       this.tabSheet = false;
     } else if (this.editing) {
@@ -2101,8 +2214,8 @@ struct PhoneBrowser {
       }.width('100%')
       Row({ space: 16 }) {
         Stack() {
-          if (this.previews.get(tab.id)) {
-            Image(this.previews.get(tab.id)).width('100%').height('100%').objectFit(ImageFit.Cover)
+          if (this.cardPreview(tab)) {
+            Image(this.cardPreview(tab)?.source).width('100%').height('100%').objectFit(ImageFit.Cover)
           } else {
             PhoneSiteIcon({ url: tab.url, diameter: 40, icons: this.icons, fetch: (url: string) => this.send('favicon', url) })
           }
@@ -2435,7 +2548,7 @@ struct PhoneBrowser {
   private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false): void {
     if (toPrivate) { this.clearSnackbars('tabs'); }
     if (toPrivate !== this.privateMode) { this.clearPrivateSelection(); this.dismissSiteDialogs(); }
-    if (toPrivate !== this.privateMode || route !== 'page') { this.resetTabMotion(); }
+    if (route !== 'page' || (toPrivate !== this.privateMode && !this.hubFlying)) { this.resetTabMotion(); }
     this.library = '';
     this.menuOpen = false;
     this.stopEditing();
@@ -2626,8 +2739,12 @@ struct PhoneBrowser {
     return this.hubPrivate ? this.activePrivate : this.regularState?.tabs[this.regularState.active]?.id ?? -1;
   }
 
-  private cardPreview(tab: PhoneTab): string | undefined {
-    return this.hubPrivate ? undefined : this.previews.get(tab.id);
+  private cardPreview(tab: PhoneTab): TabPreview | undefined {
+    if (this.hubPrivate) { return undefined; }
+    const preview = this.previews.get(tab.id);
+    if (preview?.url === tab.url) { return preview; }
+    const saved = tab.previewKey ? this.savedPreviews.get(tab.previewKey) : undefined;
+    return saved ? { key: tab.previewKey, url: tab.url, source: saved.source, aspect: saved.aspect } : undefined;
   }
 
   private draggedTileId: number = -1;
@@ -2752,7 +2869,7 @@ struct PhoneBrowser {
         ForEach(this.hubTabs().filter((other: PhoneTab) => other.group === tab.group).slice(0, 4), (child: PhoneTab) => {
           GridItem() {
             if (this.cardPreview(child)) {
-              Image(this.cardPreview(child)).width('100%').height('100%').objectFit(ImageFit.Cover)
+              Image(this.cardPreview(child)?.source).width('100%').height('100%').objectFit(ImageFit.Cover)
             } else if (this.isStart(child.url)) {
               this.icon(() => $r('app.media.phone_home'), 20)
             } else {
@@ -2839,13 +2956,8 @@ struct PhoneBrowser {
           Image(this.homePreview(tab.id)?.image).width('100%').aspectRatio(this.homePreview(tab.id)?.aspect ?? 1)
             .constraintSize({ maxHeight: 10000 }).position({ x: 0, y: 0 }).objectFit(ImageFit.Fill).syncLoad(true)
         } else if (this.cardPreview(tab)) {
-          Image(this.cardPreview(tab)).width('100%').height('100%').objectFit(ImageFit.Cover)
-        } else if (this.isStart(tab.url)) {
-          Image($r('app.media.phone_search_logo')).width('55%').height(40).objectFit(ImageFit.Contain)
-        } else {
-          Text(this.host(tab.url)).fontSize(15).fontColor($r('app.color.phone_subtle'))
-            .maxLines(2).textAlign(TextAlign.Center).padding(12)
-        }
+          this.cachedTabImage(this.cardPreview(tab)!)
+        } else { this.previewPlaceholder(tab) }
       }.id('phoneThumbnail' + tab.id).alignContent(Alignment.Top).width('100%').aspectRatio(0.85)
         .opacity(this.hubFlying && this.flightTab?.id === tab.id ? 0 : 1)
         .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 20, bottomRight: 20 }).clip(true)
@@ -2857,8 +2969,29 @@ struct PhoneBrowser {
       })
   }
 
+  @Builder
+  previewPlaceholder(tab: PhoneTab) {
+    if (this.isStart(tab.url)) {
+      Image($r('app.media.phone_search_logo')).width('55%').height(40).objectFit(ImageFit.Contain)
+    } else {
+      Text(this.host(tab.url)).fontSize(15).fontColor($r('app.color.phone_subtle'))
+        .maxLines(2).textAlign(TextAlign.Center).padding(12)
+    }
+  }
+
   private homePreview(id: number): HomeTabPreview | undefined {
     return this.homePreviews.find((p: HomeTabPreview) => p.id === id);
+  }
+
+  @Builder
+  cachedTabImage(preview: TabPreview) {
+    // Match the live viewport at full size and clip the lower part in a card.
+    Image(preview.source).width('100%').aspectRatio(preview.aspect).constraintSize({maxHeight:10000})
+      .position({x:0, y:0}).objectFit(ImageFit.Contain).syncLoad(true)
+      .onError(() => {
+        if (preview.key) { this.previewCache?.unreadable(preview.key, preview.source); }
+        if (this.flightPreview?.source === preview.source) { this.flightPreview = undefined; }
+      })
   }
 
   @Builder
@@ -2918,22 +3051,26 @@ struct PhoneBrowser {
           .gesture(PanGesture({direction:PanDirection.Horizontal, distance:12})
             .onActionEnd((e: GestureEvent) => this.swipeHubHeader(e.offsetX)))
       }
-      }.height(56).width('100%')
-      if (!this.choosingTabs && !this.groupsPane) {
-        TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
-          .placeholderColor($r('app.color.phone_subtle')).fontColor($r('app.color.phone_ink')).height(40)
-          .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.phone_field'))
-          .onChange((query: string) => { this.tabQuery = query; })
-          .margin({ top: 8, bottom: 8 })
-          .width('calc(100% - 32vp)')
-      }
+      }.height(56 + this.topInset).width('100%').padding({top:this.topInset})
+        .backgroundColor($r('app.color.phone_toolbar'))
+        .opacity(this.hubFlying && this.flightTab ? this.hubOpacity : 1)
       Column() {
-        PhonePaneMotion({route:this.groupsPane ? 'hub/regular/private/groups' : this.hubPrivate ? 'hub/regular/private' : 'hub/regular'}) {
-          this.hubList()
+        if (!this.choosingTabs && !this.groupsPane) {
+          TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
+            .placeholderColor($r('app.color.phone_subtle')).fontColor($r('app.color.phone_ink')).height(40)
+            .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.phone_field'))
+            .onChange((query: string) => { this.tabQuery = query; })
+            .margin({ top: 8, bottom: 8 })
+            .width('calc(100% - 32vp)')
         }
-      }.width('100%').layoutWeight(1).clip(true)
-    }.height('100%').width('100%').padding({top:this.topInset}).backgroundColor($r('app.color.phone_toolbar'))
-      .opacity(this.hubOpacity)
+        Column() {
+          PhonePaneMotion({route:this.groupsPane ? 'hub/regular/private/groups' : this.hubPrivate ? 'hub/regular/private' : 'hub/regular'}) {
+            this.hubList()
+          }
+        }.width('100%').layoutWeight(1).clip(true)
+      }.layoutWeight(1).width('100%').backgroundColor($r('app.color.phone_toolbar'))
+    }.height('100%').width('100%')
+      .opacity(this.hubFlying && this.flightTab ? 1 : this.hubOpacity)
   }
 
   @Builder
@@ -4704,7 +4841,7 @@ struct PhoneBrowser {
         Column() {
           Stack() {
             if (this.mountingEngine) { this.tabSurfaces() }
-          }.width('100%').layoutWeight(1)
+          }.id('phoneViewportHost').width('100%').layoutWeight(1)
             .onAreaChange((_previous: Area, area: Area) => this.updateWindowMetrics(area))
         }.width('100%').height('100%').padding({top:this.topInset})
         if (this.showStartPage) {
@@ -4774,29 +4911,27 @@ struct PhoneBrowser {
         this.tabGrid()
         if (this.groupId) { this.groupDialog() }
       }
-      if (this.hubFlying) {
+      if (this.hubFlying && this.flightTab) {
         Stack({alignContent:Alignment.TopStart}) {
-          if (this.flightPreview) {
-            Image(this.flightPreview).width('100%').height('100%').objectFit(ImageFit.Cover)
-          } else if (this.hubImage) { this.tabMotionImage() }
-          else if (this.flightTab) {
-            Stack() {
-              if (this.hubPrivate) { this.icon(() => $r('app.media.phone_menu_incognito'), 40) }
-              else if (this.isStart(this.flightTab.url)) {
-                Image($r('app.media.phone_search_logo')).width('55%').height(40).objectFit(ImageFit.Contain)
-              } else {
-                Text(this.host(this.flightTab.url)).fontSize(15).fontColor($r('app.color.phone_subtle'))
-              }
-            }.width('100%').height('100%').backgroundColor($r('app.color.phone_ntp'))
-          }
+          Stack({alignContent:Alignment.TopStart}) {
+            if (this.flightPreview) { this.cachedTabImage(this.flightPreview) }
+            else if (this.hubImage && this.hubImageTab === this.flightTab.id &&
+                this.hubImageUrl === (this.isStart(this.flightTab.url) ? '' : this.flightTab.url)) { this.tabMotionImage() }
+            else { this.previewPlaceholder(this.flightTab) }
+          }.width(this.flightPage.width).height(this.flightPage.height)
+            .backgroundColor(this.isStart(this.flightTab.url) ? $r('app.color.phone_ntp') : $r('app.color.phone_page'))
+            .constraintSize({minWidth:this.flightPage.width, minHeight:this.flightPage.height})
+            .position({x:0, y:0})
+            .scale({x:this.hubBounds.width / this.flightPage.width, y:this.hubBounds.width / this.flightPage.width,
+              centerX:0, centerY:0})
         }.width(this.hubBounds.width).height(this.hubBounds.height)
-          .position({x:this.hubBounds.x, y:this.hubBounds.y})
+          .position({x:0, y:0}).translate({x:this.hubBounds.x, y:this.hubBounds.y})
           .borderRadius({topLeft:12*this.hubCornerFraction, topRight:12*this.hubCornerFraction,
             bottomLeft:20*this.hubCornerFraction, bottomRight:20*this.hubCornerFraction}).clip(true)
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
       }
       if (this.addingShortcut) { this.shortcutDialog() }
-    }.width('100%').height('100%')
+    }.id('phoneTabScene').width('100%').height('100%')
   }
 
   private selectionMenuBelow(model: SiteDialogModel): boolean {

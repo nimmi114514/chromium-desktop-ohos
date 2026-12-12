@@ -1,4 +1,4 @@
-import { FrameCallback, curves } from '@kit.ArkUI';
+import { FrameCallback, UIContext, curves } from '@kit.ArkUI';
 
 export class PhoneMotionFrame extends FrameCallback {
   private start: () => void;
@@ -22,10 +22,18 @@ export function releaseSpring(velocity: number, remaining: number): ICurve {
 export function resistedDrag(distance: number, limit: number): number {
   return Math.sign(distance) * limit * (1 - Math.exp(-Math.abs(distance) / limit));
 }
-// Fit the leading edge of a tab on the folded Mate X7 in each direction.
-const tabShrink = curves.interpolatingSpring(0, 1, 784, 56);
-const tabExpand = curves.interpolatingSpring(0, 1, 676, 52);
-export function tabTravel(entering: boolean): ICurve { return entering ? tabShrink : tabExpand; }
+// Android Hub uses FastOutExtraSlowIn for both directions. Its two cubic
+// segments meet at 1/6 of the duration and 40% of the distance.
+export const tabTravelDuration = 325;
+export const tabToolbarFade = curves.cubicBezierCurve(0.4, 0, 1, 1);
+const tabFirstSegment = curves.cubicBezierCurve(0.3, 0, 0.8, 0.15);
+const tabLastSegment = curves.cubicBezierCurve(0.05, 0.7, 0.1, 1);
+export function animateTabTravel(ui: UIContext, step: (progress: number) => void, finish: () => void): void {
+  ui.keyframeAnimateTo({ onFinish: finish }, [
+    { duration: 54, curve: tabFirstSegment, event: () => step(0.4) },
+    { duration: tabTravelDuration - 54, curve: tabLastSegment, event: () => step(1) }
+  ]);
+}
 const popupSpring = curves.springMotion(0.42, 0.86);
 
 // ArkUI Navigation uses this interpolating spring for stack push and pop.
