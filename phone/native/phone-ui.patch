@@ -13,9 +13,9 @@
  BrowserAdapter& BrowserAdapter::GetInstance() {
    static BrowserAdapter helper;
    return helper;
-@@ -58,14 +64,15 @@
-                                              const aki::Value opt_value) {
-   std::lock_guard<std::mutex> lock(mutex_);
+@@ -61,14 +67,15 @@
+   static std::mutex command_mutex;
+   std::lock_guard<std::mutex> lock(command_mutex);
  
 -  CommandParameter param;
 +  CommandParameter param{};

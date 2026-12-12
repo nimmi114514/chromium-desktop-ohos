@@ -1,6 +1,6 @@
 # Chromium for OHOS
 
-适配 HarmonyOS / OpenHarmony（arm64 / API 26）的 Chromium 158.0.8116.0 浏览器 HAP 工程
+适配 HarmonyOS / OpenHarmony（arm64 / API 26）的 Chromium 158.0.8116.0 浏览器 HAP 工程，桌面版和手机版的应用版本均为 1.0.8。
 
 | 版本               | 适用设备   | 架构与界面                                                   |
 | :----------------- | :--------- | :----------------------------------------------------------- |

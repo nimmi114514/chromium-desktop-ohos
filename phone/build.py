@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 PHONE = Path(__file__).resolve().parent
 ROOT = PHONE.parent
-DESKTOP_BASE = '086d4f68f973262564b788e08fe5ff9e3cb67260'  # Desktop 1.0.7
+DESKTOP_BASE = 'd658fd8e5699d31b7d2d0793da7662ca4d012c0c'  # Shared shell with guarded startup
 
 
 def copy(source, destination):
@@ -33,7 +33,7 @@ def stage_shared_sources(project):
         with tarfile.open(fileobj=process.stdout, mode='r|') as archive:
             archive.extractall(project, filter='data')
         if process.wait():
-            raise RuntimeError('Cannot stage desktop 1.0.7 sources for the phone build')
+            raise RuntimeError('Cannot stage shared sources for the phone build')
     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1',
                     '-i', PHONE / 'native/phone-hap.patch'], cwd=project, check=True)
 
@@ -63,7 +63,8 @@ def main():
     else:
         template = subprocess.check_output(['git', 'show', DESKTOP_BASE + ':build-profile.json5'], cwd=ROOT)
         (project / 'build-profile.json5').write_bytes(template)
-    for name, dest in [('app.json5', 'AppScope/app.json5'),
+    for name, dest in [('hvigorfile.ts', 'chromium/hvigorfile.ts'),
+                       ('app.json5', 'AppScope/app.json5'),
                        ('module.json5', 'chromium/src/main/module.json5'),
                        ('engine-module.json5', 'web_engine/src/main/module.json5'),
                        ('ets/EntryAbility.ets', 'chromium/src/main/ets/entryability/EntryAbility.ets'),
@@ -120,6 +121,7 @@ def main():
             assert metadata['app']['bundleName'] == identity['bundleName']
             assert metadata['module']['deviceTypes'] == ['phone']
             assert metadata['app']['versionName'] == identity['versionName']
+            assert metadata['app']['versionCode'] == identity['versionCode']
             if [ability['name'] for ability in metadata['module']['abilities']] != ['EntryAbility']:
                 raise ValueError('The phone HAP must have one browser UIAbility')
             if any(Path(name).name in {'libphoneprivate.so', 'libphoneprivate158.so'} for name in archive.namelist()):

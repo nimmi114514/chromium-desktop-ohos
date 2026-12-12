@@ -1,4 +1,4 @@
-# Chromium 手机版 1.0.7（预览）
+# Chromium 手机版 1.0.8（预览）
 
 手机版使用 ArkUI 构建界面，包名为 `com.example.ohos.chromium.phone`。普通网页由自编 Chromium 158 渲染，无痕网页使用系统 ArkWeb 的隐私组件。两个模式共用一个窗口，默认使用 Android Mobile UA 和对应内核版本的 Client Hints。
 
@@ -17,7 +17,7 @@
 python3 phone/build.py
 ```
 
-脚本在 WSL 的私有 overlayfs 挂载中应用 `native/phone-ui.patch` 并增量编译。HAP 构建从桌面 1.0.7 提取共用源码到 `phone/build/project`，在该副本中应用 `native/phone-hap.patch`，再用 Windows DevEco Studio 26 打包。只修改 ArkTS 后可运行 `python3 phone/build.py --reuse-phone-engine`。
+脚本在 WSL 的私有 overlayfs 挂载中应用 `native/phone-ui.patch` 并增量编译。HAP 构建从固定的桌面壳提交提取共用源码到 `phone/build/project`，在该副本中应用 `native/phone-hap.patch`，再用 Windows DevEco Studio 26 打包。只修改 ArkTS 后可运行 `python3 phone/build.py --reuse-phone-engine`。
 
 默认产物为 `phone/outputs/Chromium_phone_unsigned.hap`。若已有与手机包名匹配的本机签名配置，可复用上一步编译的手机内核，生成签名包并安装：
 

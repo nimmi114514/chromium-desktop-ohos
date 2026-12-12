@@ -35,6 +35,8 @@ import { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSign
 import { PhoneHistoryPage, HistoryNotice } from './PhoneHistory';
 import { PhoneLibrary, LibraryReply, LibraryRow, nextLibraryRequest } from './PhoneLibrary';
 import { WebWindow, WebNodeHandleWindow } from 'web_engine';
+import { BrowserStartupState } from 'web_engine/src/main/ets/utils/BrowserStartupRequest';
+import { BrowserStartupNotice } from 'web_engine/src/main/ets/components/BrowserStartupNotice';
 import { CommandType, ConfigData, ContextType } from 'web_engine/src/main/ets/common/Constants';
 import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
 import { NativeContext, WindowBound } from 'web_engine/src/main/ets/interface/CommonInterface';
@@ -547,6 +549,14 @@ struct PhoneBrowser {
   @State @Watch('syncBarColors') showStartPage: boolean = false;
   @State loadProgress: number = -1;
   @State privateMode: boolean = false;
+  @State private startupState: BrowserStartupState = BrowserStartupState.Ready;
+  private retryStartup?: () => void;
+
+  private updateStartup(state: BrowserStartupState, retry: () => void): void {
+    this.startupState = state;
+    this.retryStartup = state === BrowserStartupState.Ready ? undefined : retry;
+  }
+
   @State desktopSite: boolean = false;
   @State loading: boolean = false;
   @State translationPhase: string = '';
@@ -4594,10 +4604,12 @@ struct PhoneBrowser {
   tabSurfaces() {
     Stack() {
       if (this.useNodes) {
-      WebNodeHandleWindow({ phoneUi: true })
-    } else {
-      WebWindow({ phoneUi: true })
-    }
+        WebNodeHandleWindow({ phoneUi: true,
+          onPhoneStartup: (state: BrowserStartupState, retry: () => void) => this.updateStartup(state, retry) })
+      } else {
+        WebWindow({ phoneUi: true,
+          onPhoneStartup: (state: BrowserStartupState, retry: () => void) => this.updateStartup(state, retry) })
+      }
     }.width('100%').height('100%').accessibilityLevel(this.editing || this.tabSheet || this.showStartPage ? 'no-hide-descendants' : 'auto')
     .visibility(this.privateMode ? Visibility.Hidden : Visibility.Visible)
     ForEach(this.endingPrivateSession ? [] : this.privateIds, (id: number) => {
@@ -4958,6 +4970,10 @@ struct PhoneBrowser {
             } })
         }
       }, (bar: PhoneSnackbarItem) => String(bar.id))
+      if (this.startupState !== BrowserStartupState.Ready && !this.privateMode) {
+        BrowserStartupNotice({ state: this.startupState, retry: () => this.retryStartup?.() })
+          .padding({ top: this.topInset, bottom: this.bottomInset })
+      }
     }.width('100%').height(LayoutPolicy.matchParent)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .onAppear(() => this.observeInsets())

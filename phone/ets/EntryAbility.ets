@@ -18,7 +18,7 @@ export default class EntryAbility extends WebAbility {
     if (config.colorMode !== undefined) { AppStorage.setOrCreate('phoneEffectiveColorMode', config.colorMode); }
   }
 
-  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+  protected handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     if (want.uri && /^https?:\/\//i.test(want.uri)) {
       const widget = this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length);
       this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {
