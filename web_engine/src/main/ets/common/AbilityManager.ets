@@ -36,6 +36,8 @@ AppStorage.setOrCreate('abilityProxyList', []);
 @injectable()
 export class AbilityManager {
   private appStorage: WebProxy[];
+  // A detached tab can lay out its Chromium frame before its Ability loads.
+  private captionHeightsPx: Map<string, number> = new Map();
 
   constructor() {
     let appStorageLink: SubscribedAbstractProperty<WebProxy[]>
@@ -61,6 +63,7 @@ export class AbilityManager {
 
   public removeProxy(proxyId: string | number) {
     let id = this.paramNormalization(proxyId);
+    this.captionHeightsPx.delete(id);
     for (let i = 0; i < this.appStorage.length; i++) {
       if (id === this.appStorage[i].getWindowId()) {
         this.appStorage.splice(i, 1);
@@ -77,6 +80,16 @@ export class AbilityManager {
       }
     }
     return undefined;
+  }
+
+  public setCaptionHeight(id: number, heightPx: number): void {
+    const windowId = this.paramNormalization(id);
+    this.captionHeightsPx.set(windowId, heightPx);
+    this.getProxy(windowId)?.updateCaptionHeight?.(heightPx);
+  }
+
+  public getCaptionHeight(windowId: string): number | undefined {
+    return this.captionHeightsPx.get(windowId);
   }
 
   public getProxyDefault(): WebProxy | undefined {

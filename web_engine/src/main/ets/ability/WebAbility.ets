@@ -13,7 +13,7 @@ import { AbilityManager } from '../common/AbilityManager';
 import { AppLifecycleAdapter } from '../adapter/AppLifecycleAdapter';
 import { BrowserCloseResponse, CaptionButtonRect, WindowBound, WinLimits, IWebAppInfo, WindowStatus } from '../interface/CommonInterface';
 import { BusinessError, deviceInfo, settings } from '@kit.BasicServicesKit';
-import { CommandType, ConfigData, WebStatus } from '../common/Constants';
+import { CommandType, ConfigData, kTitleBarHeightVP, WebStatus } from '../common/Constants';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
@@ -28,6 +28,8 @@ import { kvManager, KVStoreInterface } from '../utils/KVStore';
 const TAG: string = 'WebAbility';
 
 export class WebAbility extends WebBaseAbility {
+  private captionWindow?: window.Window;
+  private appliedDecorHeightVp: number = kTitleBarHeightVP.kDefault;
   private closingBeforeStartup: boolean = false;
   private deferredWants: (() => void)[] = [];
   private wantTimer: number = -1;
@@ -372,6 +374,11 @@ export class WebAbility extends WebBaseAbility {
         LogUtil.error(TAG, 'Failed to register window title button change callback: ' + JSON.stringify(exception));
       }
 
+      if (this.hideTitleBar && this.titleButtonVisible) {
+        this.captionWindow = window;
+        this.refreshCaptionHeight();
+      }
+
       if (deviceInfo.sdkApiVersion >= 15) {
         this.nativeContext.RegisterWindowEventFilter(window.getWindowProperties().id);
       }
@@ -397,6 +404,8 @@ export class WebAbility extends WebBaseAbility {
   }
 
   onWindowStageDestroy() {
+    this.captionWindow = undefined;
+    this.appliedDecorHeightVp = kTitleBarHeightVP.kDefault;
     this.unregisterDisplayBrightnessObserver();
     LogUtil.info(TAG, '[ohoswindow] in WebAbility onWindowStageDestroy.');    
     if (CheckEmptyUtils.isEmpty(this.xcomponentId)) {
@@ -629,7 +638,33 @@ export class WebAbility extends WebBaseAbility {
     }
   }
 
+  private refreshCaptionHeight(): void {
+    const heightPx = this.abilityManager?.getCaptionHeight(this.xcomponentId);
+    if (heightPx !== undefined) {
+      this.updateCaptionHeight(heightPx);
+    }
+  }
+
+  updateCaptionHeight(heightPx: number): void {
+    const win = this.captionWindow;
+    if (!win) {
+      return;
+    }
+    try {
+      const heightVp = this.canManageSystemBar() ? kTitleBarHeightVP.kDefault :
+        Math.max(kTitleBarHeightVP.kMinimum, Math.min(kTitleBarHeightVP.kMaximum,
+          Math.round(win.getUIContext().px2vp(heightPx))));
+      if (heightVp !== this.appliedDecorHeightVp) {
+        win.setWindowDecorHeight(heightVp);
+        this.appliedDecorHeightVp = heightVp;
+      }
+    } catch (err) {
+      LogUtil.error(TAG, 'Failed to align window caption buttons: ' + JSON.stringify(err));
+    }
+  }
+
   private notifyWindowStatusChange(status: window.WindowStatusType) {
+    this.refreshCaptionHeight();
     this.nativeContext.OnWindowStatusChange(this.xcomponentId, status);
 
     if (status === window.WindowStatusType.MINIMIZE || this.deviceModeChangeEvent === undefined) {
