@@ -414,7 +414,7 @@ export class WebAbility extends WebBaseAbility {
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    LogUtil.info(TAG, `[ohoswindow] in WebAbility onNewWant, want is ${JSON.stringify(want)}, param is ${JSON.stringify(launchParam)}.`);
+    LogUtil.info(TAG, '[ohoswindow] WebAbility received a launch request');
     if (this.closingBeforeStartup) {
       return;
     }
