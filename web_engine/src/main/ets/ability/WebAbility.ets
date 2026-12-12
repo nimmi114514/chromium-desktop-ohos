@@ -1,6 +1,7 @@
 // Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
+import { BrowserStartupRequest } from '../utils/BrowserStartupRequest';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import CheckEmptyUtils from '../utils/CheckEmptyUtils';
 import Inject from '../common/InjectModule';
@@ -27,6 +28,44 @@ import { kvManager, KVStoreInterface } from '../utils/KVStore';
 const TAG: string = 'WebAbility';
 
 export class WebAbility extends WebBaseAbility {
+  private closingBeforeStartup: boolean = false;
+  private deferredWants: (() => void)[] = [];
+  private wantTimer: number = -1;
+
+  private cancelWaitingStart(): boolean {
+    if (!this.closingBeforeStartup && this.nativeContext.hasBrowserMainStarted()) {
+      return false;
+    }
+    this.closingBeforeStartup = true;
+    BrowserStartupRequest.cancelWindow(this.xcomponentId);
+    this.clearDeferredWants();
+    return true;
+  }
+
+  private clearDeferredWants(): void {
+    if (this.wantTimer !== -1) {
+      clearTimeout(this.wantTimer);
+      this.wantTimer = -1;
+    }
+    this.deferredWants = [];
+  }
+
+  private deliverDeferredWants(): void {
+    this.wantTimer = -1;
+    if (this.closingBeforeStartup || this.deferredWants.length === 0) {
+      return;
+    }
+    if (!this.nativeContext.hasBrowserMainStarted() || this.nativeContext.GetLastActiveWidgetId() === 0) {
+      this.wantTimer = setTimeout(() => this.deliverDeferredWants(), 400);
+      return;
+    }
+    const pending = this.deferredWants;
+    this.deferredWants = [];
+    for (const deliver of pending) {
+      deliver();
+    }
+  }
+
   private static WINDOW_CLOSE: number = 1000;
   private static SLEEP_INTERVAL_MS = 10;
   private static MAXIMUM_NUM_OF_SLEEP_CYCLES = 250;
@@ -376,6 +415,17 @@ export class WebAbility extends WebBaseAbility {
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     LogUtil.info(TAG, `[ohoswindow] in WebAbility onNewWant, want is ${JSON.stringify(want)}, param is ${JSON.stringify(launchParam)}.`);
+    if (!this.nativeContext.hasBrowserMainStarted() || this.deferredWants.length > 0) {
+      this.deferredWants.push(() => this.handleNewWant(want, launchParam));
+      if (this.wantTimer === -1) {
+        this.deliverDeferredWants();
+      }
+      return;
+    }
+    this.handleNewWant(want, launchParam);
+  }
+
+  private handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     const params = want?.parameters;    
     let uriNotNull = want["uri"] !== undefined && want["uri"] !== '';
     if (want!== undefined && want !== null) {
@@ -427,11 +477,17 @@ export class WebAbility extends WebBaseAbility {
   }
 
   onPrepareToTerminate(): boolean {
+    if (this.cancelWaitingStart()) {
+      return false;
+    }
     this.nativeContext.OnWindowEvent(this.xcomponentId, WebAbility.WINDOW_CLOSE);
     return true;
   }
 
   async onPrepareToTerminateAsync(): Promise<boolean> {
+    if (this.cancelWaitingStart()) {
+      return false;
+    }
     let id: number = Number(this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length));
     let response: BrowserCloseResponse = BrowserCloseResponse.kUndetermined;
     this.nativeContext.OnWindowEvent(this.xcomponentId, WebAbility.WINDOW_CLOSE);
@@ -454,6 +510,10 @@ export class WebAbility extends WebBaseAbility {
 
   async onDestroy(): Promise<void> {
     this.unregisterDisplayBrightnessObserver();
+    this.clearDeferredWants();
+    if (this.cancelWaitingStart()) {
+      return;
+    }
     let id: number = Number(this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length));
     while (true) {
       await this.sleep(WebAbility.SLEEP_INTERVAL_MS);

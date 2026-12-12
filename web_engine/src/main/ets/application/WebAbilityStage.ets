@@ -79,8 +79,8 @@ export class WebAbilityStage extends AbilityStage {
     if (!this.nativeContext) {
       this.nativeContext = JsBindingUtils.getNativeContext(ContextType.kMainProcess);
     }
-    if (GlobalThisHelper.isLaunched()) {
-      this.nativeContext?.ExecuteCommand(
+    if (GlobalThisHelper.isLaunched() && this.nativeContext?.hasBrowserMainStarted()) {
+      this.nativeContext.ExecuteCommand(
         CommandType.kAppExit, { is_sync: false });
     } else {
       return AbilityConstant.PrepareTermination.TERMINATE_IMMEDIATELY;
