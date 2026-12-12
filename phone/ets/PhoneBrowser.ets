@@ -19,6 +19,8 @@ import { uniformTypeDescriptor } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { webview } from '@kit.ArkWeb';
+import { PhoneSnackbarItem, PhoneSnackbarOverlay, SnackbarSource } from './PhoneSnackbar';
+import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneDownloads } from './PhoneDownloads';
 import { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
 import { HomeTheme, Palette, PALETTES, PhoneCustomization, ThemePane, ThemeTile, themeParent } from './PhoneCustomization';
@@ -176,7 +178,6 @@ interface HomeTabPreview { id: number; image: image.PixelMap; aspect: number }
 interface FixedThemeRequest { id: number; url: string }
 interface DailyThemeRequest { id: number; collection: string; token: string }
 interface ClosedHubTab { id: number; title: string; start: boolean }
-interface HubClosure { tabs: ClosedHubTab[] }
 
 interface BrowserState extends PhoneSiteDetails {
   pendingClosedTabs?: ClosedHubTab[];
@@ -582,8 +583,12 @@ struct PhoneBrowser {
   @State recentPending: boolean = false;
   @State @Watch('syncBarColors') hubPrivate: boolean = false;
   @State regularTabs: PhoneTab[] = [];
-  @State pendingClosures: HubClosure[] = [];
-  private closureTimer: number = -1;
+  @State private snackbars: PhoneSnackbarItem[] = [];
+  private nextSnackbar: number = 0;
+  private snackbarTimer: number = -1;
+  private showNotice = (message: ResourceStr): void => {
+    if (this.pageVisible) { this.postSnackbar('notice', message); }
+  };
   private keepHubOnUndo: boolean = false;
   @State privateIds: number[] = [];
   private privatePages: Map<number, PhonePrivateTab> = new Map();
@@ -650,6 +655,7 @@ struct PhoneBrowser {
   private useNodes: boolean = this.nativeContext.IsSupportNodeHandleFeature();
 
   aboutToAppear(): void {
+    this.getUIContext().getHostContext()?.eventHub.on(PHONE_NOTICE_EVENT, this.showNotice);
     const external = !!this.launchUri && !this.isStart(this.launchUri);
     this.emptyRegularHub = !external && this.lastRegularSurface === 'hub';
     this.tabSheet = this.emptyRegularHub;
@@ -722,12 +728,9 @@ struct PhoneBrowser {
           this.savedTitle = state.accountFolders ? '已保存至“' + folder + '”' : '书签已保存';
           this.savedLocation = state.accountFolders ? (state.localBookmark ? '在这部设备上' : this.account.email || '') : '在 ' + folder + ' 中';
           this.bookmarkSheet = true;
-          clearTimeout(this.bookmarkTimer);
-          if (!accessibility.isOpenAccessibilitySync()) {
-            this.bookmarkTimer = setTimeout(() => { this.bookmarkSheet = false; }, 10000);
-          }
+          this.holdBookmarkSheet(false);
         } else {
-          this.getUIContext().getPromptAction().showToast({message:'未能更新书签'});
+          this.showNotice('未能更新书签');
         }
         return;
       }
@@ -738,8 +741,8 @@ struct PhoneBrowser {
       }
       if (state.downloadOperationError) {
         const reason = state.downloadOperationError;
-        this.getUIContext().getPromptAction().showToast({message:reason === 'exists' ? '该文件名已存在' :
-          reason === 'delete' ? '无法删除文件' : '无法重命名文件'});
+        this.showNotice(reason === 'exists' ? '该文件名已存在' :
+          reason === 'delete' ? '无法删除文件' : '无法重命名文件');
         if (this.library === 'downloads') { ++this.libraryChange; }
         return;
       }
@@ -778,7 +781,7 @@ struct PhoneBrowser {
       if (state.themeRequestId !== undefined && state.themeRequestId !== this.backdropRequest) { return; }
       if (state.themeRefreshFailed) {
         this.refreshRetryAfter = Date.now() + 60000;
-        if (!this.passiveRefresh && this.pendingDaily) { this.getUIContext().getPromptAction().showToast({message:'无法刷新背景，请重试'}); }
+        if (!this.passiveRefresh && this.pendingDaily) { this.showNotice('无法刷新背景，请重试'); }
         this.pendingDaily = false;
         return;
       }
@@ -811,7 +814,7 @@ struct PhoneBrowser {
         return;
       }
       if (state.readerUnavailable) {
-        this.getUIContext().getPromptAction().showToast({ message: '此网页不支持阅读模式' });
+        this.showNotice('此网页不支持阅读模式');
         return;
       }
       if (state.colorTab !== undefined) {
@@ -1137,7 +1140,7 @@ struct PhoneBrowser {
   }
 
   private insetWindow?: window.Window;
-  private keyboardHeight: number = 0;
+  @State private keyboardHeight: number = 0;
   private keyboardHiding: boolean = false;
   private onKeyboardHeight = (height: number): void => { this.keyboardHeight = height; };
   private onKeyboardWillHide = (): void => { this.keyboardHiding = true; };
@@ -1279,7 +1282,7 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
-    this.finishClosures();
+    this.clearSnackbars();
     if (!this.awaitingRestore) { this.send('saveRegular'); }
     this.pageVisible = false;
     this.onKeyboardDidHide();
@@ -1297,7 +1300,8 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
-    this.finishClosures();
+    this.getUIContext().getHostContext()?.eventHub.off(PHONE_NOTICE_EVENT, this.showNotice);
+    this.clearSnackbars();
     clearTimeout(this.bookmarkTimer);
     this.dismissSiteDialogs();
     this.dismissPageAction();
@@ -1644,7 +1648,7 @@ struct PhoneBrowser {
       this.chosenTabs = [];
     } else if (this.tabSheet) {
       if (!this.privateMode && this.emptyRegularHub) {
-        this.finishClosures();
+        this.clearSnackbars('tabs');
         this.send('systemBack');
         return true;
       }
@@ -1656,7 +1660,7 @@ struct PhoneBrowser {
     } else if (this.finding) {
       this.endFind();
     } else if (this.activeId >= 0) {
-      this.finishClosures();
+      this.clearSnackbars('tabs');
       this.pageCommand('systemBack');
     } else {
       return false;
@@ -1896,7 +1900,7 @@ struct PhoneBrowser {
       });
     } catch (err) {
       this.finishSiteDialog(model.id, 'dismiss');
-      this.getUIContext().getPromptAction().showToast({message:'无法打开系统自动填充'});
+      this.showNotice('无法打开系统自动填充');
     }
   }
 
@@ -2193,7 +2197,7 @@ struct PhoneBrowser {
     const url = privateSearchDestination(text, this.searchTemplate);
     this.clearPrivateSelection();
     if (url) { this.privateCommand('new', url); }
-    else { this.getUIContext().getPromptAction().showToast({message: '当前搜索引擎不可用'}); }
+    else { this.showNotice('当前搜索引擎不可用'); }
   }
 
   private privateLocation(id: number, url: string): void {
@@ -2314,7 +2318,7 @@ struct PhoneBrowser {
     if (command === 'open' || command === 'submit') {
       const dest = command === 'submit' ? privateDestination(value, this.searchTemplate) : value;
       if (!/^https?:\/\//i.test(dest) && dest !== PRIVATE_START) {
-        this.getUIContext().getPromptAction().showToast({ message: '无法打开此地址或搜索引擎暂不可用' });
+        this.showNotice('无法打开此地址或搜索引擎暂不可用');
         return;
       }
       page.url = dest;
@@ -2378,6 +2382,13 @@ struct PhoneBrowser {
     this.action('open', 'chrome://bookmarks/');
   }
 
+  private holdBookmarkSheet(held: boolean): void {
+    clearTimeout(this.bookmarkTimer);
+    if (!held && this.bookmarkSheet && !accessibility.isOpenAccessibilitySync()) {
+      this.bookmarkTimer = setTimeout(() => { this.bookmarkSheet = false; }, 10000);
+    }
+  }
+
   private usesGoogle(): boolean {
     return this.googleEngine ?? (/Google/i.test(this.engine));
   }
@@ -2412,7 +2423,7 @@ struct PhoneBrowser {
   }
 
   private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false): void {
-    if (toPrivate) { this.finishClosures(); }
+    if (toPrivate) { this.clearSnackbars('tabs'); }
     if (toPrivate !== this.privateMode) { this.clearPrivateSelection(); this.dismissSiteDialogs(); }
     if (toPrivate !== this.privateMode || route !== 'page') { this.resetTabMotion(); }
     this.library = '';
@@ -2671,7 +2682,7 @@ struct PhoneBrowser {
   private focusPane(incognito: boolean, groups: boolean = false): void {
     if (this.hubPrivate === incognito && this.groupsPane === groups) { return; }
     this.resetTabMotion();
-    if (incognito) { this.finishClosures(); }
+    if (incognito) { this.clearSnackbars('tabs'); }
     this.hubPrivate = incognito;
     this.groupsPane = groups;
     this.groupId = '';
@@ -3002,17 +3013,39 @@ struct PhoneBrowser {
     this.send(undo ? 'undoPhoneClose' : 'commitPhoneClose', JSON.stringify(tabs.map((tab: ClosedHubTab) => tab.id)));
   }
 
-  private finishClosures(): void {
-    clearTimeout(this.closureTimer);
-    for (const closure of this.pendingClosures) { this.resolveClosure(closure.tabs, false); }
-    this.pendingClosures = [];
+  private startSnackbarTimer(held: boolean = false): void {
+    clearTimeout(this.snackbarTimer);
+    const current = this.snackbars[0];
+    if (!current || held) { return; }
+    const duration = accessibility.isOpenAccessibilitySync() ? 30000 : current.action ? 10000 : 3000;
+    this.snackbarTimer = setTimeout(() => this.dismissSnackbar(current.id, false), duration);
   }
 
-  private startClosureTimer(): void {
-    clearTimeout(this.closureTimer);
-    if (!this.pendingClosures.length) { return; }
-    const duration = accessibility.isOpenAccessibilitySync() ? 30000 : 10000;
-    this.closureTimer = setTimeout(() => this.dismissClosure(false), duration);
+  private postSnackbar(source: SnackbarSource, message: ResourceStr, action?: Resource,
+    finish?: (undo: boolean) => void): void {
+    const bar: PhoneSnackbarItem = { id: ++this.nextSnackbar, source, message, action, finish };
+    const pending = [bar, ...this.snackbars.filter((item: PhoneSnackbarItem) => item.source !== 'notice')];
+    const oldest = pending.length > 10 ? pending.pop() : undefined;
+    this.snackbars = pending;
+    this.startSnackbarTimer();
+    oldest?.finish?.(false);
+  }
+
+  private clearSnackbars(source?: SnackbarSource): void {
+    const removed = this.snackbars.filter((item: PhoneSnackbarItem) => !source || item.source === source);
+    if (!removed.length) { return; }
+    const clearingCurrent = removed[0].id === this.snackbars[0].id;
+    this.snackbars = source ? this.snackbars.filter((item: PhoneSnackbarItem) => item.source !== source) : [];
+    if (clearingCurrent) { this.startSnackbarTimer(); }
+    removed.forEach((item: PhoneSnackbarItem) => item.finish?.(false));
+  }
+
+  private dismissSnackbar(id: number, undo: boolean): void {
+    const current = this.snackbars[0];
+    if (!current || current.id !== id) { return; }
+    this.snackbars = this.snackbars.slice(1);
+    this.startSnackbarTimer();
+    current.finish?.(undo);
   }
 
   private showClosure(tabs: ClosedHubTab[]): void {
@@ -3021,41 +3054,13 @@ struct PhoneBrowser {
       this.resolveClosure(tabs, false);
       return;
     }
-    const queue = [{ tabs: tabs } as HubClosure, ...this.pendingClosures];
-    if (queue.length > 10) { this.resolveClosure(queue.pop()!.tabs, false); }
-    this.pendingClosures = queue;
-    this.startClosureTimer();
-  }
-
-  private dismissClosure(undo: boolean): void {
-    const current = this.pendingClosures[0];
-    if (!current) { return; }
-    if (undo && this.emptyRegularHub && this.tabSheet) { this.keepHubOnUndo = true; }
-    this.pendingClosures = this.pendingClosures.slice(1);
-    this.resolveClosure(current.tabs, undo);
-    this.startClosureTimer();
-  }
-
-  private closureMessage(closure: HubClosure): Resource {
-    if (closure.tabs.length > 1) { return $r('app.string.phone_tabs_closed', closure.tabs.length); }
-    const tab = closure.tabs[0];
-    return tab.start ? $r('app.string.phone_new_tab_closed') : $r('app.string.phone_tab_closed', tab.title);
-  }
-
-  @Builder
-  closureBar(closure: HubClosure) {
-    Row({space: 8}) {
-      Text(this.closureMessage(closure)).fontSize(14).fontColor($r('app.color.phone_snackbar_text'))
-        .maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis}).layoutWeight(1)
-      Button($r('app.string.phone_closure_undo'), {type: ButtonType.Capsule}).id('phoneUndoTabClose')
-        .height(44).padding({left:12,right:12}).fontSize(14).fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.phone_snackbar_action')).backgroundColor(Color.Transparent)
-        .onClick(() => this.dismissClosure(true))
-    }.id('phoneTabClosureBar').constraintSize({minHeight:48,maxWidth:568})
-      .width('calc(100% - 24vp)').padding({left:16,right:4,top:2,bottom:2})
-      .borderRadius(8).backgroundColor($r('app.color.phone_snackbar_surface'))
-      .shadow(ShadowStyle.OUTER_DEFAULT_XS)
-      .transition(barTransition(12))
+    const tab = tabs[0];
+    const message = tabs.length > 1 ? $r('app.string.phone_tabs_closed', tabs.length) :
+      tab.start ? $r('app.string.phone_new_tab_closed') : $r('app.string.phone_tab_closed', tab.title);
+    this.postSnackbar('tabs', message, $r('app.string.phone_closure_undo'), (undo: boolean) => {
+      if (undo && this.emptyRegularHub && this.tabSheet) { this.keepHubOnUndo = true; }
+      this.resolveClosure(tabs, undo);
+    });
   }
 
   private chooseTabs(): void {
@@ -3212,7 +3217,7 @@ struct PhoneBrowser {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     context.startAbility({bundleName: 'com.huawei.hmos.settings', abilityName: 'com.huawei.hmos.settings.MainAbility',
       uri: 'default_browser_settings'}).catch((e: BusinessError) => {
-      this.getUIContext().getPromptAction().showToast({message: '无法打开系统默认浏览器设置'});
+      this.showNotice('无法打开系统默认浏览器设置');
     });
   }
 
@@ -3254,7 +3259,7 @@ struct PhoneBrowser {
     } catch {
       if (name) {
         await this.removeHomeBackground(name);
-        this.getUIContext().getPromptAction().showToast({message: '无法设置背景图片'});
+        this.showNotice('无法设置背景图片');
       }
     }
   }
@@ -3410,6 +3415,14 @@ struct PhoneBrowser {
         this.siteInfoRow($r('app.media.phone_menu_settings'), () => '权限', () => '', '权限')
       }
     }.width('100%').padding({bottom:16}).backgroundColor($r('app.color.phone_module'))
+  }
+
+  @Builder
+  savedBookmarkSheet() {
+    PhoneMessageBanner({ messageKey: this.savedBookmark.id || '', horizontalOnly: true,
+      dismiss: () => { this.bookmarkSheet = false; }, hold: (held: boolean) => this.holdBookmarkSheet(held) }) {
+      this.savedBookmarkCard()
+    }
   }
 
   @Builder
@@ -3946,7 +3959,7 @@ struct PhoneBrowser {
   private openNotificationSettings(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     notificationManager.openNotificationSettings(context).catch(() => {
-      this.getUIContext().getPromptAction().showToast({message:'无法打开系统通知设置'});
+      this.showNotice('无法打开系统通知设置');
     });
   }
 
@@ -4543,6 +4556,9 @@ struct PhoneBrowser {
         this.deletion(true)
       } else if (scene === 'downloads') {
         PhoneDownloads({topInset:this.topInset,bottomInset:this.bottomInset,reply:this.libraryReply,
+          offerUndo:(message: Resource, finish: (undo: boolean) => void) =>
+            this.postSnackbar('downloads', message, $r('app.string.phone_dl_undo'), finish),
+          finishRemoval:() => this.clearSnackbars('downloads'),
           front:this.library === 'downloads' && this.pageVisible,backEvent:this.libraryBack,changeEvent:this.libraryChange,
           command:(name: string, value: string) => this.send(name,value),close:() => this.exitSecondary(),
           settings:() => { this.send('phonePreferences'); this.library = 'downloadSettings'; },systemBack:() => this.onBackPress()})
@@ -4801,7 +4817,7 @@ struct PhoneBrowser {
       const data = new systemShare.SharedData({ utd: uniformTypeDescriptor.UniformDataType.PLAIN_TEXT, content: text });
       await new systemShare.ShareController(data).show(context, {});
     } catch {
-      this.getUIContext().getPromptAction().showToast({ message: '无法打开系统分享' });
+      this.showNotice('无法打开系统分享');
     }
   }
 
@@ -4890,14 +4906,8 @@ struct PhoneBrowser {
             targetSpace: selectionMenuGap })
         }
       }
-      if (this.pendingClosures.length && !(this.tabSheet ? this.hubPrivate : this.privateMode) && !this.library && !this.editing) {
-        Column() {
-          this.closureBar(this.pendingClosures[0])
-        }.width('100%').position({left:0,bottom:this.bottomInset + (!this.tabSheet && this.toolbarAtBottom() ? 64 : 8)})
-          .hitTestBehavior(HitTestMode.Transparent)
-      }
       if (this.menuOpen) { this.menu() }
-      Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.bookmarkSheet, this.savedBookmarkCard(), {
+      Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.bookmarkSheet, this.savedBookmarkSheet(), {
         height:SheetSize.FIT_CONTENT,dragBar:false,showClose:false,backgroundColor:$r('app.color.phone_bookmark_surface')
       })
       Column().width(0).height(0).accessibilityLevel('no')
@@ -4935,6 +4945,19 @@ struct PhoneBrowser {
             else { this.beginSignin(this.selectedSigninAccount().key); }
           }, secondary:() => this.endSignin(), terms:() => this.beginSignin('', true)})
       }
+      ForEach(this.snackbars.slice(0, 1), (bar: PhoneSnackbarItem) => {
+        if (bar.source === 'notice' || (bar.source === 'downloads' && this.library === 'downloads') ||
+            (bar.source === 'tabs' && !this.library && !this.editing && !this.menuOpen &&
+              !(this.tabSheet ? this.hubPrivate : this.privateMode))) {
+          PhoneSnackbarOverlay({ item: bar, mode: this.themeMode(), wide: this.largeScreen,
+            bottom: Math.max(this.getUIContext().px2vp(this.keyboardHeight), this.bottomInset +
+              (!this.library && !this.tabSheet && !this.editing && this.toolbarAtBottom() ? 56 : 0)),
+            finish: (undo: boolean) => this.dismissSnackbar(bar.id, undo),
+            hold: (held: boolean) => {
+              if (this.snackbars[0]?.id === bar.id) { this.startSnackbarTimer(held); }
+            } })
+        }
+      }, (bar: PhoneSnackbarItem) => String(bar.id))
     }.width('100%').height(LayoutPolicy.matchParent)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .onAppear(() => this.observeInsets())

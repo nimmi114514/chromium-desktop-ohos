@@ -213,6 +213,7 @@ export struct PhoneMessageBanner {
   @BuilderParam content: () => void;
   @Prop @Watch('resetDrag') messageKey: string = '';
   @Prop atBottom: boolean = false;
+  @Prop horizontalOnly: boolean = false;
   dismiss: () => void = () => {};
   hold: (dragging: boolean) => void = () => {};
   @State private x: number = 0;
@@ -240,11 +241,11 @@ export struct PhoneMessageBanner {
   private follow(event: GestureEvent): void {
     if (this.closing) { return; }
     if (!this.axis) {
-      this.axis = Math.abs(event.offsetX) > Math.abs(event.offsetY) ? 'x' : 'y';
+      this.axis = this.horizontalOnly || Math.abs(event.offsetX) > Math.abs(event.offsetY) ? 'x' : 'y';
     }
     if (this.axis === 'x') {
       this.x = Math.max(-this.widthVp, Math.min(this.widthVp, event.offsetX));
-      this.alpha = 1 - Math.abs(this.x) / this.widthVp;
+      this.alpha = this.horizontalOnly ? 1 : 1 - Math.abs(this.x) / this.widthVp;
     } else {
       const outward = this.atBottom ? event.offsetY : -event.offsetY;
       this.y = Math.min(this.heightVp, Math.max(0, outward)) * (this.atBottom ? 1 : -1);
@@ -258,7 +259,8 @@ export struct PhoneMessageBanner {
     const offset = horizontal ? this.x : this.y;
     const fling = Math.abs(speed) >= 650;
     const far = Math.abs(offset) >= (horizontal ? 10 : 16);
-    const close = !cancelled && (fling ? offset * speed > 0 && (!horizontal || far) : far);
+    const close = !cancelled && (this.horizontalOnly ? Math.abs(offset) >= 16 :
+      (fling ? offset * speed > 0 && (!horizontal || far) : far));
     const extent = horizontal ? this.widthVp : this.heightVp;
     const target = close ? Math.sign(offset) * (extent + 12) : 0;
     const run = ++this.run;
@@ -284,7 +286,7 @@ export struct PhoneMessageBanner {
       })
       .translate({x:this.x, y:this.y}).opacity(this.alpha)
       .accessibilityCustomActions([{name:$r('app.string.phone_dismiss_message'), onAction:() => this.dismiss()}])
-      .priorityGesture(PanGesture({fingers:1, direction:PanDirection.All, distance:6})
+      .priorityGesture(PanGesture({fingers:1, direction:this.horizontalOnly ? PanDirection.Horizontal : PanDirection.All, distance:6})
         .onActionStart(() => {
           if (!this.closing) { ++this.run; this.axis = ''; this.hold(true); }
         })

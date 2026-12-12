@@ -1,3 +1,4 @@
+import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 import { BusinessError } from '@kit.BasicServicesKit';
 // Phone secondary screens follow Android HistoryManager, BookmarkManager and DownloadHome.
@@ -193,7 +194,7 @@ struct PhoneLibraryPage {
       this.editRequest = 0;
       if (this.reply.next === 'invalid') { this.editError = '请检查网址和文件夹'; return; }
       if (this.reply.next === 'unavailable') {
-        this.getUIContext().getPromptAction().showToast({message:'这条书签已移除或无法编辑'});
+        showPhoneNotice(this.getUIContext().getHostContext(), '这条书签已移除或无法编辑');
       }
       this.changed();
       this.closeEditor();

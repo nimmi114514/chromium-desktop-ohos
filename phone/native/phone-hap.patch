@@ -52,18 +52,52 @@ index 81ec531..cc35a0f 100644
      this.themeAdapter = themeAdapter;
      this.nodeHandleManager = nodeHandleManager;
 diff --git a/web_engine/src/main/ets/adapter/WebAppAdapter.ets b/web_engine/src/main/ets/adapter/WebAppAdapter.ets
-index d62bb37..864d919 100644
 --- a/web_engine/src/main/ets/adapter/WebAppAdapter.ets
 +++ b/web_engine/src/main/ets/adapter/WebAppAdapter.ets
-@@ -62,7 +62,7 @@ export class WebAppAdapter extends BaseAdapter {
-       LogUtil.error(TAG, 'getBundleInfoForSelfSync failed. Cause: ' + JSON.stringify(exception));
+@@ -15,5 +15,5 @@
+ import { DesktopShortcut } from '../interface/CommonInterface'
+ import bundleManager from '@ohos.bundle.bundleManager';
+-import { promptAction } from '@kit.ArkUI';
++import { showPhoneNotice } from '../utils/PhoneNotice';
+ import { BusinessError } from '@kit.BasicServicesKit';
+ import { kvManager, KVStoreInterface } from '../utils/KVStore';
+@@ -63,5 +63,5 @@
      }
      const want: Want = {
 -      bundleName: "com.example.ohos.chromium",
 +      bundleName: uiContext.applicationInfo.name,
        moduleName: this.moduleName,
        abilityName: "EntryAbility",
-       parameters: {
+@@ -91,8 +91,5 @@
+             const msg = this.getErrorMessage(error.code);
+             LogUtil.error(TAG, `requestNewPinShortcut: call productViewManager.requestNewPinShortcut failed, code=${msg}`);
+-            promptAction.showToast({
+-              message: msg,
+-              duration: 2000
+-            });
++            showPhoneNotice(uiContext, msg);
+             callback(false);
+           })
+@@ -101,8 +98,5 @@
+         // const msg = `${JSON.stringify(error)}`;
+         LogUtil.error(TAG, `checkPinShortcutPermitted error. code is ${msg}`);
+-        promptAction.showToast({
+-          message: msg,
+-          duration: 2000
+-        });
++        showPhoneNotice(uiContext, msg);
+         callback(false);
+       })
+@@ -111,8 +105,5 @@
+       // const msg = `${JSON.stringify(error)}`;
+       LogUtil.error(TAG, `createDesktopShortcut error. code is ${msg}`);
+-      promptAction.showToast({
+-        message: $r('app.string.add_failed_tip'),
+-        duration: 2000
+-      });
++      showPhoneNotice(uiContext, $r('app.string.add_failed_tip'));
+       callback(false);
+     }
 diff --git a/web_engine/src/main/ets/components/WebNodeHandleWindow.ets b/web_engine/src/main/ets/components/WebNodeHandleWindow.ets
 index 39c7ebd..37bd4dd 100755
 --- a/web_engine/src/main/ets/components/WebNodeHandleWindow.ets
@@ -160,7 +194,7 @@ index 9eb6b3d..7cc1b06 100644
 diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
 --- a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
 +++ b/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
-@@ -34,9 +34,7 @@
+@@ -34,9 +34,8 @@
  import LogMethod from '../common/LogDecorator';
  import LaunchHelper from '../utils/LaunchHelper';
  import { ContextAdapter } from './ContextAdapter';
@@ -168,10 +202,11 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
 -
 -const TAG: string = 'ExternalProtocolAdapter';
 +import { externalTargetUrl } from '../utils/PhoneExternalLinks';
++import { showPhoneNotice } from '../utils/PhoneNotice';
  
  @injectable()
  export class ExternalProtocolAdapter extends BaseAdapter {
-@@ -49,50 +47,16 @@
+@@ -49,50 +48,15 @@
  
    @LogMethod
    async openExternal(urlStr: string) {
@@ -224,9 +259,8 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
 +    };
 +    const context = this.ctxAdapter.getActiveContext();
 +    if (!await LaunchHelper.AsyncLaunch(context, want)) {
-+      const ui = this.ctxAdapter.getActiveProxy()?.getWindow()?.getUIContext();
 +      const message = context?.resourceManager.getStringByNameSync('phone_external_failed');
-+      if (message) { ui?.getPromptAction().showToast({ message }); }
++      if (message) { showPhoneNotice(context, message); }
      }
    }
  }

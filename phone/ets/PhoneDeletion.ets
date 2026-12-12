@@ -1,3 +1,4 @@
+import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { popupTransition } from './PhoneMotion';
 import { nextLibraryRequest } from './PhoneLibrary';
 
@@ -47,10 +48,10 @@ export struct PhoneDeletion {
     if (!this.busy) { return; }
     this.busy = false;
     if (this.result < 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '部分浏览数据未能删除' });
+      showPhoneNotice(this.getUIContext().getHostContext(), '部分浏览数据未能删除');
     } else {
       this.close();
-      this.getUIContext().getPromptAction().showToast({ message: '已删除浏览数据' });
+      showPhoneNotice(this.getUIContext().getHostContext(), '已删除浏览数据');
     }
   }
   private historySummary(): string {

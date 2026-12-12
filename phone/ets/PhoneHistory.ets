@@ -1,3 +1,4 @@
+import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneActionButton } from './PhonePreference';
 import { barTransition } from './PhoneMotion';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -152,9 +153,9 @@ struct PhoneHistoryList {
     try {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, item.url));
       this.selected = [];
-      this.getUIContext().getPromptAction().showToast({ message: '已复制' });
+      showPhoneNotice(this.getUIContext().getHostContext(), '已复制');
     } catch {
-      this.getUIContext().getPromptAction().showToast({ message: '未能复制链接' });
+      showPhoneNotice(this.getUIContext().getHostContext(), '未能复制链接');
     }
   }
   private remove(ids: string[]): void {

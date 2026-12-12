@@ -98,15 +98,7 @@
     },
     {
       "name": "phone_snackbar_surface",
-      "value": "#E5E1E7"
-    },
-    {
-      "name": "phone_snackbar_text",
-      "value": "#303036"
-    },
-    {
-      "name": "phone_snackbar_action",
-      "value": "#495D92"
+      "value": "#292A30"
     }
   ]
 }

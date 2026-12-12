@@ -1,3 +1,4 @@
+import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { common, wantConstant } from '@kit.AbilityKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
 import { fileManagerService } from '@kit.FileManagerServiceKit';
@@ -113,7 +114,8 @@ export struct PhoneDownloads {
   private watching: boolean = false;
   private checks: Map<string,fileIo.Watcher> = new Map();
   private checkTimer: number = -1;
-  private undoTimer: number = -1;
+  offerUndo: (message: Resource, finish: (undo: boolean) => void) => void = () => {};
+  finishRemoval: () => void = () => {};
   private visiblePaths: Set<string> = new Set();
   private visibleCheck: number = -1;
   private checkingVisible: boolean = false;
@@ -133,7 +135,7 @@ export struct PhoneDownloads {
     statfs.getTotalSize(context.filesDir).then((size: number) => { this.capacity = size; }).catch(() => {});
   }
   aboutToDisappear(): void {
-    this.commitRemoval();
+    this.finishRemoval();
     this.stopWatching();
   }
   private visibilityChanged(): void {
@@ -210,7 +212,7 @@ export struct PhoneDownloads {
     if (this.filter !== 'all' && !this.rows.some((row: LibraryRow) => kind(row) === this.filter)) { this.filter = 'all'; }
     this.loaded = true;
   }
-  private toast(message: string): void { this.getUIContext().getPromptAction().showToast({message:message}); }
+  private toast(message: string): void { showPhoneNotice(this.getUIContext().getHostContext(), message); }
   private visibleRows(search: boolean): LibraryRow[] {
     const query = this.query.trim().toLowerCase();
     return this.rows.filter((row: LibraryRow) => !this.pending.some((p: LibraryRow) => p.id === row.id) &&
@@ -302,13 +304,17 @@ export struct PhoneDownloads {
     this.renameDialog.open();
   }
   private remove(items: LibraryRow[]): void {
-    this.commitRemoval();
+    if (!items.length) { return; }
+    this.finishRemoval();
     this.pending = items;
     this.selected = [];
-    this.undoTimer = setTimeout(() => this.commitRemoval(),5500);
+    const message = items.length === 1 ? $r('app.string.phone_dl_deleted', items[0].title) :
+      $r('app.string.phone_dl_deleted_many', String(items.length));
+    this.offerUndo(message, (undo: boolean) => {
+      if (undo) { this.pending = []; } else { this.commitRemoval(); }
+    });
   }
   private commitRemoval(): void {
-    clearTimeout(this.undoTimer);
     const items = this.pending;
     if (items.length) {
       this.pending = [];
@@ -518,14 +524,6 @@ export struct PhoneDownloads {
             if (!search || !this.query) { Text($r('app.string.phone_dl_hint')).fontSize(14).fontColor($r('app.color.phone_subtle')).textAlign(TextAlign.Center) }
           }
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({left:24,right:24,bottom:this.bottomInset})
-      }
-      if (this.pending.length) {
-        Row() {
-          Text(this.pending.length === 1 ? $r('app.string.phone_dl_deleted',this.pending[0].title) :
-            $r('app.string.phone_dl_deleted_many',String(this.pending.length))).layoutWeight(1).fontColor(Color.White).maxLines(2)
-          Button($r('app.string.phone_dl_undo')).id('downloadUndo').backgroundColor(Color.Transparent).fontColor(Color.White)
-            .onClick(() => { clearTimeout(this.undoTimer); this.pending = []; })
-        }.width('100%').backgroundColor('#323232').padding({left:16,right:8,bottom:this.bottomInset})
       }
     }.height('100%').width('100%').padding({top:this.topInset}).backgroundColor($r('app.color.phone_page'))
   }
