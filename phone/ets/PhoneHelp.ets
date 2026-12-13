@@ -1,3 +1,4 @@
+import { PhonePageScroll } from './PhoneMotion';
 interface HelpTopic { title: string; article: string }
 const topics: HelpTopic[] = [
   { title: '删除 Chromium 中的浏览数据', article: '2392709' },
@@ -34,7 +35,7 @@ export struct PhoneHelp {
         }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('关闭帮助').onClick(this.close)
         Text('帮助').fontSize(22).fontColor($r('app.color.phone_ink'))
       }.width('100%').height(56).padding({ left: 4 })
-      Scroll() {
+      PhonePageScroll({ endInset: this.bottomInset }) {
         Column() {
           Row({ space: 12 }) {
             Image($r('app.media.phone_search')).width(22).height(22).fillColor($r('app.color.phone_subtle'))
@@ -54,7 +55,7 @@ export struct PhoneHelp {
           Divider().margin({ top: 12, bottom: 8 })
           this.row($r('app.media.phone_feedback'), '发送反馈', () => this.link('https://github.com/nimmi114514/chromium-desktop-ohos/issues'))
         }.width('100%')
-      }.width('100%').layoutWeight(1).align(Alignment.Top).contentEndOffset(this.bottomInset)
+      }
     }.width('100%').height('100%').backgroundColor($r('app.color.phone_module'))
   }
 }

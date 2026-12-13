@@ -1,3 +1,4 @@
+import { PhonePageScroll } from './PhoneMotion';
 // Layouts and strings follow Chromium's Android fullscreen_signin, account_picker and history_sync views.
 export interface PhoneSigninAccount {
   key: string;
@@ -167,15 +168,15 @@ export struct PhoneSigninPage {
       if (this.wide) {
         Row({space:24}) {
           Column() { this.artwork() }.layoutWeight(1)
-          Scroll() {
+          PhonePageScroll({ alignment: Alignment.Center }) {
             Column() {
               this.heading()
               Column() { this.actions() }.width('100%').margin({top:24})
             }.width('100%')
-          }.layoutWeight(1)
+          }
         }.layoutWeight(1).constraintSize({maxWidth:840}).width('100%')
       } else {
-        Scroll() {
+        PhonePageScroll({ alignment: Alignment.Center }) {
           Column() {
             Blank().constraintSize({minHeight:24}).layoutWeight(this.history ? 1 : 3)
             this.artwork()
@@ -183,7 +184,7 @@ export struct PhoneSigninPage {
             Blank().constraintSize({minHeight:24}).layoutWeight(this.history ? 2 : 5)
             this.actions()
           }.width('100%').constraintSize({minHeight:'100%',maxWidth:520})
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+        }
       }
       Column() { this.footer() }.width('100%').constraintSize({maxWidth:520}).margin({top:12,bottom:8})
     }.id(this.history ? 'phoneHistorySyncOptIn' : 'phoneFirstRunSignin')
@@ -214,13 +215,15 @@ export struct PhoneSigninSheet {
         Text($r('app.string.phone_signin_account_picker_general_error_subtitle')).fontSize(14)
           .fontColor($r('app.color.phone_subtle')).margin({bottom:16})
       } else if (this.expanded) {
-        Scroll() {
-          Column({space:2}) {
-            ForEach(this.accounts,(a:PhoneSigninAccount) => {
-              PhoneSigninRow({account:a, select:() => this.choose(a.key)})
-            },(a:PhoneSigninAccount) => a.key)
-            Button($r('app.string.phone_signin_add_account_to_device')).width('100%').height(52)
-              .fontColor($r('app.color.phone_accent')).backgroundColor(Color.Transparent).onClick(() => this.submit(''))
+        Column() {
+          PhonePageScroll({ fit: true }) {
+            Column({space:2}) {
+              ForEach(this.accounts,(a:PhoneSigninAccount) => {
+                PhoneSigninRow({account:a, select:() => this.choose(a.key)})
+              },(a:PhoneSigninAccount) => a.key)
+              Button($r('app.string.phone_signin_add_account_to_device')).width('100%').height(52)
+                .fontColor($r('app.color.phone_accent')).backgroundColor(Color.Transparent).onClick(() => this.submit(''))
+            }
           }
         }.constraintSize({maxHeight:'60%'})
       } else if (this.selected.key) {

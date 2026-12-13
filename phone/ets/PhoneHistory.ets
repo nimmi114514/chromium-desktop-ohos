@@ -1,6 +1,6 @@
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneActionButton } from './PhonePreference';
-import { barTransition } from './PhoneMotion';
+import { PhoneEdgeStretch, barTransition } from './PhoneMotion';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 import { LibraryReply, LibraryRow, nextLibraryRequest } from './PhoneLibrary';
@@ -281,34 +281,38 @@ struct PhoneHistoryList {
       }.height(this.topInset + 56).width('100%').padding({top:this.topInset})
         .backgroundColor(this.selected.length ? $r('app.color.phone_tile') : $r('app.color.phone_bookmark_surface'))
       if (this.rows.length) {
-        List({ scroller: this.scroller }) {
-          if (!this.searching) { ListItem() { this.historyHeader() } }
-          ForEach(this.rows, (item: LibraryRow, index: number) => {
-            ListItem() {
-              Column() {
-                if (index === 0 || new Date(item.time || 0).toDateString() !== new Date(this.rows[index - 1].time || 0).toDateString()) {
-                  Text(this.day(item.time || 0)).width('100%').padding({ left: 16, right: 16, top: 12, bottom: 10 })
-                    .fontSize(14).fontColor($r('app.color.phone_subtle')).accessibilityLevel('yes')
-                }
-                this.historyRow(item)
-              }.width('100%')
-            }
-          }, (item: LibraryRow) => item.id || '')
-        }.layoutWeight(1).width('100%').onScrollIndex((first: number, last: number) => {
-          this.atTop = first === 0;
-          if (last >= this.rows.length - 5) { this.load(true); }
-        }).contentEndOffset(this.bottomInset)
+        PhoneEdgeStretch({ scroller: this.scroller }) {
+          List({ scroller: this.scroller }) {
+            if (!this.searching) { ListItem() { this.historyHeader() } }
+            ForEach(this.rows, (item: LibraryRow, index: number) => {
+              ListItem() {
+                Column() {
+                  if (index === 0 || new Date(item.time || 0).toDateString() !== new Date(this.rows[index - 1].time || 0).toDateString()) {
+                    Text(this.day(item.time || 0)).width('100%').padding({ left: 16, right: 16, top: 12, bottom: 10 })
+                      .fontSize(14).fontColor($r('app.color.phone_subtle')).accessibilityLevel('yes')
+                  }
+                  this.historyRow(item)
+                }.width('100%')
+              }
+            }, (item: LibraryRow) => item.id || '')
+          }.edgeEffect(EdgeEffect.None).layoutWeight(1).width('100%').onScrollIndex((first: number, last: number) => {
+            this.atTop = first === 0;
+            if (last >= this.rows.length - 5) { this.load(true); }
+          }).contentEndOffset(this.bottomInset)
+        }
       } else if (!this.loading) {
-        Column() {
-          if (!this.searching) { Image($r('app.media.phone_empty_history')).width(130).height(130) }
-          Text(this.searching ? (this.engine ? '找不到这个页面。请检查拼写，或尝试在 ' + this.engine + ' 上进行搜索。' :
-            '找不到这个页面。请检查拼写，或尝试进行网页搜索。') : '您的历史记录会显示在此处')
-            .fontSize(this.searching ? 16 : 20).textAlign(TextAlign.Center).margin({ top: 18 }).fontColor($r('app.color.phone_ink'))
-          if (!this.searching) {
-            Text('您可以查看自己访问过的网页，也可将网页从历史记录中删除').fontSize(14)
-              .textAlign(TextAlign.Center).margin({ top: 8 }).fontColor($r('app.color.phone_subtle'))
-          }
-        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({ left: 16, right: 16, bottom: 56 })
+        PhoneEdgeStretch({}) {
+          Column() {
+            if (!this.searching) { Image($r('app.media.phone_empty_history')).width(130).height(130) }
+            Text(this.searching ? (this.engine ? '找不到这个页面。请检查拼写，或尝试在 ' + this.engine + ' 上进行搜索。' :
+              '找不到这个页面。请检查拼写，或尝试进行网页搜索。') : '您的历史记录会显示在此处')
+              .fontSize(this.searching ? 16 : 20).textAlign(TextAlign.Center).margin({ top: 18 }).fontColor($r('app.color.phone_ink'))
+            if (!this.searching) {
+              Text('您可以查看自己访问过的网页，也可将网页从历史记录中删除').fontSize(14)
+                .textAlign(TextAlign.Center).margin({ top: 8 }).fontColor($r('app.color.phone_subtle'))
+            }
+          }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({ left: 16, right: 16, bottom: 56 })
+        }
       } else { Blank() }
     }.width('100%').height('100%').backgroundColor($r('app.color.phone_bookmark_surface'))
   }

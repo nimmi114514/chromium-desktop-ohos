@@ -42,52 +42,94 @@ export function barTransition(from: number): TransitionEffect {
     .animation({ curve: settingsPageSpring });
 }
 
+// Stretch only the viewport's contents. A fixed header, footer or sheet
+// handle stays outside this clip. No controller is needed for an empty state.
 @Component
-export struct PhoneHomeScroll {
+export struct PhoneEdgeStretch {
   @BuilderParam content: () => void;
-  @Prop endInset: number = 0;
-  @Prop bar: BarState = BarState.Off;
+  scroller?: Scroller;
+  @Prop fit: boolean = false;
   @Prop refreshEnabled: boolean = false;
-  @Prop refreshing: boolean = false;
-  refresh: () => void = () => {};
-  private scroller: Scroller = new Scroller();
+  blocked: () => boolean = () => false;
   private viewport: number = 0;
-  private contentHeight: number = 0;
-  private startOffset: number = 0;
+  private lastY: number = 0;
+  private excess: number = 0;
   @State private stretch: number = 0;
   @State private bottomEdge: boolean = false;
 
-  private pull(offsetY: number): void {
-    if (!this.viewport) { return; }
-    const end = Math.max(0, this.contentHeight - this.viewport);
-    const offset = this.startOffset - offsetY;
-    const excess = offset - Math.max(0, Math.min(end, offset));
-    // Let Refresh own the top edge. Keep bottom overscroll on both models.
-    if (this.refreshEnabled && excess < 0) { this.stretch = 0; return; }
-    const distance = Math.min(1, Math.abs(excess) / this.viewport);
-    if (excess !== 0) { this.bottomEdge = excess > 0; }
+  private pull(y: number): void {
+    const delta = y - this.lastY;
+    this.lastY = y;
+    if (!this.viewport || this.blocked()) { this.release(); return; }
+
+    // Only accumulate travel at a real edge. List and Grid can change their
+    // extent while dragging (pagination, filtering or recycled rows).
+    const offset = this.scroller?.offset();
+    const next = this.excess + delta;
+    const atEdge = !this.scroller || (offset !== undefined &&
+      (next > 0 ? offset.yOffset <= 0 : this.scroller.isAtEnd()));
+    if (!atEdge || (next > 0 && this.refreshEnabled)) {
+      this.excess = 0;
+      this.stretch = 0;
+      return;
+    }
+
+    this.excess = Math.max(-this.viewport, Math.min(this.viewport, next));
+    const distance = Math.abs(this.excess) / this.viewport;
+    if (this.excess !== 0) { this.bottomEdge = this.excess < 0; }
     this.stretch = 0.016 * (distance + 1 - Math.exp(-distance * Math.E / 0.33));
   }
 
   private release(): void {
+    this.excess = 0;
     if (this.stretch > 0) {
       this.getUIContext().animateTo({ curve: settingsPageSpring }, () => { this.stretch = 0; });
     }
   }
 
+  build() {
+    Stack() {
+      Column() { this.content() }
+        .width('100%').height(this.fit ? 'auto' : '100%')
+        .scale({ x: 1, y: 1 + this.stretch, centerY: this.bottomEdge ? '100%' : '0%' })
+    }.width('100%').height(this.fit ? 'auto' : '100%').layoutWeight(this.fit ? 0 : 1).clip(true)
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.viewport = Number(size.height); })
+      .parallelGesture(PanGesture({ direction: PanDirection.Vertical })
+        .onActionStart((event: GestureEvent) => {
+          this.lastY = 0;
+          this.excess = 0;
+          this.pull(event.offsetY);
+        })
+        .onActionUpdate((event: GestureEvent) => this.pull(event.offsetY))
+        .onActionEnd(() => this.release())
+        .onActionCancel(() => this.release()))
+  }
+}
+
+@Component
+export struct PhonePageScroll {
+  @BuilderParam content: () => void;
+  scroller: Scroller = new Scroller();
+  @Prop endInset: number = 0;
+  @Prop bar: BarState = BarState.Auto;
+  @Prop alignment: Alignment = Alignment.Top;
+  @Prop fit: boolean = false;
+  @Prop refreshEnabled: boolean = false;
+  @Prop refreshing: boolean = false;
+  refresh: () => void = () => {};
+  blocked: () => boolean = () => false;
+
   @Builder
   scrollContent() {
     Scroll(this.scroller) {
-      Column() { this.content() }
-        .width('100%').padding({ bottom: this.endInset })
-        .onSizeChange((_oldSize: SizeOptions, size: SizeOptions) => { this.contentHeight = Number(size.height); })
-    }.width('100%').height('100%').align(Alignment.Top).scrollBar(this.bar).edgeEffect(EdgeEffect.None)
-      .onSizeChange((_oldSize: SizeOptions, size: SizeOptions) => { this.viewport = Number(size.height); })
-      .scale({ x: 1, y: 1 + this.stretch, centerY: this.bottomEdge ? '100%' : '0%' })
+      this.content()
+    }.width('100%').height(this.fit ? 'auto' : '100%').align(this.alignment)
+      .contentEndOffset(this.endInset).scrollBar(this.bar).edgeEffect(EdgeEffect.None)
   }
 
   build() {
-    Stack() {
+    PhoneEdgeStretch({ scroller: this.scroller, fit: this.fit, refreshEnabled: this.refreshEnabled,
+      blocked: this.blocked }) {
       if (this.refreshEnabled) {
         Refresh({ refreshing: this.refreshing }) {
           this.scrollContent()
@@ -95,16 +137,7 @@ export struct PhoneHomeScroll {
       } else {
         this.scrollContent()
       }
-    }.width('100%').height('100%').clip(true)
-      .parallelGesture(PanGesture({ direction: PanDirection.Vertical })
-        .onActionStart((event: GestureEvent) => {
-          const end = Math.max(0, this.contentHeight - this.viewport);
-          this.startOffset = Math.max(0, Math.min(end, this.scroller.currentOffset().yOffset + event.offsetY));
-          this.pull(event.offsetY);
-        })
-        .onActionUpdate((event: GestureEvent) => this.pull(event.offsetY))
-        .onActionEnd(() => this.release())
-        .onActionCancel(() => this.release()))
+    }
   }
 }
 

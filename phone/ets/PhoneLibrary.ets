@@ -1,3 +1,4 @@
+import { PhonePageScroll, PhoneEdgeStretch } from './PhoneMotion';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -122,6 +123,7 @@ export struct PhoneLibrary {
 
 @Component
 struct PhoneLibraryPage {
+  private listScroller: Scroller = new Scroller();
   scene: LibraryScene = {kind:'list'};
   name: string = 'root';
   active: () => boolean = () => true;
@@ -441,7 +443,7 @@ struct PhoneLibraryPage {
       }
     }.width('100%').height(56).padding({left:4,right:4})
     if (this.editor === 'bookmark') {
-      Scroll() {
+      PhonePageScroll({ alignment: Alignment.TopStart }) {
         Column() {
           this.bookmarkField('名称', this.draft, (v: string) => { this.draft = v; this.editError = ''; })
           Blank().height(24)
@@ -456,21 +458,23 @@ struct PhoneLibraryPage {
             this.openPicker();
           })
         }.width('100%').padding({top:22,left:16,right:16,bottom:this.bottomInset}).alignItems(HorizontalAlign.Start)
-      }.layoutWeight(1).width('100%').align(Alignment.TopStart)
+      }
     } else {
-      List() {
-        ForEach(this.pickerRows, (row: LibraryRow) => {
-          ListItem() {
-            Row({space:16}) {
-              this.imageIcon($r('app.media.phone_folder'), 24)
-              Text(row.title).fontSize(16).layoutWeight(1).fontColor($r('app.color.phone_ink'))
-              this.imageIcon($r('app.media.phone_theme_chevron'), 24)
-            }.height(64).padding({left:16,right:16}).width('100%').onClick(() => {
-              this.openPicker({id:row.id || '',title:row.title,writable:true});
-            })
-          }
-        }, (row: LibraryRow) => row.id || '')
-      }.layoutWeight(1).width('100%')
+      PhoneEdgeStretch({ scroller: this.listScroller }) {
+        List({ scroller: this.listScroller }) {
+          ForEach(this.pickerRows, (row: LibraryRow) => {
+            ListItem() {
+              Row({space:16}) {
+                this.imageIcon($r('app.media.phone_folder'), 24)
+                Text(row.title).fontSize(16).layoutWeight(1).fontColor($r('app.color.phone_ink'))
+                this.imageIcon($r('app.media.phone_theme_chevron'), 24)
+              }.height(64).padding({left:16,right:16}).width('100%').onClick(() => {
+                this.openPicker({id:row.id || '',title:row.title,writable:true});
+              })
+            }
+          }, (row: LibraryRow) => row.id || '')
+        }.edgeEffect(EdgeEffect.None).layoutWeight(1).width('100%')
+      }
       Row({space:12}) {
         Button('取消').onClick(() => this.returnTo(this.scene.returnTo || 'root'))
         Button('移至此处').enabled(this.pickerPath.length > 0).onClick(() => {
@@ -544,97 +548,101 @@ struct PhoneLibraryPage {
       if (this.editor) {
         Blank()
       } else if (this.rows.length === 0 && !this.loading) {
-        Column({ space: 16 }) {
-          if (!this.query) {
-            Image(this.page === 'bookmarks' ?
-              $r('app.media.phone_empty_bookmarks') : $r('app.media.phone_empty_downloads')).width(130).height(130)
-          }
-          Text(this.query ? '没有匹配结果' : 
-            this.page === 'bookmarks' ? (this.folders.length && this.folders[this.folders.length - 1].id === 'reading' ? '阅读清单为空' : '此文件夹为空') : '暂无下载内容')
-            .fontSize(18).fontColor($r('app.color.phone_ink'))
-        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+        PhoneEdgeStretch({}) {
+          Column({ space: 16 }) {
+            if (!this.query) {
+              Image(this.page === 'bookmarks' ?
+                $r('app.media.phone_empty_bookmarks') : $r('app.media.phone_empty_downloads')).width(130).height(130)
+            }
+            Text(this.query ? '没有匹配结果' :
+              this.page === 'bookmarks' ? (this.folders.length && this.folders[this.folders.length - 1].id === 'reading' ? '阅读清单为空' : '此文件夹为空') : '暂无下载内容')
+              .fontSize(18).fontColor($r('app.color.phone_ink'))
+          }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+        }
       } else {
-        List() {
-          ForEach(this.rows, (row: LibraryRow, index: number) => {
-            ListItem() {
-              Column() {
-                if (row.time !== undefined && (index === 0 ||
-                  this.date(row.time) !== this.date(this.rows[index - 1].time || 0))) {
-                  Text(this.date(row.time)).width('100%').height(40).padding({ left: 16 })
-                    .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_subtle'))
-                }
-                Row() {
-                  Row({ space: 16 }) {
-                  if (row.count !== undefined) {
-                    Stack({ alignContent: Alignment.TopStart }) {
-                      Image(row.id === 'reading' ? $r('app.media.phone_reading_list') : $r('app.media.phone_folder')).width(this.compact ? 20 : 24).height(this.compact ? 20 : 24).margin({ left: this.compact ? 7 : 14, top: this.compact ? 7 : 14 })
-                        .fillColor($r('app.color.phone_folder_ink'))
-                      Text(String(row.count)).width('100%').textAlign(TextAlign.End).align(Alignment.BottomEnd)
-                        .fontSize(14).fontColor($r('app.color.phone_folder_ink')).padding({ right: 12, top: this.compact ? 25 : 52 })
-                    }.width(this.compact ? 48 : 80).height(this.compact ? 48 : 80).borderRadius(16).backgroundColor($r('app.color.phone_folder_tile'))
-                  } else if (this.page === 'downloads') {
-                    Stack() { this.imageIcon($r('app.media.phone_download'), 24) }.width(40).height(40)
-                      .borderRadius(12).backgroundColor($r('app.color.phone_field'))
-                  } else {
-                    if (this.page === 'bookmarks' && !this.compact) {
-                      Stack() {
-                        PhoneSiteIcon({ url: row.url || '', diameter: 32, icons: this.icons,
-                          fetch: (url: string) => this.command('favicon', url) })
-                      }.width(80).height(80).borderRadius(12).backgroundColor($r('app.color.phone_tile'))
+        PhoneEdgeStretch({ scroller: this.listScroller }) {
+          List({ scroller: this.listScroller }) {
+            ForEach(this.rows, (row: LibraryRow, index: number) => {
+              ListItem() {
+                Column() {
+                  if (row.time !== undefined && (index === 0 ||
+                    this.date(row.time) !== this.date(this.rows[index - 1].time || 0))) {
+                    Text(this.date(row.time)).width('100%').height(40).padding({ left: 16 })
+                      .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_subtle'))
+                  }
+                  Row() {
+                    Row({ space: 16 }) {
+                    if (row.count !== undefined) {
+                      Stack({ alignContent: Alignment.TopStart }) {
+                        Image(row.id === 'reading' ? $r('app.media.phone_reading_list') : $r('app.media.phone_folder')).width(this.compact ? 20 : 24).height(this.compact ? 20 : 24).margin({ left: this.compact ? 7 : 14, top: this.compact ? 7 : 14 })
+                          .fillColor($r('app.color.phone_folder_ink'))
+                        Text(String(row.count)).width('100%').textAlign(TextAlign.End).align(Alignment.BottomEnd)
+                          .fontSize(14).fontColor($r('app.color.phone_folder_ink')).padding({ right: 12, top: this.compact ? 25 : 52 })
+                      }.width(this.compact ? 48 : 80).height(this.compact ? 48 : 80).borderRadius(16).backgroundColor($r('app.color.phone_folder_tile'))
+                    } else if (this.page === 'downloads') {
+                      Stack() { this.imageIcon($r('app.media.phone_download'), 24) }.width(40).height(40)
+                        .borderRadius(12).backgroundColor($r('app.color.phone_field'))
                     } else {
-                    PhoneSiteIcon({ url: row.url || '', diameter: 36, icons: this.icons,
-                      fetch: (url: string) => this.command('favicon', url) })
+                      if (this.page === 'bookmarks' && !this.compact) {
+                        Stack() {
+                          PhoneSiteIcon({ url: row.url || '', diameter: 32, icons: this.icons,
+                            fetch: (url: string) => this.command('favicon', url) })
+                        }.width(80).height(80).borderRadius(12).backgroundColor($r('app.color.phone_tile'))
+                      } else {
+                      PhoneSiteIcon({ url: row.url || '', diameter: 36, icons: this.icons,
+                        fetch: (url: string) => this.command('favicon', url) })
+                      }
                     }
-                  }
-                  Column({ space: 3 }) {
-                    Text(row.title || this.host(row.url || '')).fontSize(16).width('100%').maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_ink'))
-                    if (row.count === undefined) {
-                    Text(this.detail(row)).fontSize(14).width('100%').maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_subtle'))
+                    Column({ space: 3 }) {
+                      Text(row.title || this.host(row.url || '')).fontSize(16).width('100%').maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_ink'))
+                      if (row.count === undefined) {
+                      Text(this.detail(row)).fontSize(14).width('100%').maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_subtle'))
+                      }
+                    }.layoutWeight(1)
+                    }.height(this.page === 'bookmarks' ? (this.compact ? 60 : 92) : 64).layoutWeight(1).padding({ left: this.page === 'bookmarks' ? 6 : 16, right: 8 }).onClick(() => this.selectRow(row))
+                    if (this.page === 'downloads' && (row.status === 0 || row.canResume)) {
+                      Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
+                        .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('下载选项')
+                        .bindMenu([
+                          { value: row.paused || row.status !== 0 ? '继续下载' : '暂停下载', action: () =>
+                            this.command(row.paused || row.status !== 0 ? 'resumeDownload' : 'pauseDownload', row.id || '') },
+                          { value: '取消下载', enabled: row.status === 0, action: () => this.command('cancelDownload', row.id || '') }
+                        ])
+                    } else if (row.read !== undefined) {
+                      Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
+                        .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('阅读清单选项')
+                        .bindMenu([
+                          { value: row.read ? '标记为未读' : '标记为已读', action: () =>
+                            this.command(row.read ? 'readingUnread' : 'readingRead', row.url || '') },
+                          { value: '从阅读清单中移除', action: () => this.command('readingRemove', row.url || '') }
+                        ])
+                    } else if (row.editable && this.page === 'bookmarks') {
+                      Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
+                        .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('书签选项')
+                        .bindMenu([
+                          { value: row.url ? '编辑' : '重命名', action: () => {
+                            if (row.url) { this.push({kind:'bookmark',bookmark:row}); } else { this.edit('rename', row.id || '', row.title); }
+                          } },
+                          { value: '删除', action: () => this.confirmDelete(row) }
+                        ])
                     }
-                  }.layoutWeight(1)
-                  }.height(this.page === 'bookmarks' ? (this.compact ? 60 : 92) : 64).layoutWeight(1).padding({ left: this.page === 'bookmarks' ? 6 : 16, right: 8 }).onClick(() => this.selectRow(row))
-                  if (this.page === 'downloads' && (row.status === 0 || row.canResume)) {
-                    Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
-                      .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('下载选项')
-                      .bindMenu([
-                        { value: row.paused || row.status !== 0 ? '继续下载' : '暂停下载', action: () =>
-                          this.command(row.paused || row.status !== 0 ? 'resumeDownload' : 'pauseDownload', row.id || '') },
-                        { value: '取消下载', enabled: row.status === 0, action: () => this.command('cancelDownload', row.id || '') }
-                      ])
-                  } else if (row.read !== undefined) {
-                    Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
-                      .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('阅读清单选项')
-                      .bindMenu([
-                        { value: row.read ? '标记为未读' : '标记为已读', action: () =>
-                          this.command(row.read ? 'readingUnread' : 'readingRead', row.url || '') },
-                        { value: '从阅读清单中移除', action: () => this.command('readingRemove', row.url || '') }
-                      ])
-                  } else if (row.editable && this.page === 'bookmarks') {
-                    Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
-                      .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('书签选项')
-                      .bindMenu([
-                        { value: row.url ? '编辑' : '重命名', action: () => {
-                          if (row.url) { this.push({kind:'bookmark',bookmark:row}); } else { this.edit('rename', row.id || '', row.title); }
-                        } },
-                        { value: '删除', action: () => this.confirmDelete(row) }
-                      ])
-                  }
-                }.width(this.page === 'bookmarks' ? 'calc(100% - 20vp)' : '100%').padding({ right: 4 })
-                  .margin({ top: this.page === 'bookmarks' ? 1 : 0, bottom: this.page === 'bookmarks' ? 1 : 0 })
-                  .borderRadius(this.page === 'bookmarks' ? 16 : 0)
-                  .backgroundColor(Color.Transparent)
-              }.width('100%')
+                  }.width(this.page === 'bookmarks' ? 'calc(100% - 20vp)' : '100%').padding({ right: 4 })
+                    .margin({ top: this.page === 'bookmarks' ? 1 : 0, bottom: this.page === 'bookmarks' ? 1 : 0 })
+                    .borderRadius(this.page === 'bookmarks' ? 16 : 0)
+                    .backgroundColor(Color.Transparent)
+                }.width('100%')
+              }
+            }, (row: LibraryRow) => row.id || (row.url + String(row.time)))
+            if (this.next) {
+              ListItem() {
+                Button('加载更多').width('100%').enabled(!this.loading).onClick(() => this.load(true))
+              }
             }
-          }, (row: LibraryRow) => row.id || (row.url + String(row.time)))
-          if (this.next) {
-            ListItem() {
-              Button('加载更多').width('100%').enabled(!this.loading).onClick(() => this.load(true))
-            }
-          }
-        }.layoutWeight(1).width('100%')
-          .contentEndOffset(this.bottomInset)
+          }.edgeEffect(EdgeEffect.None).layoutWeight(1).width('100%')
+            .contentEndOffset(this.bottomInset)
+        }
       }
   }
 }

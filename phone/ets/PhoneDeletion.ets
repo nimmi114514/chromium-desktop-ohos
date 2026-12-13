@@ -1,5 +1,5 @@
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
-import { popupTransition } from './PhoneMotion';
+import { PhonePageScroll, popupTransition } from './PhoneMotion';
 import { nextLibraryRequest } from './PhoneLibrary';
 
 export interface ClearPreview { request: number; sites: number; domain: string; tabs: number; historyAllowed: boolean }
@@ -135,7 +135,7 @@ export struct PhoneDeletion {
         }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('返回').onClick(this.close)
         Text('删除浏览数据').fontSize(22).fontColor($r('app.color.phone_ink')).margin({ left: 12 })
       }.width('100%').height(56).padding({ left: 4 })
-      Scroll() {
+      PhonePageScroll({}) {
         Column() {
           this.timeRange()
           Divider()
@@ -164,7 +164,7 @@ export struct PhoneDeletion {
             this.textAction('我的活动', () => this.link('https://myactivity.google.com/'))
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 20, right: 20 })
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }
       Divider()
       Row() { this.submitButton() }.width('100%').justifyContent(FlexAlign.End)
         .padding({ left: 16, right: 16, top: 12, bottom: this.bottomInset + 12 })

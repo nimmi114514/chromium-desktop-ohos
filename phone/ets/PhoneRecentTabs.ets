@@ -1,4 +1,4 @@
-import { settingsPageSpring } from './PhoneMotion';
+import { PhonePageScroll, settingsPageSpring } from './PhoneMotion';
 import { LibraryRow } from './PhoneLibrary';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 
@@ -68,7 +68,7 @@ export struct PhoneRecentTabs {
     }, (row: LibraryRow) => row.id || row.url || '')
   }
   build() {
-    Scroll() {
+    PhonePageScroll({ endInset: this.bottomInset }) {
       Column() {
         this.group('', '最近关闭的标签页', $r('app.media.phone_history'))
         if (!this.collapsed.includes('')) {
@@ -96,6 +96,6 @@ export struct PhoneRecentTabs {
           }
         }
       }.width('100%').padding({ top: 8 })
-    }.width('100%').layoutWeight(1).align(Alignment.Top).contentEndOffset(this.bottomInset)
+    }
   }
 }

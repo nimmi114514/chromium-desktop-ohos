@@ -1,4 +1,4 @@
-import { PhoneMotionFrame, settingsPageSpring } from './PhoneMotion';
+import { PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, settingsPageSpring } from './PhoneMotion';
 // Phone counterpart of chrome/browser/ntp_customization's Android bottom sheets.
 export interface ThemeTile { id: string; title: string; preview: string }
 export interface HomeTheme { url?: string; collection?: string; daily?: boolean; token?: string; refreshAfter?: number }
@@ -33,6 +33,7 @@ export struct PhoneCustomization {
   @StorageLink('phoneNtpDiscover') discover: boolean = false;
   @Prop @Watch('closeForBack') closing: boolean = false;
   dismissed: (url: string) => void = () => {};
+  private tilesScroller: Scroller = new Scroller();
   @State private viewport: number = 0;
   @State private sheetHeight: number = 0;
   private dragging: boolean = false;
@@ -238,24 +239,28 @@ export struct PhoneCustomization {
       Text('暂时无法加载主题').fontColor($r('app.color.phone_subtle')).margin(12)
       Button('重试').onClick(() => this.enter(pane))
     } else if (!this.busy) {
-      Grid() {
-        ForEach(pane === 'catalog' ? this.collections : this.images, (item: ThemeTile) => {
-          GridItem() {
-            Column({space:8}) {
-              Image(item.preview).width('100%').height(84).objectFit(ImageFit.Cover).borderRadius(12)
-                .border({width:(pane === 'catalog' ? this.theme.collection === item.id : this.theme.url === item.id) ? 3 : 0,
-                  color:$r('app.color.phone_accent'),radius:12})
-              if (pane === 'catalog') {
-                Text(item.title).fontSize(13).fontColor($r('app.color.phone_ink')).textAlign(TextAlign.Center).maxLines(2)
-                  .textOverflow({overflow:TextOverflow.Ellipsis})
+      Column() {
+        PhoneEdgeStretch({ scroller: this.tilesScroller }) {
+          Grid(this.tilesScroller) {
+            ForEach(pane === 'catalog' ? this.collections : this.images, (item: ThemeTile) => {
+              GridItem() {
+                Column({space:8}) {
+                  Image(item.preview).width('100%').height(84).objectFit(ImageFit.Cover).borderRadius(12)
+                    .border({width:(pane === 'catalog' ? this.theme.collection === item.id : this.theme.url === item.id) ? 3 : 0,
+                      color:$r('app.color.phone_accent'),radius:12})
+                  if (pane === 'catalog') {
+                    Text(item.title).fontSize(13).fontColor($r('app.color.phone_ink')).textAlign(TextAlign.Center).maxLines(2)
+                      .textOverflow({overflow:TextOverflow.Ellipsis})
+                  }
+                }.width('100%').accessibilityText(item.title || '背景图片').onClick(() => {
+                  if (pane === 'catalog') { this.selected = item; this.enter('images'); }
+                  else { this.request('themeChoose', item.id); }
+                })
               }
-            }.width('100%').accessibilityText(item.title || '背景图片').onClick(() => {
-              if (pane === 'catalog') { this.selected = item; this.enter('images'); }
-              else { this.request('themeChoose', item.id); }
-            })
-          }
-        }, (item: ThemeTile) => item.id)
-      }.columnsTemplate('1fr 1fr').columnsGap(12).rowsGap(16).layoutWeight(1).width('100%').margin({top:16})
+            }, (item: ThemeTile) => item.id)
+          }.edgeEffect(EdgeEffect.None).columnsTemplate('1fr 1fr').columnsGap(12).rowsGap(16).layoutWeight(1).width('100%')
+        }
+      }.width('100%').layoutWeight(1).margin({ top: 16 })
     }
   }
 
@@ -311,10 +316,11 @@ export struct PhoneCustomization {
               if (pane === 'catalog' || pane === 'images') {
                 Column() { this.themePage(pane) }.width('100%').height(this.bodyLimit(true))
               } else {
-                Scroll() {
-                  Column() { this.themePage(pane) }.width('100%')
+                Column() {
+                  PhonePageScroll({ fit: true }) {
+                    Column() { this.themePage(pane) }.width('100%')
+                  }
                 }.width('100%').constraintSize({ maxHeight: this.bodyLimit(false) })
-                  .align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
               }
             }, (pane: ThemePane) => pane)
           }.width('100%').padding({ left: 18, right: 18, bottom: this.bottomInset + 24 })
