@@ -1,4 +1,5 @@
 import { PhoneEdgeStretch } from './PhoneMotion';
+import { PhoneInlineSearch } from './PhonePreference';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { common, wantConstant } from '@kit.AbilityKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -100,6 +101,7 @@ struct RenameDownload {
 
 @Component
 export struct PhoneDownloads {
+  @Prop inTab: boolean = false;
   private downloadsScroller: Scroller = new Scroller();
   private searchScroller: Scroller = new Scroller();
   @Prop topInset: number = 0;
@@ -220,7 +222,7 @@ export struct PhoneDownloads {
     const query = this.query.trim().toLowerCase();
     return this.rows.filter((row: LibraryRow) => !this.pending.some((p: LibraryRow) => p.id === row.id) &&
       (this.filter === 'all' || kind(row) === this.filter) &&
-      (!search || !query || (row.title + ' ' + (row.url || '')).toLowerCase().includes(query)));
+      (!(search || this.inTab) || !query || (row.title + ' ' + (row.url || '')).toLowerCase().includes(query)));
   }
   private chips(): DownloadFilter[] {
     const kinds = new Set(this.visibleTypes());
@@ -262,6 +264,7 @@ export struct PhoneDownloads {
   private backEventReceived(): void { if (this.front) { this.back(); } }
   private back(): void {
     if (this.selected.length) { this.selected = []; }
+    else if (this.inTab && this.query) { this.query = ''; }
     else if (this.paths.size()) { this.paths.pop(); this.query = ''; }
     else { this.close(); }
   }
@@ -401,10 +404,12 @@ export struct PhoneDownloads {
           .onVisibleAreaChange([0.01],(visible: boolean) => { if (visible) { try { this.getUIContext().getFocusController().requestFocus('phoneDownloadSearch'); } catch {} } })
         if (this.query) { this.actionIcon($r('app.media.phone_close'),'清除搜索内容','downloadResetQuery',() => { this.query = ''; }) }
       } else {
-        Text($r('app.string.phone_dl_title')).fontSize(22).margin({left:12}).layoutWeight(1).fontColor($r('app.color.phone_ink'))
+        Text($r('app.string.phone_dl_title')).fontSize(22).margin({left:this.inTab ? 25 : 12}).layoutWeight(1).fontColor($r('app.color.phone_ink'))
         this.actionIcon($r('app.media.phone_settings'),'设置','downloadSettings',this.settings)
-        this.actionIcon($r('app.media.phone_search'),'搜索','downloadSearchAction',() => { if (!this.paths.size()) { this.paths.pushPathByName('search',undefined); } })
-        this.actionIcon($r('app.media.phone_close'),'关闭','downloadClose',this.close)
+        if (!this.inTab) {
+          this.actionIcon($r('app.media.phone_search'),'搜索','downloadSearchAction',() => { if (!this.paths.size()) { this.paths.pushPathByName('search',undefined); } })
+          this.actionIcon($r('app.media.phone_close'),'关闭','downloadClose',this.close)
+        }
       }
     }.height(56).width('100%').padding({left:4,right:4})
       .backgroundColor(this.selected.length ? $r('app.color.phone_tile') : $r('app.color.phone_toolbar'))
@@ -485,6 +490,12 @@ export struct PhoneDownloads {
       this.downloadToolbar(search)
       PhoneEdgeStretch({ scroller: search ? this.searchScroller : this.downloadsScroller }) {
         List({ scroller: search ? this.searchScroller : this.downloadsScroller }) {
+          if (this.inTab) {
+            ListItem() {
+              PhoneInlineSearch({value:this.query,hint:$r('app.string.phone_dl_search'),
+                change:(text: string) => { this.query = text; this.selected = []; }})
+            }.padding({left:14, right:14, bottom:2})
+          }
           if (!search) {
             if (this.capacity > 0) {
               ListItem() { Text($r('app.string.phone_dl_storage',bytes(this.rows.reduce((sum: number,row: LibraryRow) => sum + (row.bytes || 0),0)),bytes(this.capacity)))
@@ -524,8 +535,8 @@ export struct PhoneDownloads {
           Column({space:12}) {
             if (this.loaded) {
               Image($r('app.media.phone_empty_downloads')).width(130).height(130)
-              Text(search && this.query ? $r('app.string.phone_dl_none') : $r('app.string.phone_dl_empty')).fontSize(20).fontColor($r('app.color.phone_ink')).textAlign(TextAlign.Center)
-              if (!search || !this.query) { Text($r('app.string.phone_dl_hint')).fontSize(14).fontColor($r('app.color.phone_subtle')).textAlign(TextAlign.Center) }
+              Text((search || this.inTab) && this.query ? $r('app.string.phone_dl_none') : $r('app.string.phone_dl_empty')).fontSize(20).fontColor($r('app.color.phone_ink')).textAlign(TextAlign.Center)
+              if (!(search || this.inTab) || !this.query) { Text($r('app.string.phone_dl_hint')).fontSize(14).fontColor($r('app.color.phone_subtle')).textAlign(TextAlign.Center) }
             }
           }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({left:24,right:24,bottom:this.bottomInset})
         }

@@ -408,7 +408,7 @@
  
  using namespace ohos::adapter;
  
-@@ -53,6 +241,3511 @@
+@@ -53,6 +241,3584 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -883,21 +883,42 @@
 +    return *box;
 +  }
 +
-+  void Suggest(const std::string& text, const GURL& current) {
++  void Suggest(const std::string& text, const GURL& current, int tab,
++               bool on_focus, bool ntp) {
++    // Like AutocompleteControllerAndroid, a focused, empty omnibox starts
++    // zero-prefix suggestions. Dismissing the UI must still stop providers.
++    active_ = on_focus || !text.empty();
 +    query_ = text;
-+    if (text.empty()) {
++    tab_ = tab;
++    if (!active_) {
 +      controller_.Stop(AutocompleteStopReason::kClobbered);
 +      return;
 +    }
-+    AutocompleteInput input(base::UTF8ToUTF16(text), metrics::OmniboxEventProto::OTHER,
++    AutocompleteInput input(base::UTF8ToUTF16(text),
++                            ntp ? metrics::OmniboxEventProto::NTP
++                                : metrics::OmniboxEventProto::OTHER,
 +                            ChromeAutocompleteSchemeClassifier(profile_));
-+    input.set_current_url(current);
++    input.set_current_url(ntp ? GURL("chrome://newtab/") : current);
++    if (on_focus)
++      input.set_focus_type(metrics::OmniboxFocusType::INTERACTION_FOCUS);
 +    input.set_prevent_inline_autocomplete(true);
 +    controller_.Start(input);
 +  }
 +
++  void DeleteSuggestion(const std::string& destination) {
++    if (!active_)
++      return;
++    for (const auto& match : controller_.result()) {
++      if (match.destination_url.spec() == destination && match.SupportsDeletion()) {
++        AutocompleteMatch copy(match);
++        controller_.DeleteMatch(copy);
++        return;
++      }
++    }
++  }
++
 +  void OnResultChanged(AutocompleteController* controller, bool) override {
-+    if (query_.empty())
++    if (!active_)
 +      return;
 +    base::ListValue rows;
 +    for (const auto& match : controller->result()) {
@@ -908,10 +929,14 @@
 +      row.Set("title", base::UTF16ToUTF8(match.contents));
 +      row.Set("detail", base::UTF16ToUTF8(match.description));
 +      row.Set("search", AutocompleteMatch::IsSearchType(match.type));
++      row.Set("fill", base::UTF16ToUTF8(match.fill_into_edit));
++      row.Set("history", AutocompleteMatch::IsSearchHistoryType(match.type));
++      row.Set("deletable", match.SupportsDeletion());
 +      rows.Append(std::move(row));
 +    }
 +    base::DictValue message;
 +    message.Set("suggestFor", query_);
++    message.Set("suggestTab", tab_);
 +    message.Set("suggestions", std::move(rows));
 +    if (auto json = base::WriteJson(message))
 +      ohos::adapter::PublishPhoneBrowserState(widget_, std::move(*json));
@@ -921,6 +946,8 @@
 +  raw_ptr<Profile> profile_;
 +  int widget_;
 +  std::string query_;
++  bool active_ = false;
++  int tab_ = -1;
 +  AutocompleteController controller_;
 +};
 +
@@ -941,8 +968,43 @@
 +         (url.host() == "newtab" || url.host() == "new-tab-page"));
 +}
 +
-+// A newly opened link also starts life with an empty document. Only the
-+// explicit phone NTP is presented by ArkUI; every other page belongs to Blink.
++// As with the NTP, keep a real navigation entry for each ArkUI native page.
++// Never load the desktop WebUI in the WebContents behind the native view.
++struct PhoneNativePage {
++  const char* url;
++  const char* entry;
++  const char* title;
++};
++
++constexpr PhoneNativePage kPhoneNativePages[] = {
++    {"chrome://history/", "about:blank#phone-history", "历史记录"},
++    {"chrome://bookmarks/", "about:blank#phone-bookmarks", "书签"},
++    {"chrome://downloads/", "about:blank#phone-downloads", "下载内容"},
++    {"chrome://recent-tabs/", "about:blank#phone-recent-tabs", "最近打开的标签页"},
++};
++
++const PhoneNativePage* GetPhoneNativePage(const GURL& url) {
++  if (url.IsAboutBlank()) {
++    for (const auto& page : kPhoneNativePages) {
++      if (url.spec() == page.entry)
++        return &page;
++    }
++  }
++  return nullptr;
++}
++
++bool ResolvePhoneNativePage(GURL& url) {
++  for (const auto& page : kPhoneNativePages) {
++    if (url.is_valid() && url.spec() == page.url) {
++      url = GURL(page.entry);
++      return true;
++    }
++  }
++  return false;
++}
++
++// An ordinary link also starts life with an empty document. Only an explicit
++// NTP entry should display the start page.
 +void SetPhoneNavigationState(content::WebContents* contents, base::DictValue& state) {
 +  const auto* pending = contents->GetController().GetPendingEntry();
 +  state.Set("webDocument", contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
@@ -2547,9 +2609,11 @@
 +      tab->SetUserData(&PhonePendingClose::kKey,
 +                       std::make_unique<PhonePendingClose>(browser, tab));
 +      tab->SetAudioMuted(true);
++      const auto* page = GetPhoneNativePage(tab->GetVisibleURL());
 +      closed.Append(base::DictValue().Set("id", id)
-+                        .Set("title", base::UTF16ToUTF8(tab->GetTitle()))
-+                        .Set("start", PhoneStartPage(tab->GetVisibleURL()) || tab->GetVisibleURL().IsAboutBlank()));
++                        .Set("title", page ? page->title : base::UTF16ToUTF8(tab->GetTitle()))
++                        .Set("start", !page && (PhoneStartPage(tab->GetVisibleURL()) ||
++                                               tab->GetVisibleURL().IsAboutBlank())));
 +    } else if (pending && !pending->committing) {
 +      if (action == "commitPhoneClose") {
 +        // A beforeunload handler may defer the physical removal. Keep the
@@ -2606,7 +2670,8 @@
 +    base::DictValue tab;
 +    tab.Set("id", static_cast<int>(tabs->GetTabAtIndex(index)->GetHandle().raw_value()));
 +    tab.Set("previewKey", PhonePreviewKey(tabs->GetTabAtIndex(index)));
-+    tab.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
++    const auto* page = GetPhoneNativePage(contents->GetVisibleURL());
++    tab.Set("title", page ? page->title : base::UTF16ToUTF8(contents->GetTitle()));
 +    if (tabs->SupportsTabGroups()) {
 +      if (auto group = tabs->GetTabGroupForTab(index)) {
 +        tab.Set("group", group->ToString());
@@ -2616,7 +2681,8 @@
 +    GURL::Replacements redacted;
 +    redacted.ClearUsername();
 +    redacted.ClearPassword();
-+    tab.Set("url", contents->GetVisibleURL().ReplaceComponents(redacted).possibly_invalid_spec());
++    tab.Set("url", page ? page->url :
++        contents->GetVisibleURL().ReplaceComponents(redacted).possibly_invalid_spec());
 +    entries.Append(std::move(tab));
 +  }
 +  return entries;
@@ -3198,9 +3264,17 @@
 +    PhoneSiteSettings(browser->GetProfile(), PhoneWidget(browser), value);
 +  } else if (action == "favicon") {
 +    PhoneIcons::Read(contents, browser->GetProfile(), PhoneWidget(browser), GURL(value));
-+  } else if (action == "suggest") {
-+    PhoneOmnibox::For(contents, browser->GetProfile(), PhoneWidget(browser)).Suggest(
-+        value, contents->GetVisibleURL());
++  } else if (action == "suggest" || action == "suggestFocus" ||
++             action == "deleteSuggestion") {
++    auto& omnibox = PhoneOmnibox::For(contents, browser->GetProfile(), PhoneWidget(browser));
++    if (action == "deleteSuggestion") {
++      omnibox.DeleteSuggestion(value);
++    } else {
++      const GURL& current = contents->GetVisibleURL();
++      omnibox.Suggest(value, current,
++                      static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value()),
++                      action == "suggestFocus", PhoneStartPage(current));
++    }
 +  } else if (action == "homeAI" || action == "homeImage" || action == "homeVoice") {
 +    auto* service = TemplateURLServiceFactory::GetForProfile(browser->GetProfile());
 +    const auto* engine = service ? service->GetDefaultSearchProvider() : nullptr;
@@ -3566,16 +3640,15 @@
 +      item->OpenDownload();
 +  } else if (action == "open") {
 +    GURL url(value);
-+    if (url.is_valid() && (url.SchemeIsHTTPOrHTTPS() ||
++    if (url.is_valid() && (url.SchemeIsHTTPOrHTTPS() || ResolvePhoneNativePage(url) ||
 +        url == GURL("about:blank#newtab") || url == GURL("chrome://settings/") ||
-+        url == GURL("chrome://version/") || url == GURL("chrome://history/") ||
-+        url == GURL("chrome://bookmarks/") || url == GURL("chrome://downloads/"))) {
++        url == GURL("chrome://version/"))) {
 +      contents->RemoveUserData(&kEmptyPhoneHubSlot);
 +      navigation.LoadURL(url, content::Referrer(), ui::PAGE_TRANSITION_TYPED, {});
 +    }
 +  } else if (action == "new") {
 +    GURL target(value);
-+    if (value.empty() || target.SchemeIsHTTPOrHTTPS()) {
++    if (value.empty() || target.SchemeIsHTTPOrHTTPS() || ResolvePhoneNativePage(target)) {
 +      const GURL url = value.empty() ? GURL("about:blank#newtab") : target;
 +      if (IsEmptyPhoneHubSlot(contents)) {
 +        // Snapshot the new tab's own navigation controller. The placeholder
@@ -3920,7 +3993,7 @@
  }
  
  // static
-@@ -103,12 +3796,31 @@
+@@ -103,12 +3869,31 @@
  
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -4042,10 +4115,41 @@
      gfx::RoundedCornersF content_corners;
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4114,6 +4114,23 @@
+@@ -3978,6 +3978,30 @@
+       &WebContentsObserver::DidChangeVisibleSecurityState);
+ }
+
++#if BUILDFLAG(IS_OHOS)
++namespace {
++
++// Match Android's sw600dp classification on the display hosting the page.
++// A rotation of a narrow phone must not select the tablet viewport.
++blink::mojom::ViewportStyle OhosPhoneDesktopViewport(RenderFrameHostImpl* frame) {
++  auto* screen = display::Screen::Get();
++  if (!screen)
++    return blink::mojom::ViewportStyle::kMobile;
++  const auto view = frame->GetNativeView();
++  const auto display = view ? screen->GetDisplayNearestView(view)
++                            : screen->GetPrimaryDisplay();
++  const auto pixels = display.GetSizeInPixel();
++  const float scale = display.device_scale_factor();
++  constexpr int kTabletMinWidthDp = 600;
++  return scale > 0 && std::min(pixels.width(), pixels.height()) >=
++                          kTabletMinWidthDp * scale
++             ? blink::mojom::ViewportStyle::kDefault
++             : blink::mojom::ViewportStyle::kMobile;
++}
++
++}  // namespace
++#endif
++
+ const blink::web_pref::WebPreferences WebContentsImpl::ComputeWebPreferences(
+     RenderFrameHostImpl* main_frame) {
+   OPTIONAL_TRACE_EVENT0("browser", "WebContentsImpl::ComputeWebPreferences");
+@@ -4114,6 +4138,26 @@
  #endif
    }
- 
+
 +#if BUILDFLAG(IS_OHOS)
 +  if (command_line.HasSwitch("ohos-phone-ui")) {
 +    prefs.viewport_enabled = true;
@@ -4053,9 +4157,12 @@
 +    bool desktop = metadata && !metadata->mobile && GetController().GetVisibleEntry() &&
 +                   GetController().GetVisibleEntry()->GetIsOverridingUserAgent();
 +    prefs.viewport_meta_enabled = !desktop;
-+    // Android phones keep Blink's 980 CSS pixel fallback for desktop sites.
-+    // Only the viewport meta tag is ignored when the desktop UA is active.
-+    prefs.viewport_style = blink::mojom::ViewportStyle::kMobile;
++    // Only phones below sw600dp need the 980 CSS pixel desktop fallback.
++    // Keep shrink-to-fit for fixed-width pages on both displays.
++    prefs.viewport_style = desktop ? OhosPhoneDesktopViewport(main_frame)
++                                   : blink::mojom::ViewportStyle::kMobile;
++    if (desktop)
++      prefs.text_size_adjust_enabled = true;
 +    prefs.default_minimum_page_scale_factor = 0.25f;
 +    prefs.default_maximum_page_scale_factor = 5.f;
 +    prefs.shrinks_viewport_contents_to_fit = true;
@@ -4065,14 +4172,31 @@
 +#endif
    prefs.spatial_navigation_enabled =
        command_line.HasSwitch(switches::kEnableSpatialNavigation);
- 
-@@ -7507,7 +7524,7 @@
+
+@@ -4809,6 +4853,16 @@
+     return;
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  // Folding changes the display class without navigating. Recompute only
++  // when the requested desktop site's viewport policy actually changes.
++  if (web_preferences_ && !web_preferences_->viewport_meta_enabled &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      web_preferences_->viewport_style != OhosPhoneDesktopViewport(rfh)) {
++    OnWebPreferencesChanged();
++  }
++#endif
++
+   observers_.NotifyObservers(&WebContentsObserver::PrimaryMainFrameWasResized,
+                              width_changed);
+ }
+@@ -7507,7 +7561,7 @@
    if (post_id >= 0) {
      params->set_method("POST");
    }
 -  params->set_prompt(true);
 +  params->set_prompt(!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"));
- 
+
    if (!headers.empty()) {
      for (download::DownloadUrlParameters::RequestHeadersNameValuePair
 --- /dev/null
@@ -6602,3 +6726,48 @@
    } else if (encoded_logo && !encoded_logo->encoded_image) {
      // On Mobile interactive doodles require a static CTA image, on Desktop the
      // static image is not required as it's handled by the iframed page.
+--- a/third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.cc
++++ b/third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.cc
+@@ -58,6 +58,12 @@
+     /*default_value=*/1.0};
+
+ bool ShouldUseDesktopOverlayScrollbars() {
++#if BUILDFLAG(IS_OHOS)
++  // Request Desktop Site changes page layout, not the touch compositor.
++  // Aura flashes both bars whenever the scaled viewport changes size.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return false;
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   return base::CommandLine::ForCurrentProcess()->HasSwitch(
+              switches::kEnableDesktopAndroidScrollbars) &&
+--- a/cc/layers/scrollbar_layer_impl_base.cc
++++ b/cc/layers/scrollbar_layer_impl_base.cc
+@@ -6,6 +6,7 @@
+
+ #include <algorithm>
+
++#include "build/build_config.h"
+ #include "cc/base/math_util.h"
+ #include "cc/input/scroll_utils.h"
+ #include "cc/trees/effect_node.h"
+@@ -100,6 +101,19 @@
+   if (orientation() == ScrollbarOrientation::kHorizontal) {
+     if (!scroll_node->user_scrollable_horizontal)
+       return false;
++#if BUILDFLAG(IS_OHOS)
++    // At fit-to-width, the layout and visual viewports round in different
++    // spaces. Ignore at most one output pixel of root scroll range. Keep
++    // pinch zoom, real overflow and nested horizontal scrollers intact.
++    if ((scroll_node->scrolls_inner_viewport ||
++         scroll_node->scrolls_outer_viewport) &&
++        GetScrollbarAnimator() == LayerTreeSettings::ANDROID_OVERLAY &&
++        layer_tree_impl()->TotalMaxScrollOffset().x() *
++                layer_tree_impl()->current_page_scale_factor() <=
++            1.f) {
++      return false;
++    }
++#endif
+   } else {
+     if (!scroll_node->user_scrollable_vertical)
+       return false;

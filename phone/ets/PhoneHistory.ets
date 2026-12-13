@@ -1,5 +1,5 @@
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
-import { PhoneActionButton } from './PhonePreference';
+import { PhoneActionButton, PhoneInlineSearch } from './PhonePreference';
 import { PhoneEdgeStretch, barTransition } from './PhoneMotion';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
@@ -10,6 +10,7 @@ PersistentStorage.persistProp('phoneHistoryShowInfo', true);
 
 @Component
 export struct PhoneHistoryPage {
+  @Prop inTab: boolean = false;
   icons: SiteIcons = new SiteIcons();
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
@@ -32,7 +33,7 @@ export struct PhoneHistoryPage {
 
   @Builder
   scene(search: boolean) {
-    PhoneHistoryList({icons:this.icons, topInset:this.topInset, bottomInset:this.bottomInset, searching:search,
+    PhoneHistoryList({icons:this.icons, inTab:this.inTab, topInset:this.topInset, bottomInset:this.bottomInset, searching:search,
       reply:this.reply, notice:this.notice, backEvent:this.backEvent, changeEvent:this.changeEvent + (search ? 0 : this.listRevision),
       engine:this.engine, offerSync:this.offerSync, historySyncSelected:this.historySyncSelected,
       isFront:() => this.isFront() && (this.paths.size() > 0) === search, onClear:this.onClear, onSync:this.onSync,
@@ -54,6 +55,7 @@ export struct PhoneHistoryPage {
 
 @Component
 struct PhoneHistoryList {
+  @Prop inTab: boolean = false;
   onSearch: () => void = () => {};
   icons: SiteIcons = new SiteIcons();
   @Prop topInset: number = 0;
@@ -120,8 +122,10 @@ struct PhoneHistoryList {
   }
   private back(): void {
     if (this.selected.length) { this.selected = []; return; }
+    if (this.inTab && this.query) { this.changeQuery(''); return; }
     this.onExit();
   }
+  private filtering(): boolean { return this.searching || this.inTab && !!this.query.trim(); }
   private noticeParts(): string[] {
     const text = this.getUIContext().getHostContext()?.resourceManager.getStringSync(
       $r('app.string.phone_history_other_apps_and_activity').id) || '';
@@ -192,12 +196,14 @@ struct PhoneHistoryList {
           })
         if (this.query) { PhoneActionButton({ source: $r('app.media.phone_close'), label: '清除搜索内容', activate: () => this.changeQuery(''), tint: $r('app.color.phone_subtle') }) }
       } else {
-        Text('历史记录').fontSize(22).fontColor($r('app.color.phone_ink')).margin({ left: 12 }).layoutWeight(1)
+        Text('历史记录').fontSize(22).fontColor($r('app.color.phone_ink')).margin({ left: this.inTab ? 25 : 12 }).layoutWeight(1)
         if (this.rows.length && this.atTop) {
           PhoneActionButton({ source: $r('app.media.phone_history_info'), label: this.showInfo ? '隐藏信息' : '显示信息', activate: () => { this.showInfo = !this.showInfo; }, tint: this.showInfo ? $r('app.color.phone_accent') : $r('app.color.phone_subtle') })
         }
-        PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索', activate:this.onSearch, tint: $r('app.color.phone_subtle') })
-        PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭', activate: this.onExit, tint: $r('app.color.phone_subtle') })
+        if (!this.inTab) {
+          PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索', activate:this.onSearch, tint: $r('app.color.phone_subtle') })
+          PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭', activate: this.onExit, tint: $r('app.color.phone_subtle') })
+        }
       }
     }.width('100%').height(56).padding({ left: 4, right: 4 })
       .backgroundColor(this.selected.length ? $r('app.color.phone_tile') : $r('app.color.phone_bookmark_surface'))
@@ -280,10 +286,14 @@ struct PhoneHistoryList {
         this.historyToolbar()
       }.height(this.topInset + 56).width('100%').padding({top:this.topInset})
         .backgroundColor(this.selected.length ? $r('app.color.phone_tile') : $r('app.color.phone_bookmark_surface'))
+      if (this.inTab) {
+        PhoneInlineSearch({value:this.query,hint:'搜索您的历史记录',change:(text: string) => this.changeQuery(text)})
+          .margin({bottom:8})
+      }
       if (this.rows.length) {
         PhoneEdgeStretch({ scroller: this.scroller }) {
           List({ scroller: this.scroller }) {
-            if (!this.searching) { ListItem() { this.historyHeader() } }
+            if (!this.filtering()) { ListItem() { this.historyHeader() } }
             ForEach(this.rows, (item: LibraryRow, index: number) => {
               ListItem() {
                 Column() {
@@ -303,11 +313,11 @@ struct PhoneHistoryList {
       } else if (!this.loading) {
         PhoneEdgeStretch({}) {
           Column() {
-            if (!this.searching) { Image($r('app.media.phone_empty_history')).width(130).height(130) }
-            Text(this.searching ? (this.engine ? '找不到这个页面。请检查拼写，或尝试在 ' + this.engine + ' 上进行搜索。' :
+            if (!this.filtering()) { Image($r('app.media.phone_empty_history')).width(130).height(130) }
+            Text(this.filtering() ? (this.engine ? '找不到这个页面。请检查拼写，或尝试在 ' + this.engine + ' 上进行搜索。' :
               '找不到这个页面。请检查拼写，或尝试进行网页搜索。') : '您的历史记录会显示在此处')
-              .fontSize(this.searching ? 16 : 20).textAlign(TextAlign.Center).margin({ top: 18 }).fontColor($r('app.color.phone_ink'))
-            if (!this.searching) {
+              .fontSize(this.filtering() ? 16 : 20).textAlign(TextAlign.Center).margin({ top: 18 }).fontColor($r('app.color.phone_ink'))
+            if (!this.filtering()) {
               Text('您可以查看自己访问过的网页，也可将网页从历史记录中删除').fontSize(14)
                 .textAlign(TextAlign.Center).margin({ top: 8 }).fontColor($r('app.color.phone_subtle'))
             }

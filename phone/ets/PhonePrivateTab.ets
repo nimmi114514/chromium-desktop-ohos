@@ -12,9 +12,22 @@ export class PhonePrivateTab {
   groupName?: string;
   attached: boolean = false;
   pending: string = '';
+  nativeUrl: string = '';
   progress: number = -1;
   desktop: boolean = false;
   private lastGetUrl: string = '';
+
+  nativeEntry(): string {
+    if (this.nativeUrl === 'chrome://history/') { return 'about:blank#phone-history'; }
+    return this.nativeUrl === 'chrome://bookmarks/' ? 'about:blank#phone-bookmarks' : 'about:blank#phone-downloads';
+  }
+
+  showNativePage(): void {
+    this.url = this.nativeUrl;
+    this.title = this.nativeUrl === 'chrome://history/' ? '历史记录' :
+      this.nativeUrl === 'chrome://bookmarks/' ? '书签' : '下载内容';
+    this.progress = -1;
+  }
 
   loadUrl(url: string): void {
     this.lastGetUrl = url;

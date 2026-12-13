@@ -89,6 +89,7 @@ struct DiscoverStory {
 @Component
 export struct PhoneDiscover {
   @Prop cards: DiscoverCard[] = [];
+  @Prop twoColumns: boolean = false;
   @Prop status: string = '';
   @Prop loading: boolean = false;
   icons: SiteIcons = new SiteIcons();
@@ -119,15 +120,27 @@ export struct PhoneDiscover {
     }
   }
 
+  @Builder
+  stories(lane: number, lanes: number) {
+    ForEach(this.cards.filter((_card: DiscoverCard, i: number) => i % lanes === lane),
+      (card: DiscoverCard, index: number) => {
+        DiscoverStory({ card: card, compact: index === 0 && lane === 0, separator: index > 0,
+          icons: this.icons, fetchIcon: this.fetchIcon, open: this.open, share: this.share,
+          refresh: this.refresh, manage: this.manage })
+      }, (card: DiscoverCard, index: number) => index.toString() + JSON.stringify(card))
+  }
+
   build() {
-    // Round only the outer surface so full-width images join the preceding row.
     Column() {
       if (this.cards.length) {
-        ForEach(this.cards, (card: DiscoverCard, index: number) => {
-          DiscoverStory({ card: card, compact: index === 0, separator: index > 0,
-            icons: this.icons, fetchIcon: this.fetchIcon, open: this.open, share: this.share,
-            refresh: this.refresh, manage: this.manage })
-        }, (card: DiscoverCard, index: number) => index.toString() + JSON.stringify(card))
+        if (this.twoColumns && this.cards.length > 1) {
+          Row({space:4}) {
+            Column() { this.stories(0, 2) }.layoutWeight(1)
+            Column() { this.stories(1, 2) }.layoutWeight(1)
+          }.width('100%').alignItems(VerticalAlign.Top)
+        } else {
+          this.stories(0, 1)
+        }
       } else if (this.loading) {
         Row() {
           LoadingProgress().width(24).height(24).color($r('app.color.phone_accent'))

@@ -18,6 +18,7 @@
       "startWindowIcon": "$media:app_icon",
       "startWindowBackground": "$color:start_window_background",
       "launchType": "singleton",
+      "orientation": "auto_rotation_restricted",
       "exported": true,
       "skills": [
         { "entities": ["entity.system.home"], "actions": ["action.system.home"] },

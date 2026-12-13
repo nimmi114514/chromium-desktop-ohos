@@ -112,6 +112,7 @@ export struct PhonePageScroll {
   scroller: Scroller = new Scroller();
   @Prop endInset: number = 0;
   @Prop bar: BarState = BarState.Auto;
+  didScroll?: ScrollOnScrollCallback;
   @Prop alignment: Alignment = Alignment.Top;
   @Prop fit: boolean = false;
   @Prop refreshEnabled: boolean = false;
@@ -125,6 +126,7 @@ export struct PhonePageScroll {
       this.content()
     }.width('100%').height(this.fit ? 'auto' : '100%').align(this.alignment)
       .contentEndOffset(this.endInset).scrollBar(this.bar).edgeEffect(EdgeEffect.None)
+      .onDidScroll(this.didScroll)
   }
 
   build() {
@@ -291,6 +293,8 @@ export struct PhoneSwipeDismiss {
 export struct PhoneMessageBanner {
   @BuilderParam content: () => void;
   @Prop @Watch('resetDrag') messageKey: string = '';
+  // Zero pauses a top message. Bottom snackbars own their undo deadlines.
+  @Prop @Watch('restartTimer') timeoutMs: number = 0;
   @Prop atBottom: boolean = false;
   @Prop horizontalOnly: boolean = false;
   dismiss: () => void = () => {};
@@ -303,10 +307,44 @@ export struct PhoneMessageBanner {
   private axis: string = '';
   private closing: boolean = false;
   private run: number = 0;
+  private pressed: boolean = false;
+  private timer: number = -1;
+
+  aboutToAppear(): void {
+    this.restartTimer();
+  }
 
   aboutToDisappear(): void {
     ++this.run;
+    this.stopTimer();
     if (this.axis || this.closing) { this.hold(false); }
+  }
+
+  private stopTimer(): void {
+    if (this.timer !== -1) { clearTimeout(this.timer); this.timer = -1; }
+  }
+
+  private restartTimer(): void {
+    this.stopTimer();
+    if (!this.timeoutMs) { this.pressed = false; return; }
+    if (this.pressed || this.closing || this.axis) { return; }
+    const run = this.run;
+    this.timer = setTimeout(() => {
+      if (run !== this.run || !this.timeoutMs || this.pressed || this.closing) { return; }
+      this.timer = -1;
+      this.animateRelease(false, -(this.heightVp + 12), true);
+    }, this.timeoutMs);
+  }
+
+  private touchMessage(type: TouchType): void {
+    if (!this.timeoutMs || this.closing) { return; }
+    if (type === TouchType.Down) {
+      this.pressed = true;
+      this.stopTimer();
+    } else if (type === TouchType.Up || type === TouchType.Cancel) {
+      this.pressed = false;
+      this.restartTimer();
+    }
   }
 
   private resetDrag(): void {
@@ -315,6 +353,7 @@ export struct PhoneMessageBanner {
     this.closing = false;
     this.x = this.y = 0;
     this.alpha = 1;
+    this.restartTimer();
   }
 
   private follow(event: GestureEvent): void {
@@ -342,10 +381,15 @@ export struct PhoneMessageBanner {
       (fling ? offset * speed > 0 && (!horizontal || far) : far));
     const extent = horizontal ? this.widthVp : this.heightVp;
     const target = close ? Math.sign(offset) * (extent + 12) : 0;
+    this.animateRelease(horizontal, target, close);
+  }
+
+  private animateRelease(horizontal: boolean, target: number, close: boolean): void {
     const run = ++this.run;
     this.closing = close;
     this.axis = '';
-    if (!close) { this.hold(false); }
+    this.stopTimer();
+    if (!close) { this.hold(false); this.restartTimer(); }
     this.getUIContext().animateTo({curve:settingsPageSpring, onFinish: () => {
       if (run !== this.run) { return; }
       if (close) { this.closing = false; this.dismiss(); }
@@ -364,10 +408,11 @@ export struct PhoneMessageBanner {
         this.heightVp = Math.max(1, Number(area.height));
       })
       .translate({x:this.x, y:this.y}).opacity(this.alpha)
+      .onTouch((event: TouchEvent) => this.touchMessage(event.type))
       .accessibilityCustomActions([{name:$r('app.string.phone_dismiss_message'), onAction:() => this.dismiss()}])
       .priorityGesture(PanGesture({fingers:1, direction:this.horizontalOnly ? PanDirection.Horizontal : PanDirection.All, distance:6})
         .onActionStart(() => {
-          if (!this.closing) { ++this.run; this.axis = ''; this.hold(true); }
+          if (!this.closing) { ++this.run; this.axis = ''; this.stopTimer(); this.hold(true); }
         })
         .onActionUpdate((event: GestureEvent) => this.follow(event))
         .onActionEnd((event: GestureEvent) => {

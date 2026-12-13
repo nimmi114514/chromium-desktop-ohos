@@ -71,6 +71,7 @@ interface LibraryScene {
 
 @Component
 export struct PhoneLibrary {
+  @Prop inTab: boolean = false;
   icons: SiteIcons = new SiteIcons();
   @Prop page: string;
   @Prop canSaveReading: boolean = false;
@@ -97,7 +98,7 @@ export struct PhoneLibrary {
 
   @Builder
   scene(name: string, data: LibraryScene) {
-    PhoneLibraryPage({ scene:data, name:name, page:this.page, icons:this.icons, canSaveReading:this.canSaveReading,
+    PhoneLibraryPage({ scene:data, name:name, page:this.page, inTab:this.inTab, icons:this.icons, canSaveReading:this.canSaveReading,
       topInset:this.topInset, bottomInset:this.bottomInset, reply:this.reply, backEvent:this.backEvent,
       changeEvent:this.changeEvent + this.revision, order:$order, command:this.command, onOpen:this.onOpen,
       active:() => this.isFront() && ((this.paths.getAllPathName() || []).slice(-1)[0] || 'root') === name,
@@ -123,6 +124,7 @@ export struct PhoneLibrary {
 
 @Component
 struct PhoneLibraryPage {
+  @Prop inTab: boolean = false;
   private listScroller: Scroller = new Scroller();
   scene: LibraryScene = {kind:'list'};
   name: string = 'root';
@@ -494,7 +496,8 @@ struct PhoneLibraryPage {
         if (this.searching && this.page !== 'bookmarks') {
           Row() { this.searchBox() }.layoutWeight(1)
         } else {
-          Text(this.title()).margin({ left: this.folders.length || this.page === 'downloads' ? 0 : 12 }).fontSize(22).fontWeight(FontWeight.Normal).layoutWeight(1)
+          Text(this.title()).margin({ left: this.folders.length || this.page === 'downloads' ? 0 : this.inTab ? 25 : 12 })
+            .fontSize(22).fontWeight(FontWeight.Normal).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_ink'))
           if (this.page === 'bookmarks' && !this.editor) {
             Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_sort'), 24) }
@@ -521,7 +524,7 @@ struct PhoneLibraryPage {
             })
           }
         }
-        if (this.page !== 'downloads' && !this.searching && !this.editor) {
+        if (!this.inTab && this.page !== 'downloads' && !this.searching && !this.editor) {
           this.iconButton($r('app.media.phone_close'), '关闭', () => this.onExit())
         }
       }.width('100%').height(56).padding({ left: 4, right: 4 }).backgroundColor(this.page === 'bookmarks' ? $r('app.color.phone_bookmark_surface') : $r('app.color.phone_toolbar'))

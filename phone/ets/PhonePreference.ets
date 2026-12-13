@@ -1,3 +1,27 @@
+// Shared search_toolbar used by Android's tablet history and download lists.
+@Component
+export struct PhoneInlineSearch {
+  @Prop value: string;
+  @Prop hint: ResourceStr;
+  change: (text: string) => void = () => {};
+
+  build() {
+    Row() {
+      TextInput({ text:this.value, placeholder:this.hint })
+        .height(40).layoutWeight(1).padding({left:16,right:12}).fontSize(16)
+        .fontColor($r('app.color.phone_ink')).placeholderColor($r('app.color.phone_subtle'))
+        .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Search)
+        .onChange((text: string) => this.change(text))
+      if (this.value) {
+        Button({type:ButtonType.Circle}) {
+          Image($r('app.media.phone_close')).width(22).height(22).fillColor($r('app.color.phone_subtle'))
+        }.width(40).height(40).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('清除搜索内容').onClick(() => this.change(''))
+      }
+    }.width('100%').height(40).borderRadius(20).backgroundColor($r('app.color.phone_field'))
+  }
+}
+
 // Pass the current preference as a prop so the visible control, accessibility
 // state and next click all follow the same value after a settings update.
 @Component
