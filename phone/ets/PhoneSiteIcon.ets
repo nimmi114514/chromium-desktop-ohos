@@ -42,6 +42,8 @@ export class SiteIcons {
 export struct PhoneSiteIcon {
   @Prop @Watch('load') url: string;
   @Prop tile: boolean = false;
+  @Prop searchEngine: boolean = false;
+  @Prop searchTint: ResourceColor = $r('app.color.phone_subtle');
   @Prop diameter: number = 36;
   @Prop history: boolean = false;
   icons: SiteIcons = new SiteIcons();
@@ -62,7 +64,13 @@ export struct PhoneSiteIcon {
 
   build() {
     Stack() {
-      if (this.image) {
+      if (this.searchEngine) {
+        if (this.image) {
+          Image(this.image).width(this.diameter).height(this.diameter).objectFit(ImageFit.Contain)
+        } else {
+          Image($r('app.media.phone_search')).width(22).height(22).fillColor(this.searchTint)
+        }
+      } else if (this.image) {
         Image(this.image).width(this.history ? 16 : this.tile ? 24 : this.diameter * 0.75).height(this.history ? 16 : this.tile ? 24 : this.diameter * 0.75).objectFit(ImageFit.Contain)
       } else {
         Text(this.url.replace(/^https?:\/\/(www\.)?/i, '').charAt(0).toUpperCase())
@@ -71,6 +79,6 @@ export struct PhoneSiteIcon {
           .borderRadius(this.diameter / 2).backgroundColor(this.tile || this.history ? '#787878' : Color.Transparent)
       }
     }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2)
-      .backgroundColor(this.tile ? $r('app.color.phone_tile') : $r('app.color.phone_field')).accessibilityLevel('no')
+      .backgroundColor(this.searchEngine ? Color.Transparent : this.tile ? $r('app.color.phone_tile') : $r('app.color.phone_field')).accessibilityLevel('no')
   }
 }

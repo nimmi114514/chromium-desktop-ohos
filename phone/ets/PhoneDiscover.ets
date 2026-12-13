@@ -1,0 +1,149 @@
+import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
+
+export interface DiscoverCard {
+  title: string;
+  url: string;
+  source: string;
+  publisher?: string;
+  published?: string;
+  photo?: string;
+}
+
+@Component
+struct DiscoverStory {
+  @Prop card: DiscoverCard;
+  @Prop compact: boolean = false;
+  @Prop separator: boolean = false;
+  @State private failedPhoto: boolean = false;
+  icons: SiteIcons = new SiteIcons();
+  fetchIcon: (url: string) => void = () => {};
+  open: (url: string, newTab: boolean) => void = () => {};
+  share: (card: DiscoverCard) => void = () => {};
+  manage: () => void = () => {};
+  refresh: () => void = () => {};
+
+  @Builder
+  storyMenu() {
+    Menu() {
+      MenuItem({ content: $r('app.string.ntp_discover_new_tab') }).onClick(() => this.open(this.card.url, true))
+      MenuItem({ content: $r('app.string.ntp_discover_share') }).onClick(() => this.share(this.card))
+      MenuItem({ content: $r('app.string.ntp_discover_refresh') }).onClick(() => this.refresh())
+      MenuItem({ content: $r('app.string.ntp_discover_open') }).onClick(() => this.open('https://www.google.com/', false))
+      MenuItem({ content: $r('app.string.ntp_custom_manage_feed') }).onClick(() => this.manage())
+    }
+  }
+
+  @Builder
+  byline() {
+    Row() {
+      Row({ space: 8 }) {
+        PhoneSiteIcon({ url: this.card.url, diameter: 18, icons: this.icons, fetch: this.fetchIcon })
+        Text(this.card.publisher || this.card.source.replace(/^www\./i, ''))
+          .fontSize(12).lineHeight(18).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor($r('app.color.phone_subtle')).flexShrink(1)
+        if (this.card.published) {
+          Text('· ' + this.card.published).fontSize(12).lineHeight(18).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '50%' })
+            .fontColor($r('app.color.phone_subtle'))
+        }
+      }.height('100%').layoutWeight(1).padding({ left: 16 }).accessibilityGroup(true)
+        .onClick(() => this.open(this.card.url, false))
+      Button({ type: ButtonType.Circle }) {
+        Image($r('app.media.phone_share')).width(18).height(18).fillColor($r('app.color.phone_subtle'))
+      }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText($r('app.string.ntp_discover_share')).onClick(() => this.share(this.card))
+      Button({ type: ButtonType.Circle }) {
+        Image($r('app.media.phone_more')).width(18).height(18).fillColor($r('app.color.phone_subtle'))
+      }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText($r('app.string.ntp_discover_more')).bindMenu(this.storyMenu())
+    }.width('100%').height(48).margin({ top: 10, bottom: 14 })
+  }
+
+  build() {
+    Column() {
+      Column() {
+        if (this.separator && (!this.card.photo || this.failedPhoto)) {
+          Divider().width('100%').color($r('app.color.phone_field'))
+        }
+        if (!this.compact && this.card.photo && !this.failedPhoto) {
+          Image(this.card.photo).width('100%').aspectRatio(16 / 9).objectFit(ImageFit.Cover)
+            .backgroundColor($r('app.color.phone_tile')).accessibilityLevel('no')
+            .onError(() => { this.failedPhoto = true; })
+        }
+        Row({ space: 16 }) {
+          Text(this.card.title).layoutWeight(1).fontSize(20).lineHeight(24).fontWeight(FontWeight.Normal)
+            .fontColor($r('app.color.phone_ink')).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.compact && this.card.photo && !this.failedPhoto) {
+            Image(this.card.photo).width(72).height(72).objectFit(ImageFit.Cover)
+              .borderRadius(12).backgroundColor($r('app.color.phone_tile')).accessibilityLevel('no')
+              .onError(() => { this.failedPhoto = true; })
+          }
+        }.alignItems(VerticalAlign.Top).width('100%').padding({ left: 16, right: 16, top: this.compact ? 20 : 16 })
+      }.width('100%').accessibilityGroup(true).onClick(() => this.open(this.card.url, false))
+        .bindContextMenu(this.storyMenu(), ResponseType.LongPress)
+      this.byline()
+    }.width('100%')
+  }
+}
+
+@Component
+export struct PhoneDiscover {
+  @Prop cards: DiscoverCard[] = [];
+  @Prop status: string = '';
+  @Prop loading: boolean = false;
+  icons: SiteIcons = new SiteIcons();
+  fetchIcon: (url: string) => void = () => {};
+  open: (url: string, newTab: boolean) => void = () => {};
+  share: (card: DiscoverCard) => void = () => {};
+  refresh: () => void = () => {};
+  manage: () => void = () => {};
+
+  private statusHint(): Resource {
+    switch (this.status) {
+      case 'empty': return $r('app.string.ntp_discover_empty_hint');
+      case 'denied': return $r('app.string.ntp_discover_denied');
+      case 'unavailable': return $r('app.string.ntp_discover_unavailable');
+      case 'account': return $r('app.string.ntp_discover_account');
+      case 'format': return $r('app.string.ntp_discover_format');
+      case 'throttled': return $r('app.string.ntp_discover_throttled');
+      default: return $r('app.string.ntp_discover_retry');
+    }
+  }
+
+  @Builder
+  emptyMenu() {
+    Menu() {
+      MenuItem({ content: $r('app.string.ntp_discover_refresh') }).onClick(() => this.refresh())
+      MenuItem({ content: $r('app.string.ntp_discover_open') }).onClick(() => this.open('https://www.google.com/', false))
+      MenuItem({ content: $r('app.string.ntp_custom_manage_feed') }).onClick(() => this.manage())
+    }
+  }
+
+  build() {
+    // Round only the outer surface so full-width images join the preceding row.
+    Column() {
+      if (this.cards.length) {
+        ForEach(this.cards, (card: DiscoverCard, index: number) => {
+          DiscoverStory({ card: card, compact: index === 0, separator: index > 0,
+            icons: this.icons, fetchIcon: this.fetchIcon, open: this.open, share: this.share,
+            refresh: this.refresh, manage: this.manage })
+        }, (card: DiscoverCard, index: number) => index.toString() + JSON.stringify(card))
+      } else if (this.loading) {
+        Row() {
+          LoadingProgress().width(24).height(24).color($r('app.color.phone_accent'))
+            .accessibilityText($r('app.string.ntp_discover_loading'))
+        }.width('100%').height(48).justifyContent(FlexAlign.Center)
+      } else {
+        // Mirrors Android's no_content_v2.xml.
+        Column({ space: 8 }) {
+          Text(this.status === 'empty' ? $r('app.string.ntp_discover_empty') :
+            $r('app.string.ntp_discover_failed')).width('100%').fontSize(16).lineHeight(24)
+            .fontColor($r('app.color.phone_ink'))
+          Text(this.statusHint()).width('100%').fontSize(14).lineHeight(20)
+            .fontColor($r('app.color.phone_subtle'))
+        }.width('100%').padding(16).accessibilityGroup(true).bindMenu(this.emptyMenu())
+      }
+    }.id('phoneDiscover').width('100%').margin({ top: 16 }).borderRadius(24).clip(true)
+      .backgroundColor($r('app.color.phone_module'))
+  }
+}

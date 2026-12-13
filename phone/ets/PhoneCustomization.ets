@@ -1,4 +1,4 @@
-import { PhoneSheetPages } from './PhoneMotion';
+import { PhoneMotionFrame, settingsPageSpring } from './PhoneMotion';
 // Phone counterpart of chrome/browser/ntp_customization's Android bottom sheets.
 export interface ThemeTile { id: string; title: string; preview: string }
 export interface HomeTheme { url?: string; collection?: string; daily?: boolean; token?: string; refreshAfter?: number }
@@ -26,6 +26,20 @@ export function themeParent(page: ThemePane): ThemePane {
 @Component
 export struct PhoneCustomization {
   @Link pane: ThemePane;
+  @Prop topInset: number = 0;
+  @Prop bottomInset: number = 0;
+  @Prop largeScreen: boolean = false;
+  @Prop google: boolean = false;
+  @StorageLink('phoneNtpDiscover') discover: boolean = false;
+  @Prop @Watch('closeForBack') closing: boolean = false;
+  dismissed: (url: string) => void = () => {};
+  @State private viewport: number = 0;
+  @State private sheetHeight: number = 0;
+  private dragging: boolean = false;
+  private measured: number = 0;
+  private queued: boolean = false;
+  private exiting: boolean = false;
+  private mounted: boolean = false;
   @Link selected: ThemeTile;
   @Prop collections: ThemeTile[] = [];
   @Prop images: ThemeTile[] = [];
@@ -39,10 +53,54 @@ export struct PhoneCustomization {
   @StorageLink('phoneNtpNextColor') nextColor: number = 0;
   @StorageLink('phoneNtpBackground') localImage: string = '';
   request: (cmd: string, value?: string) => void = () => {};
-  openUrl: (url: string) => void = () => {};
   setColor: (name: string, daily: boolean) => void = () => {};
   pickImage: () => void = () => {};
   reset: () => void = () => {};
+
+  aboutToAppear(): void { this.mounted = true; }
+  aboutToDisappear(): void { this.mounted = false; }
+
+  // Android's ViewFlipper swaps the child in place. Only the sheet's offset
+  // from the bottom animates. Measure the new content outside that animation.
+  private resize(height: number): void {
+    if (this.exiting || height <= 0) { return; }
+    this.measured = height;
+    if (this.queued) { return; }
+    this.queued = true;
+    const ui = this.getUIContext();
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      this.queued = false;
+      if (!this.mounted || this.exiting || this.dragging || this.measured === this.sheetHeight) { return; }
+      ui.animateTo({ curve: settingsPageSpring }, () => { this.sheetHeight = this.measured; });
+    }));
+  }
+
+  private closeForBack(): void {
+    if (this.closing) { this.close(); }
+  }
+
+  private releaseHandle(cancelled: boolean): void {
+    this.dragging = false;
+    // The Android sheet skips the half state and uses a 30% drag threshold.
+    if (!cancelled && this.sheetHeight < this.measured * 0.7) { this.close(); }
+    else { this.resize(this.measured); }
+  }
+
+  private close(url: string = ''): void {
+    if (this.exiting) { return; }
+    this.exiting = true;
+    if (!this.sheetHeight) { this.dismissed(url); return; }
+    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
+      if (this.mounted) { this.dismissed(url); }
+    } }, () => { this.sheetHeight = 0; });
+  }
+
+  private bodyLimit(grid: boolean): number {
+    const available = this.viewport - this.topInset;
+    // Only theme collection grids are capped at two thirds on Android phones.
+    const height = grid && !this.largeScreen ? available * 2 / 3 : available;
+    return Math.max(1, height - 24 - this.bottomInset - 24);
+  }
 
   private name(pane: ThemePane): ResourceStr {
     switch (pane) {
@@ -58,6 +116,7 @@ export struct PhoneCustomization {
   }
 
   private enter(page: ThemePane): void {
+    if (this.exiting) { return; }
     this.pane = page;
     if (page === 'catalog') { this.request('themeCatalog'); }
     if (page === 'images') { this.request('themeImages', this.selected.id); }
@@ -113,7 +172,9 @@ export struct PhoneCustomization {
       Column({space:2}) {
         this.entry($r('app.string.ntp_custom_shortcuts'), () => this.shortcuts ? '开启' : '关闭', () => this.enter('shortcuts'))
         this.entry($r('app.string.ntp_custom_cards'), () => '', () => this.enter('cards'))
-        this.entry($r('app.string.ntp_custom_feed'), () => '关闭', () => this.enter('feed'))
+        if (this.google) {
+          this.entry($r('app.string.ntp_custom_feed'), () => this.discover ? '开启' : '关闭', () => this.enter('feed'))
+        }
         this.entry($r('app.string.ntp_custom_appearance'), () => '', () => this.enter('appearance'))
       }.width('100%').borderRadius(16).clip(true)
     }.width('100%')
@@ -131,14 +192,15 @@ export struct PhoneCustomization {
 
   @Builder
   feedPage() {
-    this.switchRow(() => '关闭', () => false, () => {}, false)
-    Text('此版本暂不提供探索信息流推荐。').width('100%').fontSize(14).fontColor($r('app.color.phone_subtle')).margin({top:8})
+    this.switchRow(() => this.discover ? '开启' : '关闭', () => this.discover,
+      (on: boolean) => { this.discover = on; })
+    Text($r('app.string.ntp_discover_description')).width('100%').fontSize(14).fontColor($r('app.color.phone_subtle')).margin({top:8})
     Text($r('app.string.ntp_custom_manage_feed')).width('100%').fontSize(16).fontColor($r('app.color.phone_ink')).margin({top:20,bottom:10})
     Column({space:2}) {
-      this.entry($r('app.string.ntp_custom_activity'), () => $r('app.string.ntp_custom_activity_description'), () => this.openUrl('https://myactivity.google.com/myactivity?product=50'))
-      this.entry($r('app.string.ntp_custom_following'), () => $r('app.string.ntp_custom_following_description'), () => this.openUrl('https://www.google.com/preferences/interests/yourinterests?sh=n'))
-      this.entry($r('app.string.ntp_custom_hidden'), () => $r('app.string.ntp_custom_hidden_description'), () => this.openUrl('https://www.google.com/preferences/interests/hidden?sh=n'))
-      this.entry($r('app.string.ntp_custom_interests'), () => $r('app.string.ntp_custom_interests_description'), () => this.openUrl('https://www.google.com/preferences/interests'))
+      this.entry($r('app.string.ntp_custom_activity'), () => $r('app.string.ntp_custom_activity_description'), () => this.close('https://myactivity.google.com/myactivity?product=50'))
+      this.entry($r('app.string.ntp_custom_following'), () => $r('app.string.ntp_custom_following_description'), () => this.close('https://www.google.com/preferences/interests/yourinterests?sh=n'))
+      this.entry($r('app.string.ntp_custom_hidden'), () => $r('app.string.ntp_custom_hidden_description'), () => this.close('https://www.google.com/preferences/interests/hidden?sh=n'))
+      this.entry($r('app.string.ntp_custom_interests'), () => $r('app.string.ntp_custom_interests_description'), () => this.close('https://www.google.com/preferences/interests'))
     }.borderRadius(16).clip(true)
   }
 
@@ -197,45 +259,71 @@ export struct PhoneCustomization {
     }
   }
 
-  private themeRoute(): string {
-    const path: string[] = [this.pane];
-    let page = this.pane;
-    while (page !== 'main') { page = themeParent(page); path.unshift(page); }
-    return path.join('/');
-  }
-
   @Builder
-  themePage(pane: string) {
-        if (pane === 'main') {
-          this.mainPage()
-        } else {
-          Row() {
-            this.headerButton($r('app.media.phone_back'), '返回', () => { this.pane = themeParent(pane as ThemePane); })
-            Text(this.name(pane as ThemePane)).fontSize(22).fontColor($r('app.color.phone_ink')).layoutWeight(1).maxLines(2)
-            if (pane === 'appearance' || pane === 'feed') {
-              this.headerButton($r('app.media.phone_menu_help'), '了解详情', () => this.openUrl('https://support.google.com/chrome/?p=new_tab'))
-            }
-          }.width('100%').margin({top:8,bottom:12})
-          if (pane === 'shortcuts') {
-            this.switchRow(() => this.shortcuts ? '开启' : '关闭', () => this.shortcuts, (on: boolean) => { this.shortcuts = on; })
-          } else if (pane === 'cards') {
-            this.switchRow(() => this.cards ? '开启' : '关闭', () => this.cards, (on: boolean) => { this.cards = on; })
-            if (this.cards) {
-              Text($r('app.string.ntp_custom_manage_cards')).width('100%').fontColor($r('app.color.phone_ink')).margin({top:18,bottom:10})
-              this.switchRow(() => $r('app.string.ntp_custom_resume'), () => this.resume, (on: boolean) => { this.resume = on; })
-            }
-          } else if (pane === 'appearance') { this.appearancePage() }
-          else if (pane === 'colors') { this.colorPage() }
-          else if (pane === 'feed') { this.feedPage() }
-          else { this.tilePage(pane as ThemePane) }
+  themePage(pane: ThemePane) {
+    if (pane === 'main') {
+      this.mainPage()
+    } else {
+      Row() {
+        this.headerButton($r('app.media.phone_back'), '返回', () => { this.pane = themeParent(pane); })
+        Text(this.name(pane)).fontSize(22).fontColor($r('app.color.phone_ink')).layoutWeight(1).maxLines(2)
+        if (pane === 'appearance' || pane === 'feed') {
+          this.headerButton($r('app.media.phone_menu_help'), '了解详情', () => this.close(pane === 'feed' ?
+            'https://support.google.com/websearch/answer/2819496' : 'https://support.google.com/chrome/?p=new_tab'))
         }
+      }.width('100%').margin({top:8,bottom:12})
+      if (pane === 'shortcuts') {
+        this.switchRow(() => this.shortcuts ? '开启' : '关闭', () => this.shortcuts, (on: boolean) => { this.shortcuts = on; })
+      } else if (pane === 'cards') {
+        this.switchRow(() => this.cards ? '开启' : '关闭', () => this.cards, (on: boolean) => { this.cards = on; })
+        if (this.cards) {
+          Text($r('app.string.ntp_custom_manage_cards')).width('100%').fontColor($r('app.color.phone_ink')).margin({top:18,bottom:10})
+          this.switchRow(() => $r('app.string.ntp_custom_resume'), () => this.resume, (on: boolean) => { this.resume = on; })
+        }
+      } else if (pane === 'appearance') { this.appearancePage() }
+      else if (pane === 'colors') { this.colorPage() }
+      else if (pane === 'feed') { this.feedPage() }
+      else { this.tilePage(pane) }
+    }
   }
 
   build() {
-    Column() {
-      PhoneSheetPages({route:this.themeRoute(), page:this.themePage.bind(this), surface:$r('app.color.phone_ntp'),
-        fit:this.pane !== 'catalog' && this.pane !== 'images'})
-    }.width('100%').height(this.pane === 'catalog' || this.pane === 'images' ? '100%' : 'auto')
-      .padding({left:18,right:18,bottom:24})
+    Stack({ alignContent: Alignment.Top }) {
+      Column().width('100%').height('100%').backgroundColor('#66000000')
+        .opacity(this.sheetHeight > 0 ? 1 : 0).onClick(() => this.close())
+        .accessibilityText('关闭自定义新标签页')
+      if (this.viewport > 0) {
+        // Extend the surface below the window. A shorter child must never
+        // expose a gap underneath the panel while the top edge moves down.
+        Column() {
+          Column() {
+            Row() {
+              Row().width(32).height(4).borderRadius(2).backgroundColor($r('app.color.phone_subtle')).opacity(0.6)
+            }.width('100%').height(24).justifyContent(FlexAlign.Center).accessibilityLevel('no')
+              .gesture(PanGesture({ direction: PanDirection.Vertical })
+                .onActionStart(() => { this.dragging = true; })
+                .onActionUpdate((event: GestureEvent) => {
+                  if (!this.exiting) { this.sheetHeight = Math.max(0, this.measured - Math.max(0, event.offsetY)); }
+                })
+                .onActionEnd(() => this.releaseHandle(false))
+                .onActionCancel(() => this.releaseHandle(true)))
+            ForEach([this.pane], (pane: ThemePane) => {
+              if (pane === 'catalog' || pane === 'images') {
+                Column() { this.themePage(pane) }.width('100%').height(this.bodyLimit(true))
+              } else {
+                Scroll() {
+                  Column() { this.themePage(pane) }.width('100%')
+                }.width('100%').constraintSize({ maxHeight: this.bodyLimit(false) })
+                  .align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+              }
+            }, (pane: ThemePane) => pane)
+          }.width('100%').padding({ left: 18, right: 18, bottom: this.bottomInset + 24 })
+            .onSizeChange((_old: SizeOptions, size: SizeOptions) => this.resize(Number(size.height)))
+        }.id('phoneNtpCustomizationSheet').width('100%').constraintSize({ maxWidth: 640 }).height('100%')
+          .backgroundColor($r('app.color.phone_ntp')).borderRadius({ topLeft: 28, topRight: 28 }).clip(true)
+          .translate({ y: this.viewport - this.sheetHeight }).hitTestBehavior(HitTestMode.Default)
+      }
+    }.id('phoneNtpCustomizationOverlay').width('100%').height(LayoutPolicy.matchParent).clip(true)
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.viewport = Number(size.height); })
   }
 }

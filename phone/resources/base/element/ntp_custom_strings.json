@@ -87,6 +87,70 @@
     {
       "name": "ntp_custom_interests_description",
       "value": "Manage content you follow and suggested topics and searches"
+    },
+    {
+      "name": "ntp_discover_loading",
+      "value": "Loading Discover"
+    },
+    {
+      "name": "ntp_discover_empty",
+      "value": "No stories available"
+    },
+    {
+      "name": "ntp_discover_open",
+      "value": "View on Google"
+    },
+    {
+      "name": "ntp_discover_description",
+      "value": "New tabs request Discover recommendations from Google, using your Google Account when signed in."
+    },
+    {
+      "name": "ntp_discover_empty_hint",
+      "value": "Check back later for new stories"
+    },
+    {
+      "name": "ntp_discover_share",
+      "value": "Share"
+    },
+    {
+      "name": "ntp_discover_more",
+      "value": "More options"
+    },
+    {
+      "name": "ntp_discover_new_tab",
+      "value": "Open in new tab"
+    },
+    {
+      "name": "ntp_discover_refresh",
+      "value": "Refresh Discover"
+    },
+    {
+      "name": "ntp_discover_failed",
+      "value": "Couldn’t load Discover"
+    },
+    {
+      "name": "ntp_discover_denied",
+      "value": "Google didn’t authorize this Discover request"
+    },
+    {
+      "name": "ntp_discover_unavailable",
+      "value": "Discover wasn’t available on the Google mobile homepage"
+    },
+    {
+      "name": "ntp_discover_account",
+      "value": "Check your sign-in status on the Google homepage"
+    },
+    {
+      "name": "ntp_discover_format",
+      "value": "Couldn’t read the recommendations from Google"
+    },
+    {
+      "name": "ntp_discover_throttled",
+      "value": "Too many requests. Try again later."
+    },
+    {
+      "name": "ntp_discover_retry",
+      "value": "Pull down to refresh or try again later"
     }
   ]
 }

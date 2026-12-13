@@ -87,6 +87,70 @@
     {
       "name": "ntp_custom_interests_description",
       "value": "管理您关注的内容以及建议的主题和搜索查询"
+    },
+    {
+      "name": "ntp_discover_loading",
+      "value": "正在加载探索信息流"
+    },
+    {
+      "name": "ntp_discover_empty",
+      "value": "没有可显示的报道"
+    },
+    {
+      "name": "ntp_discover_open",
+      "value": "在 Google 中查看"
+    },
+    {
+      "name": "ntp_discover_description",
+      "value": "开启后，新标签页会向 Google 请求“探索”推荐。已登录时会使用当前 Google 账号。"
+    },
+    {
+      "name": "ntp_discover_empty_hint",
+      "value": "请稍后再回来查看是否有新报道"
+    },
+    {
+      "name": "ntp_discover_share",
+      "value": "分享"
+    },
+    {
+      "name": "ntp_discover_more",
+      "value": "更多选项"
+    },
+    {
+      "name": "ntp_discover_new_tab",
+      "value": "在新标签页中打开"
+    },
+    {
+      "name": "ntp_discover_refresh",
+      "value": "刷新探索信息流"
+    },
+    {
+      "name": "ntp_discover_failed",
+      "value": "暂时无法加载“探索”"
+    },
+    {
+      "name": "ntp_discover_denied",
+      "value": "Google 未授权此次推荐请求"
+    },
+    {
+      "name": "ntp_discover_unavailable",
+      "value": "Google 移动首页未提供“探索”内容"
+    },
+    {
+      "name": "ntp_discover_account",
+      "value": "请在 Google 首页确认你的登录状态"
+    },
+    {
+      "name": "ntp_discover_format",
+      "value": "无法读取 Google 返回的推荐内容"
+    },
+    {
+      "name": "ntp_discover_throttled",
+      "value": "请求过于频繁，请稍后再试"
+    },
+    {
+      "name": "ntp_discover_retry",
+      "value": "请下拉刷新或稍后再试"
     }
   ]
 }

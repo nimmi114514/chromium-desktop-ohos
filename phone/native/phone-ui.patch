@@ -32,9 +32,166 @@
  
    auto result = std::make_shared<CommandResult>();
    if (param.type == CommandType::kGetWidget) {
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -2186,6 +2186,7 @@
+     ]
+     deps += [
+       "//chrome/browser/ui/ohos:browser_integration_headers",
++      "//components/feed/core/v2:feed_core_v2",
+       "//chrome/browser/captive_portal",
+       "//chrome/browser/indigo/onboarding",
+       "//chrome/browser/media/router/discovery/access_code:access_code_sink_service",
+--- a/components/feed/core/v2/public/ntp_feed_content_fetcher.h
++++ b/components/feed/core/v2/public/ntp_feed_content_fetcher.h
+@@ -41,6 +41,11 @@
+     ~Article();
+   };
+
++  // One foreground refresh. No history, clicks or action uploads.
++  enum class Status { kOk, kEmpty, kAccountChanged, kDenied, kNetwork, kFormat, kThrottled };
++  using Callback = base::OnceCallback<void(Status, std::vector<Article>)>;
++  void FetchForYou(RequestMetadata metadata, Callback callback);
++
+   void SetFeedNetworkForTesting(std::unique_ptr<FeedNetwork> feed_network);
+
+  private:
+--- a/components/feed/core/v2/public/ntp_feed_content_fetcher.cc
++++ b/components/feed/core/v2/public/ntp_feed_content_fetcher.cc
+@@ -5,6 +5,14 @@
+ #include "components/feed/core/v2/public/ntp_feed_content_fetcher.h"
+
+ #include <memory>
++#include <set>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "net/base/net_errors.h"
++#include "components/feed/core/proto/v2/wire/request.pb.h"
++#include "components/feed/core/proto/v2/wire/response.pb.h"
++#include "components/feed/core/v2/public/stream_type.h"
+ #include "components/feed/core/proto/v2/wire/client_info.pb.h"
+ #include "components/feed/core/proto/v2/wire/stream_structure.pb.h"
+ #include "components/feed/core/v2/feed_network_impl.h"
+@@ -32,6 +40,88 @@
+ NtpFeedContentFetcher::Article::Article(const Article&) = default;
+ NtpFeedContentFetcher::Article::~Article() = default;
+
++void NtpFeedContentFetcher::FetchForYou(RequestMetadata metadata,
++                                        Callback callback) {
++  const auto account = feed_network_delegate_.GetAccountInfo();
++  if (account.IsEmpty()) {
++    std::move(callback).Run(Status::kAccountChanged, {});
++    return;
++  }
++  metadata.sign_in_status = feedwire::ChromeSignInStatus::SIGNED_IN;
++  metadata.default_search_engine = feedwire::DefaultSearchEngine::ENGINE_GOOGLE;
++  auto request = CreateFeedQueryRefreshRequest(
++      StreamType(StreamKind::kForYou), feedwire::FeedQuery::MANUAL_REFRESH,
++      metadata, /*consistency_token=*/{}, /*doc_view_counts=*/{});
++  // The shared protobuf builder defaults to Chrome for Android. OHOS is
++  // neither Android nor iOS, and has no branded app type in this protocol.
++  auto* client = request.mutable_feed_request()->mutable_client_info();
++  client->clear_app_type();
++  client->set_platform_type(feedwire::ClientInfo::MOBILE_WEB);
++
++  feed_network_->SendApiRequest<QueryInteractiveFeedDiscoverApi>(
++      request, account, std::move(metadata),
++      base::BindOnce(
++          [](AccountInfo expected, Callback reply,
++             FeedNetwork::ApiResult<feedwire::Response> result) {
++            const auto& info = result.response_info;
++            if (info.account_token_fetch_status ==
++                AccountTokenFetchStatus::kUnexpectedAccount)
++              return std::move(reply).Run(Status::kAccountChanged, {});
++            const int status = info.status_code;
++            if (status == 401 || status == 403 || status == net::ERR_ACCESS_DENIED)
++              return std::move(reply).Run(Status::kDenied, {});
++            if (status == 429)
++              return std::move(reply).Run(Status::kThrottled, {});
++            if (status <= 0 || status >= 500)
++              return std::move(reply).Run(Status::kNetwork, {});
++            if (info.account_info != expected)
++              return std::move(reply).Run(Status::kAccountChanged, {});
++            if (status == 204)
++              return std::move(reply).Run(Status::kEmpty, {});
++            if (status != 200 || !result.response_body ||
++                !result.response_body->has_feed_response())
++              return std::move(reply).Run(Status::kFormat, {});
++
++            // XSurface layout bytes are opaque. Use the same article metadata
++            // as the upstream feed prefetcher, in server order.
++            std::vector<Article> articles;
++            std::set<std::string> seen;
++            bool has_content = false;
++            for (const auto& op : result.response_body->feed_response().data_operation()) {
++              if (op.operation() == feedwire::DataOperation::CLEAR_ALL) {
++                articles.clear();
++                seen.clear();
++                has_content = false;
++                continue;
++              }
++              if (op.operation() != feedwire::DataOperation::UPDATE_OR_APPEND ||
++                  !op.feature().has_content())
++                continue;
++              has_content = true;
++              for (const auto& story : op.feature().content().prefetch_metadata()) {
++                if (articles.size() >= 12 || story.title().empty() ||
++                    story.title().size() > 960 || story.uri().size() > 2048)
++                  continue;
++                GURL url(story.uri());
++                if (!url.is_valid() || !url.SchemeIs("https") ||
++                    url.has_username() || url.has_password() ||
++                    !seen.insert(url.spec()).second)
++                  continue;
++                Article& article = articles.emplace_back();
++                article.title = story.title();
++                article.url = std::move(url);
++                if (story.publisher().size() <= 256)
++                  article.publisher = story.publisher();
++                if (story.image_url().size() <= 2048)
++                  article.thumbnail_url = GURL(story.image_url());
++              }
++            }
++            const auto outcome = !articles.empty() ? Status::kOk :
++                (has_content ? Status::kFormat : Status::kEmpty);
++            std::move(reply).Run(outcome, std::move(articles));
++          }, account, std::move(callback)));
++}
++
+ void NtpFeedContentFetcher::SetFeedNetworkForTesting(
+     std::unique_ptr<FeedNetwork> feed_network) {
+   feed_network_ = std::move(feed_network);
+--- a/components/feed/core/v2/feed_network_impl.cc
++++ b/components/feed/core/v2/feed_network_impl.cc
+@@ -280,6 +280,14 @@
+     DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES(
+         "ContentSuggestions.Feed.Network.TokenDuration", token_duration);
+
++    // Never silently downgrade a personalized phone query to a signed-out one.
++    if (error.state() != GoogleServiceAuthError::NONE ||
++        access_token_info.token.empty()) {
++      std::move(done_callback_).Run(MakeFailureResponse(
++          error.IsTransientError() ? net::ERR_FAILED : net::ERR_ACCESS_DENIED,
++          AccountTokenFetchStatus::kUnspecified));
++      return;
++    }
+     access_token_ = access_token_info.token;
+
+     // Abort if the signed-in user doesn't match.
+@@ -685,7 +693,8 @@
+   std::string host_override =
+       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+           "feedv2-discover-host-override");
+-  if (host_override.empty()) {
++  if (host_override.empty() &&
++      pref_service_->FindPreference(feed::prefs::kDiscoverAPIEndpointOverride)) {
+     host_override =
+         pref_service_->GetString(feed::prefs::kDiscoverAPIEndpointOverride);
+   }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,183 @@
+@@ -2,17 +2,193 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -42,9 +199,14 @@
  #include "chrome/browser/ui/ohos/execute_command_singleton.h"
  
  #include "base/command_line.h"
++#include "base/version_info/version_info.h"
++#include "components/feed/core/v2/public/ntp_feed_content_fetcher.h"
  #include "base/files/file_path.h"
  #include "base/functional/bind.h"
  #include "base/logging.h"
++#include "chrome/common/chrome_isolated_world_ids.h"
++#include "base/task/single_thread_task_runner.h"
++#include "content/public/browser/render_frame_host.h"
 +#include "base/json/json_writer.h"
 +#include "base/json/json_reader.h"
 +#include "base/i18n/case_conversion.h"
@@ -161,6 +323,11 @@
 +#include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 +#include "chrome/browser/search_engines/template_url_service_factory.h"
 +#include "components/search_engines/template_url_service.h"
++#include "components/search_engines/ai_mode_button_service.h"
++#include "components/search_engines/util.h"
++#include "net/base/mime_sniffer.h"
++#include "net/base/url_util.h"
++#include "services/network/public/cpp/resource_request_body.h"
 +#include "components/omnibox/browser/autocomplete_classifier.h"
 +#include "components/omnibox/browser/autocomplete_controller.h"
 +#include "components/find_in_page/find_tab_helper.h"
@@ -218,7 +385,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +193,22 @@
+@@ -27,10 +203,22 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -241,7 +408,7 @@
  
  using namespace ohos::adapter;
  
-@@ -53,6 +231,3126 @@
+@@ -53,6 +241,3511 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -1249,6 +1416,281 @@
 +    ohos::adapter::PublishPhoneBrowserState(widget, std::move(*json));
 +}
 +
++// Tie each refresh to one visible, regular Google new tab. Use Chromium's
++// authenticated For You request first. The only other source is Discover
++// itself on the mobile Google homepage.
++class PhoneDiscover final : public base::SupportsUserData::Data {
++ public:
++  inline static const char kKey = 0;
++  using Fetcher = feed::NtpFeedContentFetcher;
++
++  static bool IsStartPage(content::WebContents* owner) {
++    const auto* entry = owner->GetController().GetVisibleEntry();
++    return entry && !entry->IsInitialEntry() &&
++           (PhoneStartPage(entry->GetVirtualURL()) || PhoneStartPage(entry->GetURL()));
++  }
++
++  PhoneDiscover(content::WebContents* owner, int widget, int request)
++      : owner_(owner), widget_(widget), request_(request) {}
++
++  void Start() {
++    auto* profile = Profile::FromBrowserContext(owner_->GetBrowserContext());
++    auto* identity = IdentityManagerFactory::GetForProfile(profile);
++    if (identity)
++      account_ = identity->GetPrimaryAccountId(signin::ConsentLevel::kSignin);
++    if (account_.empty() || !identity->HasAccountWithRefreshToken(account_) ||
++        identity->HasAccountWithRefreshTokenInPersistentErrorState(account_)) {
++      return StartWeb(account_.empty() ? "unavailable" : "account");
++    }
++
++    feed::RequestMetadata metadata;
++    metadata.chrome_info.version = version_info::GetVersion();
++    metadata.language_tag = g_browser_process->GetApplicationLocale();
++    auto* view = owner_->GetRenderWidgetHostView();
++    const float scale = view ? view->GetDeviceScaleFactor() : 1.f;
++    const auto size = owner_->GetSize();
++    metadata.display_metrics = {scale, static_cast<uint32_t>(size.width() * scale),
++                                static_cast<uint32_t>(size.height() * scale)};
++    fetcher_ = std::make_unique<Fetcher>(identity, profile->GetURLLoaderFactory(),
++                                        /*api_key=*/std::string(), profile->GetPrefs());
++    timeout_.Start(FROM_HERE, base::Seconds(12), this, &PhoneDiscover::Timeout);
++    fetcher_->FetchForYou(std::move(metadata),
++        base::BindOnce(&PhoneDiscover::OnFeed, weak_.GetWeakPtr()));
++  }
++
++ private:
++  bool Current() const {
++    auto* tab = tabs::TabInterface::MaybeGetFromContents(owner_);
++    if (!tab || !tab->IsActivated() || !IsStartPage(owner_))
++      return false;
++    auto* identity = IdentityManagerFactory::GetForProfile(
++        Profile::FromBrowserContext(owner_->GetBrowserContext()));
++    return identity &&
++           identity->GetPrimaryAccountId(signin::ConsentLevel::kSignin) == account_;
++  }
++
++  static bool SafeImage(const GURL& url) {
++    return url.is_valid() && url.SchemeIs("https") && !url.has_username() &&
++           !url.has_password() && url.EffectiveIntPort() == 443 &&
++           (url.DomainIs("gstatic.com") || url.DomainIs("googleusercontent.com"));
++  }
++
++  void OnFeed(Fetcher::Status result, std::vector<Fetcher::Article> articles) {
++    if (!Current() || result == Fetcher::Status::kAccountChanged)
++      return Finish({}, "account");
++    switch (result) {
++      case Fetcher::Status::kDenied:
++        return StartWeb("denied");
++      case Fetcher::Status::kFormat:
++        return StartWeb("format");
++      case Fetcher::Status::kNetwork:
++        return StartWeb("network");
++      case Fetcher::Status::kThrottled:
++        return Finish({}, "throttled");
++      case Fetcher::Status::kEmpty:
++        return Finish({}, "empty");
++      case Fetcher::Status::kOk:
++        break;
++      case Fetcher::Status::kAccountChanged:
++        return Finish({}, "account");
++    }
++    base::ListValue cards;
++    for (const auto& article : articles) {
++      base::DictValue card;
++      card.Set("title", article.title);
++      card.Set("url", article.url.spec());
++      card.Set("source", article.url.host());
++      if (!article.publisher.empty())
++        card.Set("publisher", article.publisher);
++      if (SafeImage(article.thumbnail_url))
++        card.Set("photo", article.thumbnail_url.spec());
++      cards.Append(std::move(card));
++    }
++    Finish(std::move(cards), "ok");
++  }
++
++  void StartWeb(std::string reason) {
++    web_status_ = std::move(reason);
++    if (fetcher_) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
++          FROM_HERE, std::move(fetcher_));
++    }
++    content::WebContents::CreateParams params(owner_->GetBrowserContext());
++    page_ = content::WebContents::Create(params);
++    page_->SetAudioMuted(true);
++    const auto size = owner_->GetSize();
++    if (!size.IsEmpty())
++      page_->Resize(gfx::Rect(size));
++    // A hidden document defers the homepage's lazy-loaded recommendations.
++    page_->WasShown();
++    page_->GetController().LoadURL(GURL("https://www.google.com/"),
++                                    content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, {});
++    timeout_.Start(FROM_HERE, base::Seconds(9), this, &PhoneDiscover::Timeout);
++    Schedule();
++  }
++
++  void Schedule() {
++    poll_.Start(FROM_HERE, base::Milliseconds(650), this, &PhoneDiscover::Read);
++  }
++
++  void Read() {
++    if (!Current())
++      return Finish({}, "account");
++    auto* frame = page_->GetPrimaryMainFrame();
++    const auto& url = frame->GetLastCommittedURL();
++    if (url.is_empty() || url.IsAboutBlank() || !frame->IsRenderFrameLive())
++      return Schedule();
++    if (frame->IsErrorDocument())
++      return Finish({}, "network");
++    if (url.SchemeIs("https") && (url.host() == "consent.google.com" ||
++                                  url.host() == "accounts.google.com"))
++      return Finish({}, "account");
++    if (!url.SchemeIs("https") || url.host() != "www.google.com" ||
++        url.EffectiveIntPort() != 443 || (url.path() != "/" && url.path() != "/webhp"))
++      return Finish({}, web_status_);
++    // Do not infer recommendations from search links, trends or the page
++    // footer. A missing feed (including consent or sign-in) is a valid result.
++    static constexpr char16_t kCollect[] = uR"JS((() => {
++      if (location.origin !== 'https://www.google.com' ||
++          !['/', '/webhp'].includes(location.pathname) ||
++          new URLSearchParams(location.search).has('q')) return [];
++      // The mobile homepage may defer the feed until it approaches the viewport.
++      const scroller = document.scrollingElement;
++      if (scroller && !scrollY && scroller.scrollHeight > innerHeight)
++        scrollTo(0, Math.min(innerHeight, scroller.scrollHeight - innerHeight));
++      const visible = n => n && n.getClientRects().length && getComputedStyle(n).visibility === 'visible';
++      const label = n => (n.innerText || '').trim().replace(/\s+/g, ' ');
++      const article = 'article,[role="article"],[role="listitem"]';
++      const heading = 'h1,h2,h3,h4,[role="heading"]';
++      const roots = Array.from(document.querySelectorAll(
++        '[role="feed"],#discover,[aria-label="Discover" i],[aria-label="探索"],[aria-label="探索信息流"]'));
++      for (const h of document.querySelectorAll(heading)) {
++        if (!visible(h) || !/^(discover|探索|探索信息流)$/i.test(label(h))) continue;
++        const section = h.closest('section,[role="region"]');
++        if (section) roots.push(section);
++        else if (h.parentElement?.nextElementSibling) roots.push(h.parentElement.nextElementSibling);
++      }
++      const cards = [], seen = new Set();
++      for (const root of roots) {
++        if (!visible(root)) continue;
++        for (const link of root.querySelectorAll('a[href]')) {
++          if (!visible(link) || link.closest('nav,footer,[hidden],[aria-hidden="true"],[data-text-ad]')) continue;
++          const box = link.closest(article);
++          const titleNode = link.querySelector(heading) || link.closest(heading);
++          if (!titleNode && (!box || !root.contains(box))) continue;
++          if (titleNode && !visible(titleNode)) continue;
++          let url;
++          try {
++            url = new URL(link.href);
++            if (url.origin === location.origin && url.pathname === '/url')
++              url = new URL(url.searchParams.get('url') || url.searchParams.get('q'));
++          } catch { continue; }
++          if (url.protocol !== 'https:' || url.username || url.password || url.href.length > 2048 ||
++              /(^|\.)(google\.com|googleadservices\.com|doubleclick\.net)$/.test(url.hostname) ||
++              seen.has(url.href)) continue;
++          const title = label(titleNode || link);
++          if (title.length < 4 || title.length > 240) continue;
++          // Keep the publisher and relative time supplied by the same
++          // article. Do not guess them from the title or download time.
++          const story = box && root.contains(box) ? box : link;
++          const detail = selector => {
++            const node = story.querySelector(selector);
++            if (!visible(node) || node.contains(titleNode || link)) return '';
++            const text = label(node);
++            return text.length <= 64 && text !== title ? text : '';
++          };
++          const publisher = detail('[itemprop="publisher"],[data-publisher],cite,[data-source-name]');
++          const published = detail('time,[itemprop="datePublished"]');
++          // A publisher icon often precedes the story image in the DOM.
++          const images = Array.from(story.querySelectorAll('img')).filter(img =>
++            visible(img) && ((img.width >= 48 && img.height >= 40) ||
++              (!img.naturalWidth && !img.hasAttribute('width') && !img.hasAttribute('height') &&
++               link.contains(img))) &&
++            /^https:\/\/[a-z0-9.-]+\.(gstatic\.com|googleusercontent\.com)\//i.test(img.currentSrc || img.src));
++          const image = images.sort((a,b) => b.width * b.height - a.width * a.height)[0];
++          const src = image?.currentSrc || image?.src || '';
++          cards.push({title, url:url.href, photo:src.length <= 2048 ? src : '', publisher, published});
++          seen.add(url.href);
++          if (cards.length === 12) return cards;
++        }
++      }
++      return cards;
++    })())JS";
++    frame->ExecuteJavaScriptInIsolatedWorld(
++        kCollect, base::BindOnce(&PhoneDiscover::Received, weak_.GetWeakPtr()),
++        ISOLATED_WORLD_ID_CHROME_INTERNAL);
++  }
++
++  void Received(base::Value data) {
++    base::ListValue cards;
++    if (!Current())
++      return Finish({}, "account");
++    if (data.is_list()) {
++      for (const auto& item : data.GetList()) {
++        if (cards.size() >= 12 || !item.is_dict())
++          break;
++        const auto* title = item.GetDict().FindString("title");
++        const auto* link = item.GetDict().FindString("url");
++        if (!title || title->empty() || title->size() > 960 || !link || link->size() > 2048)
++          continue;
++        const GURL url(*link);
++        if (!url.is_valid() || !url.SchemeIs("https") || url.has_username() || url.has_password())
++          continue;
++        base::DictValue card;
++        card.Set("title", *title);
++        card.Set("url", url.spec());
++        card.Set("source", url.host());
++        for (const char* field : {"publisher", "published"}) {
++          const std::string* text = item.GetDict().FindString(field);
++          if (text && !text->empty() && text->size() <= 256)
++            card.Set(field, *text);
++        }
++        if (const auto* photo = item.GetDict().FindString("photo"); photo && photo->size() <= 2048) {
++          const GURL image(*photo);
++          if (SafeImage(image))
++            card.Set("photo", image.spec());
++        }
++        cards.Append(std::move(card));
++      }
++    }
++    if (cards.empty()) {
++      if (!page_->IsDocumentOnLoadCompletedInPrimaryMainFrame() || ++attempts_ < 6)
++        return Schedule();
++      return Finish({}, web_status_);
++    }
++    Finish(std::move(cards), "ok");
++  }
++
++  void Timeout() { Finish({}, "network"); }
++
++  void Finish(base::ListValue cards, std::string status) {
++    poll_.Stop();
++    timeout_.Stop();
++    weak_.InvalidateWeakPtrs();
++    // A response can arrive from inside the frame or the network callback.
++    auto runner = base::SingleThreadTaskRunner::GetCurrentDefault();
++    if (page_)
++      runner->DeleteSoon(FROM_HERE, std::move(page_));
++    if (fetcher_)
++      runner->DeleteSoon(FROM_HERE, std::move(fetcher_));
++    SendPhoneMessage(widget_, base::DictValue().Set("discoverRequest", request_)
++                                             .Set("discoverStatus", std::move(status))
++                                             .Set("discoverCards", std::move(cards)));
++  }
++
++  const raw_ptr<content::WebContents> owner_;
++  const int widget_;
++  const int request_;
++  int attempts_ = 0;
++  CoreAccountId account_;
++  std::unique_ptr<Fetcher> fetcher_;
++  std::string web_status_;
++  std::unique_ptr<content::WebContents> page_;
++  base::OneShotTimer poll_;
++  base::OneShotTimer timeout_;
++  base::WeakPtrFactory<PhoneDiscover> weak_{this};
++};
++
 +// Requests and replies belong to the current document of one tab. A reply
 +// after navigation, switching tabs or dismissal cannot act on a new document.
 +class PhoneBookmarkState final : public base::SupportsUserData::Data,
@@ -1561,15 +2003,23 @@
 +  } else if (reason == Reason::DISABLED || !logo || !logo->encoded_image) {
 +    data.Set("status", "empty");
 +  } else {
-+    auto image = [](const auto& bytes, const std::string& mime) -> std::string {
-+      if (!bytes || bytes->size() > 2048 * 1024 ||
-+          (mime != "image/png" && mime != "image/jpeg" && mime != "image/gif" && mime != "image/webp"))
++    auto image = [](const auto& bytes, std::string mime) -> std::string {
++      if (!bytes || bytes->size() > 2048 * 1024)
++        return {};
++      // Fixed logos are raw image bytes with no MIME metadata.
++      if (mime.empty())
++        net::SniffMimeTypeFromLocalData(bytes->as_string(), &mime);
++      if (mime != "image/png" && mime != "image/jpeg" && mime != "image/gif" && mime != "image/webp")
 +        return {};
 +      return "data:" + mime + ";base64," + base::Base64Encode(base::span(*bytes));
 +    };
 +    data.Set("light", image(logo->encoded_image, logo->metadata.mime_type));
 +    data.Set("dark", image(logo->dark_encoded_image, logo->metadata.dark_mime_type));
 +    data.Set("title", logo->metadata.alt_text);
++    if (logo->metadata.animated_url.SchemeIs("https"))
++      data.Set("animated", logo->metadata.animated_url.spec());
++    if (logo->metadata.dark_animated_url.SchemeIs("https"))
++      data.Set("darkAnimated", logo->metadata.dark_animated_url.spec());
 +    if (logo->metadata.on_click_url.SchemeIsHTTPOrHTTPS())
 +      data.Set("url", logo->metadata.on_click_url.spec());
 +    data.Set("status", fresh ? "fresh" : "cached");
@@ -2399,6 +2849,40 @@
 +
 +const char kPendingPhoneTranslation = 0;
 +
++// Submit only the image preview the user confirmed, using the DSE's own
++// multipart template and the regular tab's cookies and navigation history.
++bool LoadPhoneImageSearch(content::NavigationController& navigation,
++                          const TemplateURL& engine,
++                          const SearchTermsData& terms,
++                          const base::DictValue& input) {
++  const auto* image = input.FindString("jpeg");
++  if (!engine.url_ref().HasGoogleBaseURLs(terms) || !image || image->empty() ||
++      image->size() > 4 * 1024 * 1024 || engine.image_url().empty() ||
++      !engine.image_url_ref().IsValid(terms))
++    return false;
++  TemplateURLRef::SearchTermsArgs args{std::u16string()};
++  if (!base::Base64Decode(*image, &args.image_thumbnail_content))
++    return false;
++  args.image_thumbnail_content_type = "image/jpeg";
++  args.image_original_size = gfx::Size(input.FindInt("width").value_or(0),
++                                       input.FindInt("height").value_or(0));
++  args.processed_image_dimensions = base::NumberToString(args.image_original_size.width()) +
++                                    "," + base::NumberToString(args.image_original_size.height());
++  TemplateURLRef::PostContent post;
++  GURL url(engine.image_url_ref().ReplaceSearchTerms(args, terms, &post));
++  if (!url.SchemeIs("https") || post.first.empty() || post.second.empty())
++    return false;
++  if (const auto* query = input.FindString("query"); query && !query->empty())
++    url = net::AppendOrReplaceQueryParameter(url, "q", *query);
++  content::NavigationController::LoadURLParams params(url);
++  params.load_type = content::NavigationController::LOAD_TYPE_HTTP_POST;
++  params.post_content_type = post.first;
++  params.extra_headers = "Content-Type: " + post.first + "\r\n";
++  params.post_data = network::ResourceRequestBody::CreateFromCopyOfBytes(base::as_byte_span(post.second));
++  navigation.LoadURLWithParams(params);
++  return true;
++}
++
 +void RunPhoneAction(BrowserWindowInterface* browser, const std::string& action,
 +                    const std::string& value) {
 +  auto* tabs = browser->GetTabStripModel();
@@ -2473,6 +2957,28 @@
 +    tabs->AddToNewGroup({tabs->active_index()});
 +  } else if (action.starts_with("theme") && !browser->GetProfile()->IsOffTheRecord()) {
 +    PhoneThemes::For(browser->GetProfile(), PhoneWidget(browser)).Handle(action, value);
++  } else if (action == "discover" && !browser->GetProfile()->IsOffTheRecord()) {
++    int request;
++    if (!base::StringToInt(value, &request) || request < 0)
++      return;
++    // Switching tabs can change the active contents before cancellation arrives.
++    for (int i = 0; i < tabs->count(); ++i)
++      tabs->GetWebContentsAt(i)->RemoveUserData(&PhoneDiscover::kKey);
++    if (!request)
++      return;
++    auto* service = TemplateURLServiceFactory::GetForProfile(browser->GetProfile());
++    const auto* engine = service ? service->GetDefaultSearchProvider() : nullptr;
++    if (!engine || !engine->url_ref().HasGoogleBaseURLs(service->search_terms_data()) ||
++        !PhoneDiscover::IsStartPage(contents)) {
++      SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("discoverRequest", request)
++                                                             .Set("discoverStatus", "pending")
++                                                             .Set("discoverCards", base::ListValue()));
++      return;
++    }
++    auto job = std::make_unique<PhoneDiscover>(contents, PhoneWidget(browser), request);
++    auto* fetch = job.get();
++    contents->SetUserData(&PhoneDiscover::kKey, std::move(job));
++    fetch->Start();
 +  } else if (action == "doodle" && !browser->GetProfile()->IsOffTheRecord()) {
 +    int request;
 +    if (!base::StringToInt(value, &request))
@@ -2484,7 +2990,7 @@
 +          base::BindOnce(&PhoneDoodle, widget, request, false);
 +      callbacks.on_fresh_encoded_logo_available =
 +          base::BindOnce(&PhoneDoodle, widget, request, true);
-+      service->GetLogo(std::move(callbacks), false, false);
++      service->GetLogo(std::move(callbacks), false, true);
 +    } else {
 +      PhoneDoodle(widget, request, true,
 +                  search_provider_logos::LogoCallbackReason::FAILED, std::nullopt);
@@ -2695,6 +3201,37 @@
 +  } else if (action == "suggest") {
 +    PhoneOmnibox::For(contents, browser->GetProfile(), PhoneWidget(browser)).Suggest(
 +        value, contents->GetVisibleURL());
++  } else if (action == "homeAI" || action == "homeImage" || action == "homeVoice") {
++    auto* service = TemplateURLServiceFactory::GetForProfile(browser->GetProfile());
++    const auto* engine = service ? service->GetDefaultSearchProvider() : nullptr;
++    if (!engine || browser->GetProfile()->IsOffTheRecord())
++      return;
++    auto input = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++    const auto* provider = input ? input->FindString("provider") : nullptr;
++    if (!provider || *provider != engine->sync_guid() ||
++        input->FindInt("tab") != static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value()))
++      return;
++    const auto& terms = service->search_terms_data();
++    const auto* query = input->FindString("query");
++    if (action == "homeImage") {
++      if (!LoadPhoneImageSearch(navigation, *engine, terms, *input))
++        SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("imageSearchFailed", true));
++      return;
++    }
++    GURL url;
++    if (action == "homeAI") {
++      if (engine->url_ref().HasGoogleBaseURLs(terms)) {
++        url = GetUrlForAim(service, omnibox::ANDROID_CHROME_NTP_FAKE_OMNIBOX_ENTRY_POINT,
++                          base::Time::Now(), std::u16string(),
++                          lens::LensOverlayInvocationSource::kOmniboxContextualQuery, {});
++      } else if (auto ai = AiModeButtonService::GetUiConfigForTemplateUrl(*engine, terms)) {
++        url = GURL(ai->navigation_url_empty);
++      }
++    } else if (query && !query->empty()) {
++      url = service->GenerateSearchURLForDefaultSearchProvider(base::UTF8ToUTF16(*query));
++    }
++    if (url.SchemeIsHTTPOrHTTPS())
++      navigation.LoadURL(url, content::Referrer(), ui::PAGE_TRANSITION_GENERATED, {});
 +  } else if (action == "submit") {
 +    auto* classifier = AutocompleteClassifierFactory::GetForProfile(browser->GetProfile());
 +    AutocompleteMatch match;
@@ -2756,7 +3293,22 @@
 +    }
 +    base::DictValue message;
 +    message.Set("selectedEngineId", selected ? selected->sync_guid() : "");
-+    message.Set("googleEngine", selected && selected->GetEngineType(service->search_terms_data()) == SEARCH_ENGINE_GOOGLE);
++    if (selected) {
++      const auto& terms = service->search_terms_data();
++      const bool google = selected->url_ref().HasGoogleBaseURLs(terms);
++      base::DictValue home;
++      home.Set("google", google);
++      home.Set("hasLogo", google || selected->logo_url().is_valid() || selected->doodle_url().is_valid());
++      home.Set("site", selected->GenerateSearchURL(terms).GetWithEmptyPath().spec());
++      home.Set("images", google && !selected->image_url().empty() && selected->image_url_ref().IsValid(terms));
++      if (auto ai = AiModeButtonService::GetUiConfigForTemplateUrl(*selected, terms);
++          ai && (google || GURL(ai->navigation_url_empty).SchemeIs("https"))) {
++        home.Set("aiLabel", base::UTF16ToUTF8(ai->text));
++        if (GURL(ai->favicon_url).SchemeIs("https"))
++          home.Set("aiIcon", ai->favicon_url);
++      }
++      message.Set("homeProvider", std::move(home));
++    }
 +    message.Set("engine", selected ? base::UTF16ToUTF8(selected->short_name()) : "");
 +    // The private ArkWeb omnibox substitutes locally; its queries never reach this profile.
 +    message.Set("searchTemplate", service->GenerateSearchURLForDefaultSearchProvider(
@@ -3368,7 +3920,7 @@
  }
  
  // static
-@@ -103,12 +3401,31 @@
+@@ -103,12 +3796,31 @@
  
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -3392,7 +3944,7 @@
 +          const auto action = param.user_data.substr(split + 1);
 +          RunPhoneAction(item, action, param.url);
 +          if (action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
-+              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" &&
++              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
 +              action != "library" && action != "find" && action != "findPrevious")
 +            PublishPhoneTabs(item);
 +          return false;
@@ -6031,3 +6583,22 @@
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
    PasswordManualFallbackMetricsRecorder&
    GetPasswordManualFallbackMetricsRecorder() {
+--- a/components/search_provider_logos/logo_service_impl.cc
++++ b/components/search_provider_logos/logo_service_impl.cc
+@@ -245,5 +245,5 @@
+     // Non-Google DSE logos are only enabled on some platforms.
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_OHOS)
+     logo_url = template_url->logo_url();
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_OHOS)
+   }
+@@ -618,7 +618,7 @@
+   } else if (encoded_logo && !encoded_logo->encoded_image &&
+              encoded_logo->metadata.type != LogoType::INTERACTIVE) {
+     download_outcome = DOWNLOAD_OUTCOME_MISSING_REQUIRED_IMAGE;
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_OHOS)
+   } else if (encoded_logo && !encoded_logo->encoded_image) {
+     // On Mobile interactive doodles require a static CTA image, on Desktop the
+     // static image is not required as it's handled by the iframed page.

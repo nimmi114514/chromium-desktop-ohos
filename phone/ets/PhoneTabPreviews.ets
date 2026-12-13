@@ -59,10 +59,10 @@ export class PhoneTabPreviews {
     }).catch(() => {});
   }
 
-  unreadable(key: string, source: string): void {
+  discard(key: string, source?: string): void {
     this.queue = this.queue.then(async () => {
       const name = this.files.get(key);
-      if (!name || fileUri.getUriFromPath(this.directory + '/' + name) !== source) { return; }
+      if (!name || (source && fileUri.getUriFromPath(this.directory + '/' + name) !== source)) { return; }
       this.files.delete(key);
       this.changed(key);
       await this.remove(name);

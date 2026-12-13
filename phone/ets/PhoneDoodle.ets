@@ -3,6 +3,8 @@ export interface PhoneDoodle {
   dark?: string;
   title?: string;
   url?: string;
+  animated?: string;
+  darkAnimated?: string;
   expires?: number;
 }
 

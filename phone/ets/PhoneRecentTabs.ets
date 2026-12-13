@@ -1,4 +1,4 @@
-import { settleMotion } from './PhoneMotion';
+import { settingsPageSpring } from './PhoneMotion';
 import { LibraryRow } from './PhoneLibrary';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 
@@ -46,7 +46,7 @@ export struct PhoneRecentTabs {
         .fillColor($r('app.color.phone_subtle'))
     }.width('100%').height(56).padding({ left: 16, right: 16 }).accessibilityGroup(true)
       .accessibilityDescription(this.collapsed.includes(key) ? '已收起' : '已展开')
-      .onClick(() => this.getUIContext().animateTo({curve:settleMotion}, () => {
+      .onClick(() => this.getUIContext().animateTo({curve:settingsPageSpring}, () => {
         this.collapsed = this.collapsed.includes(key) ? this.collapsed.filter((item: string) => item !== key) : this.collapsed.concat([key]);
       }))
   }
