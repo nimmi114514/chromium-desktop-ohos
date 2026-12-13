@@ -19,7 +19,7 @@ import { uniformTypeDescriptor } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { webview } from '@kit.ArkWeb';
-import { PhoneSnackbarItem, PhoneSnackbarOverlay, SnackbarSource } from './PhoneSnackbar';
+import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackbar';
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
 import { PhoneDownloads } from './PhoneDownloads';
@@ -1858,8 +1858,8 @@ struct PhoneBrowser {
     if (this.signinStage === 'web' || this.signinStage === 'terms') { this.cancelSignin(); return true; }
     if (this.signinStage === 'starting') { return true; }
     if (this.quickDelete || this.library === 'clearData') { if (!this.deleting) { this.exitDeletion(); } return true; }
-    if (this.bookmarkSheet) { this.bookmarkSheet = false; return true; }
     if (this.menuOpen) { this.menuOpen = false; return true; }
+    if (this.bookmarkSheet) { this.bookmarkSheet = false; return true; }
     if (this.customizingHome) { this.backInCustomization(); return true; }
     if (this.addingShortcut) { this.addingShortcut = false; return true; }
     if (this.extraPage()) { this.exitSecondary(); return true; }
@@ -3670,9 +3670,12 @@ struct PhoneBrowser {
           }
         }.width('100%').padding({ top: this.tabSheet ? 10 : 0, bottom: 10 })
       }.id('phoneAppMenu').scrollBar(BarState.Auto).width(this.tabSheet ? 200 : 270)
-        .constraintSize({ maxWidth: 'calc(100% - 32vp)', maxHeight: 'calc(100% - ' + (this.topInset + 16) + 'vp)' })
+        // The popup's parent already excludes the navigation indicator. Use
+        // the page height for the menu limit and the safe edge for its anchor.
+        .constraintSize({ maxWidth: 'calc(100% - 32vp)',
+          maxHeight: 'calc(100% + ' + this.bottomInset + 'vp - ' + (this.topInset + 16) + 'vp)' })
         .borderRadius(24).clip(true).backgroundColor($r('app.color.phone_menu'))
-        .shadow({ radius: 6, color: '#30000000', offsetY: 2 }).margin({ top: this.topInset + 6, right: 6, bottom: (!this.tabSheet && this.toolbarAtBottom()) ? this.bottomInset + 6 : 0 })
+        .shadow({ radius: 6, color: '#30000000', offsetY: 2 }).margin({ top: this.topInset + 6, right: 6, bottom: (!this.tabSheet && this.toolbarAtBottom()) ? 6 : 0 })
         .transition(menuTransition(!this.tabSheet && this.toolbarAtBottom()))
     }.width('100%').height('100%').transition(TransitionEffect.IDENTITY)
   }
@@ -5409,13 +5412,9 @@ struct PhoneBrowser {
             targetSpace: selectionMenuGap })
         }
       }
-      if (this.menuOpen) { this.menu() }
-      if (this.voiceRequest) {
-        PhoneVoiceSearch({ submit: (text: string) => this.submitVoiceSearch(text),
-          cancel: () => { this.voiceRequest = undefined; } })
-      }
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.bookmarkSheet, this.savedBookmarkSheet(), {
-        height:SheetSize.FIT_CONTENT,dragBar:false,showClose:false,backgroundColor:$r('app.color.phone_bookmark_surface')
+        mode: SheetMode.EMBEDDED, height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false,
+        enableOutsideInteractive: true, backgroundColor: $r('app.color.phone_bookmark_surface')
       })
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.siteSheet, this.siteControls(), {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: $r('app.color.phone_module'),
@@ -5427,7 +5426,6 @@ struct PhoneBrowser {
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.translationPicker, this.translationOptions(), {
         height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: $r('app.color.phone_module')
       })
-      if (this.quickDelete) { this.deletion(false) }
       }.width('100%').height('100%')
         .hitTestBehavior(this.signinCoversBrowser() || this.customizingHome ? HitTestMode.None : HitTestMode.Default)
         .accessibilityLevel(this.signinCoversBrowser() || this.customizingHome ? 'no-hide-descendants' : 'auto')
@@ -5444,12 +5442,14 @@ struct PhoneBrowser {
             else { this.beginSignin(this.selectedSigninAccount().key); }
           }, secondary:() => this.endSignin(), terms:() => this.beginSignin('', true)})
       }
+      // The page extends below the navigation indicator. Keep the same
+      // clearance as the old safe-area-sized container, including with the IME.
       ForEach(this.snackbars.slice(0, 1), (bar: PhoneSnackbarItem) => {
         if (bar.source === 'notice' || (bar.source === 'downloads' && this.library === 'downloads') ||
-            (bar.source === 'tabs' && !this.library && !this.editing && !this.menuOpen &&
+            (bar.source === 'tabs' && !this.library && !this.editing &&
               !(this.tabSheet ? this.hubPrivate : this.privateMode))) {
-          PhoneSnackbarOverlay({ item: bar, mode: this.themeMode(), wide: this.largeScreen,
-            bottom: Math.max(this.getUIContext().px2vp(this.keyboardHeight), this.bottomInset +
+          PhoneSnackbar({ item: bar, wide: this.largeScreen,
+            bottom: this.bottomInset + Math.max(this.getUIContext().px2vp(this.keyboardHeight), this.bottomInset +
               (!this.library && !this.tabSheet && !this.editing && this.toolbarAtBottom() ? 56 : 0)),
             finish: (undo: boolean) => this.dismissSnackbar(bar.id, undo),
             hold: (held: boolean) => {
@@ -5457,6 +5457,17 @@ struct PhoneBrowser {
             } })
         }
       }, (bar: PhoneSnackbarItem) => String(bar.id))
+      // Give the menu a separate target from the sign-in sheet. It must
+      // cover the page and its embedded sheets without replacing the snackbar.
+      Column().width(0).height(0).accessibilityLevel('no')
+        .bindContentCover($$this.menuOpen, this.menu(), {
+          backgroundColor: Color.Transparent, modalTransition: ModalTransition.NONE
+        })
+      if (this.voiceRequest) {
+        PhoneVoiceSearch({ submit: (text: string) => this.submitVoiceSearch(text),
+          cancel: () => { this.voiceRequest = undefined; } })
+      }
+      if (this.quickDelete) { this.deletion(false) }
       if (this.startupState !== BrowserStartupState.Ready && !this.privateMode) {
         BrowserStartupNotice({ state: this.startupState, retry: () => this.retryStartup?.() })
           .padding({ top: this.topInset, bottom: this.bottomInset })
