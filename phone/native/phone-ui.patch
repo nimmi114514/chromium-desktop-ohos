@@ -191,7 +191,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,193 @@
+@@ -2,17 +2,219 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -226,6 +226,30 @@
 +#include "components/language/core/browser/pref_names.h"
 +#include "components/payments/core/payment_prefs.h"
 +#include "chrome/browser/content_settings/cookie_settings_factory.h"
++#include "chrome/browser/browsing_data/chrome_browsing_data_model_delegate.h"
++#include "components/browsing_data/content/browsing_data_model.h"
++#include "content/public/browser/host_zoom_map.h"
++#include "chrome/browser/net/secure_dns_config.h"
++#include "chrome/browser/net/secure_dns_util.h"
++#include "chrome/browser/net/stub_resolver_config_reader.h"
++#include "chrome/browser/net/system_network_context_manager.h"
++#include "chrome/browser/preloading/preloading_prefs.h"
++#include "chrome/browser/ssl/https_first_mode_settings_tracker.h"
++#include "chrome/browser/ssl/https_upgrades_util.h"
++#include "chrome/browser/ui/safety_hub/password_status_check_service.h"
++#include "chrome/browser/ui/safety_hub/password_status_check_service_factory.h"
++#include "chrome/browser/ui/safety_hub/revoked_permissions_result.h"
++#include "chrome/browser/ui/safety_hub/revoked_permissions_service.h"
++#include "chrome/browser/ui/safety_hub/revoked_permissions_service_factory.h"
++#include "chrome/browser/ui/safety_hub/safety_hub_prefs.h"
++#include "chrome/browser/universal_optout/universal_optout_service_factory.h"
++#include "components/universal_optout/universal_optout_service.h"
++#include "components/universal_optout/prefs.h"
++#include "components/content_settings/core/common/pref_names.h"
++#include "components/country_codes/country_codes.h"
++#include "net/dns/public/dns_over_https_config.h"
++#include "net/dns/public/doh_provider_entry.h"
++#include "net/dns/public/secure_dns_mode.h"
 +#include "components/content_settings/core/browser/cookie_settings.h"
 +#include "components/content_settings/browser/page_specific_content_settings.h"
 +#include "content/public/browser/page.h"
@@ -273,6 +297,8 @@
 +#include "chrome/browser/signin/chrome_signin_client_factory.h"
 +#include "chrome/browser/ui/signin/signin_view_controller.h"
 +#include "chrome/browser/unified_consent/unified_consent_service_factory.h"
++#include "chrome/browser/phone_pref_names.h"
++#include "content/public/browser/render_process_host.h"
 +#include "chrome/common/pref_names.h"
 +#include "chrome/browser/themes/theme_service.h"
 +#include "chrome/browser/themes/theme_service_factory.h"
@@ -385,7 +411,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +203,22 @@
+@@ -27,10 +229,22 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -408,7 +434,7 @@
  
  using namespace ohos::adapter;
  
-@@ -53,6 +241,3584 @@
+@@ -53,6 +267,3896 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -767,6 +793,130 @@
 +  PublishLibraryRows(widget, request, std::move(rows));
 +}
 +
++// Never turn a pattern supplied by the UI into a new grant. Removing an
++// exception requires matching both patterns against an existing user rule.
++struct PhoneSiteData {
++  uint64_t bytes = 0;
++  uint64_t cookies = 0;
++  base::ListValue rules;
++};
++using PhoneSites = std::map<std::string, PhoneSiteData>;
++
++// Keep the storage model and cookie contents inside Chromium. Only aggregate
++// sizes, counts and setting patterns are exposed to the settings destination.
++void ReadPhoneSites(base::WeakPtr<Profile> profile, int widget, int request,
++                    PhoneSites sites, std::string clear_host) {
++  if (!profile || profile->ShutdownStarted())
++    return;
++  BrowsingDataModel::BuildFromDisk(
++      profile.get(), ChromeBrowsingDataModelDelegate::CreateForProfile(profile.get()),
++      base::BindOnce([](base::WeakPtr<Profile> profile, int widget, int request,
++                        PhoneSites sites, std::string clear_host,
++                        std::unique_ptr<BrowsingDataModel> model) {
++        if (!profile || profile->ShutdownStarted())
++          return;
++        std::set<BrowsingDataModel::DataOwner> remove;
++        for (const auto& entry : *model) {
++          const auto& owner = entry.data_owner.get();
++          const auto* origin = std::get_if<url::Origin>(&owner);
++          if (origin && !origin->GetURL().SchemeIsHTTPOrHTTPS())
++            continue;
++          const auto host = BrowsingDataModel::GetHost(owner);
++          if (host.empty())
++            continue;
++          if (!clear_host.empty()) {
++            if (host == clear_host)
++              remove.insert(owner);
++            continue;
++          }
++          auto& site = sites[host];
++          site.bytes += entry.data_details->storage_size;
++          site.cookies += entry.data_details->cookie_count;
++        }
++        if (!clear_host.empty()) {
++          // Re-read after actual completion, including when the site disappeared
++          // before the user confirmed. Never use a suffix match to erase data.
++          auto complete = base::BarrierClosure(remove.size(),
++              base::BindOnce(&ReadPhoneSites, profile, widget, request,
++                             std::move(sites), std::string()));
++          for (const auto& owner : remove)
++            model->RemoveBrowsingData(owner, complete);
++          return;
++        }
++        base::ListValue hosts;
++        for (auto& [name, site] : sites) {
++          hosts.Append(base::DictValue().Set("host", name)
++            .Set("bytes", static_cast<double>(site.bytes))
++            .Set("cookies", static_cast<double>(site.cookies))
++            .Set("rules", std::move(site.rules)));
++        }
++        if (auto json = base::WriteJson(base::DictValue()
++                .Set("siteRequest", request).Set("siteData", std::move(hosts))))
++          ohos::adapter::PublishPhoneBrowserState(widget, std::move(*json));
++      }, profile, widget, request, std::move(sites), std::move(clear_host)));
++}
++
++void PhoneSiteRules(Profile* profile, HostContentSettingsMap* map, ContentSettingsType type,
++                    const base::DictValue& input, base::DictValue& result,
++                    const char* key, PhoneSites* sites) {
++  const bool cookies = type == ContentSettingsType::COOKIES;
++  if (cookies && !sites) {
++    if (const std::string* add = input.FindString("addSite")) {
++      const GURL site(add->find("://") == std::string::npos ? "https://" + *add : *add);
++      auto settings = CookieSettingsFactory::GetForProfile(profile);
++      content_settings::SettingInfo info;
++      if (site.is_valid() && site.SchemeIsHTTPOrHTTPS() && site.has_host() &&
++          !site.has_username() && !site.has_password() && !site.has_query() &&
++          !site.has_ref() && site.path() == "/" &&
++          profile->GetPrefs()->IsUserModifiablePreference(prefs::kCookieControlsMode)) {
++        settings->IsThirdPartyAccessAllowed(site, &info);
++        if (info.source == content_settings::SettingSource::kUser) {
++          settings->SetThirdPartyCookieSetting(site, CONTENT_SETTING_ALLOW);
++          result.Set("siteAdded", true);
++        }
++      }
++      if (!result.contains("siteAdded"))
++        result.Set("siteAdded", false);
++    }
++  }
++  const auto* remove = input.FindString("remove");
++  const auto* secondary = input.FindString("secondary");
++  base::ListValue list;
++  for (const auto& rule : map->GetSettingsForOneType(type)) {
++    const bool wildcard = rule.primary_pattern == ContentSettingsPattern::Wildcard();
++    if ((cookies && (!wildcard || rule.secondary_pattern == ContentSettingsPattern::Wildcard())) ||
++        (!cookies && wildcard))
++      continue;
++    const auto first = rule.primary_pattern.ToString();
++    const auto second = rule.secondary_pattern.ToString();
++    const bool editable = rule.source == content_settings::ProviderType::kPrefProvider;
++    const auto* category = input.FindString("category");
++    if (editable && remove && secondary && first == *remove && second == *secondary &&
++        (!sites || (category && *category == key))) {
++      map->SetContentSettingCustomScope(rule.primary_pattern, rule.secondary_pattern,
++                                        type, CONTENT_SETTING_DEFAULT);
++      continue;
++    }
++    auto row = base::DictValue().Set("primary", first).Set("secondary", second)
++                   .Set("editable", editable).Set("category", key)
++                   .Set("allowed", rule.GetContentSetting() == CONTENT_SETTING_ALLOW);
++    if (sites) {
++      const auto& pattern = cookies ? rule.secondary_pattern : rule.primary_pattern;
++      if (!pattern.GetHost().empty() && (pattern.GetScheme().empty() ||
++          pattern.GetScheme() == "*" || pattern.GetScheme() == "http" || pattern.GetScheme() == "https"))
++        (*sites)[pattern.GetHost()].rules.Append(std::move(row));
++      continue;
++    }
++    if (list.size() >= 500) {
++      result.Set("rulesTruncated", true);
++      break;
++    }
++    list.Append(std::move(row));
++  }
++  if (!sites)
++    result.Set("siteRules", std::move(list));
++}
++
 +void PhoneSiteSettings(Profile* profile, int widget, const std::string& update, const GURL& origin = GURL()) {
 +  if (profile->IsOffTheRecord())
 +    return;
@@ -785,13 +935,39 @@
 +    {"popups", ContentSettingsType::POPUPS, CONTENT_SETTING_ALLOW},
 +    {"sound", ContentSettingsType::SOUND, CONTENT_SETTING_ALLOW},
 +    {"automaticDownloads", ContentSettingsType::AUTOMATIC_DOWNLOADS, CONTENT_SETTING_ASK},
++    {"location", ContentSettingsType::GEOLOCATION, CONTENT_SETTING_ASK},
++    {"sensors", ContentSettingsType::SENSORS, CONTENT_SETTING_ALLOW},
++    {"clipboard", ContentSettingsType::CLIPBOARD_READ_WRITE, CONTENT_SETTING_ASK},
++    {"motion", ContentSettingsType::IDLE_DETECTION, CONTENT_SETTING_ASK},
++    {"localNetwork", ContentSettingsType::LOCAL_NETWORK, CONTENT_SETTING_ASK},
++    {"loopback", ContentSettingsType::LOOPBACK_NETWORK, CONTENT_SETTING_ASK},
++    {"storageAccess", ContentSettingsType::STORAGE_ACCESS, CONTENT_SETTING_ASK},
++    {"usb", ContentSettingsType::USB_GUARD, CONTENT_SETTING_ASK},
++    {"midi", ContentSettingsType::MIDI_SYSEX, CONTENT_SETTING_ASK},
++    {"backgroundSync", ContentSettingsType::BACKGROUND_SYNC, CONTENT_SETTING_ALLOW},
++    {"intrusive", ContentSettingsType::ADS, CONTENT_SETTING_ALLOW},
++    {"identity", ContentSettingsType::FEDERATED_IDENTITY_API, CONTENT_SETTING_ALLOW},
++    {"antiAbuse", ContentSettingsType::ANTI_ABUSE, CONTENT_SETTING_ALLOW},
++    {"autoPip", ContentSettingsType::AUTO_PICTURE_IN_PICTURE, CONTENT_SETTING_ASK},
++    // V8 optimizers cannot be enabled per site in the JITless phone build.
 +  };
 +  auto changes = base::JSONReader::ReadDict(update, base::JSON_PARSE_RFC);
++  base::DictValue result;
++  const std::string* requested = changes && !origin.is_valid() ? changes->FindString("rulesFor") : nullptr;
++  PhoneSites inventory;
++  PhoneSites* sites = requested && *requested == "all" ? &inventory : nullptr;
++  if (requested) {
++    result.Set("rulesFor", *requested);
++    if (*requested == "cookies" || sites)
++      PhoneSiteRules(profile, map, ContentSettingsType::COOKIES, *changes, result, "cookies", sites);
++  }
 +  base::ListValue settings;
 +  for (const auto& [key, type, enabled] : categories) {
 +    const auto* info = registry->Get(type);
 +    if (!info || !info->IsDefaultSettingValid(enabled) || !info->IsDefaultSettingValid(CONTENT_SETTING_BLOCK))
 +      continue;
++    if (requested && (*requested == key || sites))
++      PhoneSiteRules(profile, map, type, *changes, result, key, sites);
 +    auto provider = content_settings::ProviderType::kNone;
 +    auto setting = map->GetDefaultContentSetting(type, &provider);
 +    const bool editable = content_settings::GetSettingSourceFromProviderType(provider) ==
@@ -827,7 +1003,12 @@
 +    row.Set("editable", editable);
 +    settings.Append(std::move(row));
 +  }
-+  base::DictValue result;
++  if (sites) {
++    const auto* clear = changes->FindString("clearHost");
++    ReadPhoneSites(profile->GetWeakPtr(), widget, changes->FindInt("siteRequest").value_or(0),
++                   std::move(inventory), clear ? *clear : std::string());
++    return;
++  }
 +  if (origin.is_valid()) result.Set("siteOrigin", origin.spec());
 +  result.Set("siteSettings", std::move(settings));
 +  if (auto json = base::WriteJson(result))
@@ -2801,11 +2982,137 @@
 +      }, browser->GetWeakPtr(), delegate));
 +}
 +
++// UI commands are restricted to Chromium's public settings choices. Read back
++// the effective value after a change, including policy and device overrides.
++void PhoneSecureDns(const base::DictValue* input, base::DictValue& result) {
++  auto* local = g_browser_process->local_state();
++  auto* reader = SystemNetworkContextManager::GetStubResolverConfigReader();
++  if (!reader || !local || !local->FindPreference(prefs::kDnsOverHttpsMode) ||
++      !local->FindPreference(prefs::kDnsOverHttpsTemplates))
++    return;
++  auto config = reader->GetSecureDnsConfiguration(true);
++  const bool editable = local->IsUserModifiablePreference(prefs::kDnsOverHttpsMode) &&
++      local->IsUserModifiablePreference(prefs::kDnsOverHttpsTemplates) &&
++      config.management_mode() == SecureDnsConfig::ManagementMode::kNoOverride;
++  if (auto mode = input ? input->FindInt("dnsMode") : std::nullopt;
++      editable && mode && *mode >= 0 && *mode <= 2) {
++    const auto* server = input->FindString("dnsTemplate");
++    if (*mode == static_cast<int>(net::SecureDnsMode::kSecure) &&
++        (!server || server->empty() || server->size() > 4096 ||
++         !net::DnsOverHttpsConfig::FromString(*server))) {
++      result.Set("dnsInvalid", true);
++    } else {
++      if (*mode == static_cast<int>(net::SecureDnsMode::kSecure))
++        local->SetString(prefs::kDnsOverHttpsTemplates, *server);
++      local->SetString(prefs::kDnsOverHttpsMode,
++                       SecureDnsConfig::ModeToString(static_cast<net::SecureDnsMode>(*mode)));
++    }
++  }
++  auto effective = reader->GetSecureDnsConfiguration(true);
++  result.Set("dnsMode", static_cast<int>(effective.mode()));
++  result.Set("dnsEditable", editable);
++  result.Set("dnsTemplate", local->GetString(prefs::kDnsOverHttpsTemplates));
++  base::ListValue providers;
++  namespace dns = chrome_browser_net::secure_dns;
++  for (const auto& entry : dns::SelectEnabledProviders(dns::ProvidersForCountry(
++           net::DohProviderEntry::GetList(), country_codes::GetCurrentCountryID()))) {
++    net::DnsOverHttpsConfig doh({entry->doh_server_config});
++    providers.Append(base::DictValue().Set("name", std::string(entry->ui_name))
++                         .Set("server", doh.ToString()).Set("policy", std::string(entry->privacy_policy)));
++  }
++  result.Set("providers", std::move(providers));
++}
++
++base::DictValue PhonePrivacy(Profile* profile, const base::DictValue* input) {
++  base::DictValue result;
++  auto* prefs = profile->GetPrefs();
++  if (const auto* pref = prefs->FindPreference(prefs::kCookieControlsMode)) {
++    using Mode = content_settings::CookieControlsMode;
++    if (auto block = input ? input->FindBool("blockThirdParty") : std::nullopt;
++        pref->IsUserModifiable() && block) {
++      prefs->SetInteger(prefs::kCookieControlsMode, static_cast<int>(
++          *block ? Mode::kBlockThirdParty : Mode::kIncognitoOnly));
++    }
++    result.Set("blockThirdParty", prefs->GetInteger(prefs::kCookieControlsMode) ==
++                                    static_cast<int>(Mode::kBlockThirdParty));
++    result.Set("cookiesEditable", pref->IsUserModifiable());
++  }
++  if (const auto* pref = prefs->FindPreference(prefs::kNetworkPredictionOptions)) {
++    if (auto mode = input ? input->FindInt("preload") : std::nullopt;
++        pref->IsUserModifiable() && mode && *mode >= 0 && *mode <= 2) {
++      prefetch::SetPreloadPagesState(prefs, static_cast<prefetch::PreloadPagesState>(*mode));
++    }
++    result.Set("preload", static_cast<int>(prefetch::GetPreloadPagesState(*prefs)));
++    result.Set("preloadEditable", pref->IsUserModifiable());
++  }
++  if (auto* service = HttpsFirstModeServiceFactory::GetForProfile(profile)) {
++    const bool editable = prefs->IsUserModifiablePreference(prefs::kHttpsOnlyModeEnabled) &&
++        (!IsBalancedModeAvailable() || prefs->IsUserModifiablePreference(prefs::kHttpsFirstBalancedMode));
++    if (auto mode = input ? input->FindInt("httpsMode") : std::nullopt;
++        editable && mode && (*mode == 0 || *mode == 2 || (*mode == 3 && IsBalancedModeAvailable()))) {
++      service->UpdatePrefs(static_cast<HttpsFirstModeSetting>(*mode));
++    }
++    result.Set("httpsMode", static_cast<int>(service->GetCurrentSetting()));
++    result.Set("balanced", IsBalancedModeAvailable());
++    result.Set("httpsEditable", editable);
++  }
++  PhoneSecureDns(input, result);
++  return result;
++}
++
++// Only send counts and the list of revoked sites to the phone. The password
++// store and the contents of individual credentials stay in the browser.
++void PhoneSafety(Profile* profile, int widget, const std::string& command) {
++  base::DictValue state;
++  if (auto* passwords = PasswordStatusCheckServiceFactory::GetForProfile(profile)) {
++    if (command == "refresh" && !passwords->IsUpdateRunning())
++      passwords->UpdateInsecureCredentialCountAsync();
++    // Presenter initialization is asynchronous and precedes the weak/reuse
++    // checks. During that interval the service counters still contain zeros.
++    const bool pending = passwords->IsUpdateRunning() || passwords->IsInfrastructureReady();
++    state.Set("busy", pending);
++    if (!pending && passwords->GetCachedResult().has_value()) {
++      state.Set("hasPasswords", !passwords->no_passwords_saved());
++      state.Set("compromised", static_cast<int>(passwords->compromised_credential_count()));
++      state.Set("weak", static_cast<int>(passwords->weak_credential_count()));
++      state.Set("reused", static_cast<int>(passwords->reused_credential_count()));
++    }
++  }
++  if (auto* permissions = RevokedPermissionsServiceFactory::GetForProfile(profile)) {
++    base::ListValue revoked;
++    auto current = permissions->GetRevokedPermissions();
++    if (auto change = base::JSONReader::ReadDict(command, base::JSON_PARSE_RFC)) {
++      if (const auto* restore = change->FindString("restore")) {
++        // Regrant only a current, exact origin from the revocation service.
++        for (const auto& pattern : current->GetRevokedOrigins()) {
++          const GURL url(pattern.ToString());
++          if (*restore == pattern.ToString() && url.is_valid() && url.SchemeIsHTTPOrHTTPS() &&
++              pattern == ContentSettingsPattern::FromURLNoWildcard(url)) {
++            permissions->RegrantPermissionsForOrigin(url::Origin::Create(url));
++            current = permissions->GetRevokedPermissions();
++            break;
++          }
++        }
++      }
++    }
++    for (const auto& pattern : current->GetRevokedOrigins())
++      revoked.Append(pattern.ToString());
++    state.Set("revoked", std::move(revoked));
++  }
++  SendPhoneMessage(widget, base::DictValue().Set("safety", std::move(state)));
++}
++
 +// Resolve the settings against the live profile. Never accept an arbitrary pref path from the UI.
 +void PhonePreferences(Profile* profile, int widget, const std::string& update) {
 +  struct Setting { const char* key; const char* pref; };
 +  static constexpr Setting kSettings[] = {
-+      {"tracking", prefs::kEnableDoNotTrack}, {"https", prefs::kHttpsOnlyModeEnabled},
++      {"tracking", prefs::kEnableDoNotTrack},
++      {"optOut", universal_optout::prefs::kUniversalOptOutEnabled},
++      {"leaks", password_manager::prefs::kPasswordLeakDetectionEnabled},
++      {"autoSignIn", password_manager::prefs::kCredentialsEnableAutosignin},
++      {"unusedPermissions", safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled},
++      {"caret", prefs::kCaretBrowsingEnabled},
++      {"forceZoom", prefs::kPhoneForceEnableZoom},
 +      {"canMakePayment", payments::kCanMakePaymentEnabled}, {"passwords", "credentials_enable_service"},
 +      {"addresses", "autofill.profile_enabled"}, {"payments", "autofill.credit_card_enabled"},
 +      {"translate", "translate.enabled"}};
@@ -2813,15 +3120,23 @@
 +  auto input = base::JSONReader::ReadDict(update, base::JSON_PARSE_RFC);
 +  base::ListValue list;
 +  for (const auto& setting : kSettings) {
++    if (std::string_view(setting.key) == "forceZoom" &&
++        !content::RenderProcessHost::run_renderer_in_process())
++      continue;
++    if (std::string_view(setting.key) == "optOut") {
++      auto* service = universal_optout::UniversalOptOutServiceFactory::GetForProfile(profile);
++      if (!service || !service->IsEligible()) continue;
++    }
 +    const auto* pref = prefs->FindPreference(setting.pref);
 +    if (!pref || pref->GetType() != base::Value::Type::BOOLEAN) continue;
-+    if (input && pref->IsUserModifiable()) {
++    const bool can_change = pref->IsUserModifiable();
++    if (input && can_change) {
 +      if (auto changed = input->FindBool(setting.key))
 +        prefs->SetBoolean(setting.pref, *changed);
 +    }
 +    list.Append(base::DictValue().Set("key", setting.key)
 +                    .Set("enabled", prefs->GetBoolean(setting.pref))
-+                    .Set("editable", pref->IsUserModifiable()));
++                    .Set("editable", can_change));
 +  }
 +  const bool editable = !safe_browsing::IsSafeBrowsingPolicyManaged(*prefs) &&
 +      prefs->FindPreference(prefs::kSafeBrowsingEnabled)->IsUserModifiable() &&
@@ -2832,7 +3147,8 @@
 +  }
 +  auto state = base::DictValue().Set("phonePreferences", std::move(list))
 +      .Set("protectionLevel", static_cast<int>(safe_browsing::GetSafeBrowsingState(*prefs)))
-+      .Set("protectionEditable", editable);
++      .Set("protectionEditable", editable)
++      .Set("privacy", PhonePrivacy(profile, input ? &*input : nullptr));
 +  if (auto* zoom = profile->GetZoomLevelPrefs()) {
 +    if (auto percent = input ? input->FindInt("zoom") : std::nullopt;
 +        percent && *percent >= 50 && *percent <= 200)
@@ -3472,6 +3788,28 @@
 +    PhoneLanguages(browser->GetProfile(), PhoneWidget(browser), value);
 +  } else if (action == "phonePasswordAuth" && !browser->GetProfile()->IsOffTheRecord()) {
 +    PhonePasswordAuth(browser, value);
++  } else if (action == "phoneSafety" && !browser->GetProfile()->IsOffTheRecord()) {
++    PhoneSafety(browser->GetProfile(), PhoneWidget(browser), value);
++  } else if (action == "phoneZoom" && !browser->GetProfile()->IsOffTheRecord() &&
++             contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
++    auto input = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++    const int handle = static_cast<int>(tabs->GetTabAtIndex(tabs->active_index())->GetHandle().raw_value());
++    if (!input || input->FindInt("tab") != handle)
++      return;
++    // A page may navigate while the Android-style zoom control is open.
++    // Bind writes to the original tab and committed origin, never its successor.
++    const auto origin = url::Origin::Create(contents->GetLastCommittedURL()).Serialize();
++    const auto* target = input->FindString("origin");
++    auto* map = content::HostZoomMap::GetForWebContents(contents);
++    if (auto percent = input->FindInt("percent"); target && *target == origin && percent &&
++        (*percent == 0 || (*percent >= 50 && *percent <= 300))) {
++      content::HostZoomMap::SetZoomLevel(contents, *percent == 0 ? map->GetDefaultZoomLevel()
++          : blink::ZoomFactorToZoomLevel(*percent / 100.0));
++    }
++    const double current = content::HostZoomMap::GetZoomLevel(contents);
++    SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("zoomTab", handle)
++        .Set("zoomOrigin", origin)
++        .Set("zoomPercent", static_cast<int>(blink::ZoomLevelToZoomFactor(current) * 100 + 0.5)));
 +  } else if (action == "phonePreferences" && !browser->GetProfile()->IsOffTheRecord()) {
 +    PhonePreferences(browser->GetProfile(), PhoneWidget(browser), value);
 +  } else if (action == "historyRemove" && !browser->GetProfile()->IsOffTheRecord()) {
@@ -3993,7 +4331,7 @@
  }
  
  // static
-@@ -103,12 +3869,31 @@
+@@ -103,12 +4207,31 @@
  
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -4115,7 +4453,15 @@
      gfx::RoundedCornersF content_corners;
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -3978,6 +3978,30 @@
+@@ -213,6 +213,7 @@
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+ #include "third_party/blink/public/common/security/protocol_handler_security_level.h"
+ #include "third_party/blink/public/common/switches.h"
++#include "third_party/blink/public/common/web_preferences/ohos_phone_zoom.h"
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+ #include "third_party/blink/public/common/widget/constants.h"
+ #include "third_party/blink/public/mojom/frame/deferred_fetch_policy.mojom-shared.h"
+@@ -3978,6 +3979,30 @@
        &WebContentsObserver::DidChangeVisibleSecurityState);
  }
 
@@ -4146,7 +4492,7 @@
  const blink::web_pref::WebPreferences WebContentsImpl::ComputeWebPreferences(
      RenderFrameHostImpl* main_frame) {
    OPTIONAL_TRACE_EVENT0("browser", "WebContentsImpl::ComputeWebPreferences");
-@@ -4114,6 +4138,26 @@
+@@ -4114,6 +4139,26 @@
  #endif
    }
 
@@ -4173,7 +4519,21 @@
    prefs.spatial_navigation_enabled =
        command_line.HasSwitch(switches::kEnableSpatialNavigation);
 
-@@ -4809,6 +4853,16 @@
+@@ -4262,6 +4307,13 @@
+   }
+   updating_web_preferences_ = true;
+   SetWebPreferences(ComputeWebPreferences(GetPrimaryMainFrame()));
++  if (RenderProcessHost::run_renderer_in_process() && web_preferences_->viewport_enabled) {
++    for (FrameTreeNode* node : primary_frame_tree_.Nodes()) {
++      auto* rfh = node->current_frame_host();
++      if (rfh->is_local_root() && rfh->GetRenderWidgetHost())
++        rfh->GetRenderWidgetHost()->SetForceEnableZoom(blink::g_ohos_phone_force_zoom.load());
++    }
++  }
+
+ #if BUILDFLAG(IS_ANDROID)
+   const bool force_enable_zoom_changed =
+@@ -4809,6 +4861,16 @@
      return;
    }
 
@@ -4190,7 +4550,7 @@
    observers_.NotifyObservers(&WebContentsObserver::PrimaryMainFrameWasResized,
                               width_changed);
  }
-@@ -7507,7 +7561,7 @@
+@@ -7507,7 +7569,7 @@
    if (post_id >= 0) {
      params->set_method("POST");
    }
@@ -6771,3 +7131,168 @@
    } else {
      if (!scroll_node->user_scrollable_vertical)
        return false;
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -237,6 +237,8 @@
+ #include "chrome/common/env_vars.h"
+ #include "chrome/common/google_url_loader_throttle.h"
+ #include "chrome/common/logging_chrome.h"
++#include "chrome/browser/phone_pref_names.h"
++#include "third_party/blink/public/common/web_preferences/ohos_phone_zoom.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/profiler/main_thread_stack_sampling_profiler.h"
+ #include "chrome/common/profiler/process_type.h"
+@@ -4784,6 +4786,11 @@
+       prefs->GetBoolean(prefs::kWebKitAllowRunningInsecureContent);
+   web_prefs->highlight_ads =
+       prefs->GetBoolean(prefs::kSubresourceFilterHighlightAds);
++  if (content::RenderProcessHost::run_renderer_in_process() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      profile->IsRegularProfile()) {
++    blink::g_ohos_phone_force_zoom.store(prefs->GetBoolean(prefs::kPhoneForceEnableZoom));
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   web_prefs->font_scale_factor = static_cast<float>(
+       prefs->GetDouble(browser_ui::prefs::kWebKitFontScaleFactor));
+--- a/chrome/browser/download/download_prefs.cc
++++ b/chrome/browser/download/download_prefs.cc
+@@ -11,6 +11,7 @@
+ #include <vector>
+
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+@@ -462,6 +463,14 @@
+ }
+
+ base::FilePath DownloadPrefs::DownloadPath() const {
++#if BUILDFLAG(IS_OHOS)
++  // The phone app obtains its own authorized directory via DOWNLOAD mode.
++  // A path remembered from a picker is not a grant for future downloads.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      !IsDownloadPathManaged()) {
++    return GetDefaultDownloadDirectoryForProfile();
++  }
++#endif
+   return SanitizeDownloadTargetPath(*download_path_);
+ }
+
+@@ -483,6 +492,14 @@
+ }
+
+ bool DownloadPrefs::PromptForDownload() const {
++#if BUILDFLAG(IS_OHOS)
++  // Ignore the syncable desktop preference locally. Do not clear it or
++  // change policy, off-the-record prompts, or explicit Save As requests.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      !profile_->IsOffTheRecord() && !prompt_for_download_.IsManaged()) {
++    return false;
++  }
++#endif
+   // If the DownloadDirectory policy is set, then |prompt_for_download_| should
+   // always be false.
+   CHECK(!download_path_.IsManaged() || !prompt_for_download_.GetValue(),
+--- /dev/null
++++ b/chrome/browser/phone_pref_names.h
+@@ -0,0 +1,9 @@
++// Phone-only equivalents of Android preferences that are not declared on OHOS.
++#ifndef CHROME_BROWSER_PHONE_PREF_NAMES_H_
++#define CHROME_BROWSER_PHONE_PREF_NAMES_H_
++
++namespace prefs {
++inline constexpr char kPhoneForceEnableZoom[] = "webkit.webprefs.force_enable_zoom";
++}  // namespace prefs
++
++#endif  // CHROME_BROWSER_PHONE_PREF_NAMES_H_
+--- a/chrome/browser/ui/prefs/pref_watcher.cc
++++ b/chrome/browser/ui/prefs/pref_watcher.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/profiles/profile_selections.h"
+ #include "chrome/browser/renderer_preferences_util.h"
+ #include "chrome/browser/ui/prefs/prefs_tab_helper.h"
++#include "chrome/browser/phone_pref_names.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/autofill/core/common/autofill_prefs.h"
+ #include "components/keyed_service/core/keyed_service.h"
+@@ -56,6 +57,7 @@
+     prefs::kDisable3DAPIs,
+     prefs::kEnableHyperlinkAuditing,
+     prefs::kSubresourceFilterHighlightAds,
++    prefs::kPhoneForceEnableZoom,
+     prefs::kWebKitAllowRunningInsecureContent,
+     prefs::kWebKitDefaultFixedFontSize,
+     prefs::kWebKitDefaultFontSize,
+--- a/chrome/browser/ui/prefs/prefs_tab_helper.cc
++++ b/chrome/browser/ui/prefs/prefs_tab_helper.cc
+@@ -28,6 +28,7 @@
+ #include "chrome/browser/ui/prefs/pref_watcher.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/pref_font_webkit_names.h"
++#include "chrome/browser/phone_pref_names.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/pref_names_util.h"
+ #include "chrome/grit/platform_locale_settings.h"
+@@ -396,6 +397,7 @@
+       !base::FeatureList::IsEnabled(features::kNoReferrers));
+   registry->RegisterBooleanPref(prefs::kEnableEncryptedMedia, true);
+   registry->RegisterBooleanPref(prefs::kScrollToTextFragmentEnabled, true);
++  registry->RegisterBooleanPref(prefs::kPhoneForceEnableZoom, false);
+ #if BUILDFLAG(IS_ANDROID)
+   registry->RegisterDoublePref(browser_ui::prefs::kWebKitFontScaleFactor, 1.0);
+   registry->RegisterIntegerPref(prefs::kAccessibilityTextSizeContrastFactor, 0);
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -289,6 +289,7 @@
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
+ #include "third_party/blink/public/common/chrome_debug_urls.h"
++#include "third_party/blink/public/common/web_preferences/ohos_phone_zoom.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
+ #include "third_party/blink/public/common/frame/frame_policy.h"
+@@ -5079,6 +5080,8 @@
+     GetLocalRenderWidgetHost()->SetForceEnableZoom(
+         delegate_->GetOrCreateWebPreferences().force_enable_zoom);
+ #endif  // BUILDFLAG(IS_ANDROID)
++    if (blink::g_ohos_phone_force_zoom.load())
++      GetLocalRenderWidgetHost()->SetForceEnableZoom(true);
+     GetLocalRenderWidgetHost()->RendererWidgetCreated(
+         /*for_frame_widget=*/true);
+   }
+--- /dev/null
++++ b/third_party/blink/public/common/web_preferences/ohos_phone_zoom.h
+@@ -0,0 +1,13 @@
++// Android's force_enable_zoom is not part of the OHOS WebPreferences wire
++// format. The phone fallback has one regular Chromium profile and an in-process
++// renderer. Only that configuration can share this preference between threads.
++#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_WEB_PREFERENCES_OHOS_PHONE_ZOOM_H_
++#define THIRD_PARTY_BLINK_PUBLIC_COMMON_WEB_PREFERENCES_OHOS_PHONE_ZOOM_H_
++
++#include <atomic>
++
++namespace blink {
++inline std::atomic_bool g_ohos_phone_force_zoom{false};
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_WEB_PREFERENCES_OHOS_PHONE_ZOOM_H_
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -55,6 +55,7 @@
+ #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/common/view_source/rendering_preferences.h"
++#include "third_party/blink/public/common/web_preferences/ohos_phone_zoom.h"
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+ #include "third_party/blink/public/mojom/frame/frame_replication_state.mojom-blink.h"
+ #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
+@@ -1813,6 +1814,8 @@
+   settings->SetWebAppCustomManifestUrl(
+       WebURL(KURL(prefs.web_app_custom_manifest_url)));
+   settings->SetIsInitialProfile(prefs.is_initial_profile);
++  if (prefs.viewport_enabled)
++    web_view_impl->SetIgnoreViewportTagScaleLimits(blink::g_ohos_phone_force_zoom.load());
+
+ #if BUILDFLAG(IS_ANDROID)
+   settings->SetAllowCustomScrollbarInMainFrame(false);

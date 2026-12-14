@@ -1,3 +1,6 @@
+import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
+import { PhoneSites, PhonePrivacy, PhoneRuleList, PhoneSafety } from './PhonePrivacy';
+import { SiteData, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
 import { picker } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
 import { pickPhoneUpload, uploadMediaTypes } from 'web_engine/src/main/ets/utils/PhoneUpload';
@@ -101,20 +104,11 @@ const toolbarActions: string[] = ['打开新的标签页','分享此页','添加
 const selectionButtonHeight = 28;
 const selectionMenuPadding = 6;
 const selectionMenuGap = 12;
-const protectionNames: string[] = ['不保护（不建议）', '标准保护', '增强型保护'];
-interface SiteSetting {
-  key: string;
-  enabled: boolean;
-  editable: boolean;
-  ask: boolean;
-}
 const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
 const advancedSettings: string[] = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium'];
-const settingsIndex: string[] = ['账号', 'Google 服务'].concat(basicSettings, advancedSettings, ['主题', '工具栏中的快捷方式', '添加语言', 'Google 密码管理工具', '删除浏览数据', '发送“Do Not Track”请求', '安全浏览', '支付方式', '联系信息', '法律信息']);
-const siteLabels = new Map<string, string>([
-  ['camera', '摄像头'], ['microphone', '麦克风'], ['notifications', '通知'], ['javascript', 'JavaScript'],
-  ['images', '图片'], ['popups', '弹出式窗口和重定向'], ['sound', '声音'], ['automaticDownloads', '自动下载']
-]);
+const settingsIndex: string[] = ['账号', 'Google 服务'].concat(basicSettings, advancedSettings,
+  ['主题', '工具栏中的快捷方式', '所有网站', '添加语言', 'Google 密码管理工具', '删除浏览数据', '支付方式', '联系信息', '法律信息'],
+  privacyPages.filter((page:string) => !basicSettings.includes(page) && page !== '已移除的权限'));
 
 interface SyncTypeRow {
   key: string;
@@ -254,10 +248,21 @@ interface BrowserState extends PhoneSiteDetails {
   clearTabs?: number;
   clearDomain?: string;
   phonePreferences?: SiteSetting[];
+  privacy?: PrivacyState;
+  safety?: SafetyState;
+  rulesFor?: string;
+  siteRules?: SiteRule[];
+  siteRequest?: number;
+  siteData?: SiteData[];
+  siteAdded?: boolean;
+  rulesTruncated?: boolean;
   passwordAuthEnabled?: boolean;
   passwordAuthAvailable?: boolean;
   passwordAuthEditable?: boolean;
   defaultZoom?: number;
+  zoomTab?: number;
+  zoomOrigin?: string;
+  zoomPercent?: number;
   selectedEngineId?: string;
   homeProvider?: HomeProvider;
   discoverRequest?: number;
@@ -305,6 +310,8 @@ PersistentStorage.persistProp('phoneCompletedSigninWelcome', false);
 PersistentStorage.persistProp('phoneFirstRunSigninStarted', false);
 PersistentStorage.persistProp('phoneNotificationPromptHandled', false);
 PersistentStorage.persistProp('phoneShowHome', true);
+PersistentStorage.persistProp('phonePrivateLock', false);
+PersistentStorage.persistProp('phoneShowZoom', false);
 PersistentStorage.persistProp('phoneCustomHome', '');
 PersistentStorage.persistProp('phoneToolbarShortcutEnabled', false);
 PersistentStorage.persistProp('phoneToolbarShortcutAction', '分享此页');
@@ -488,10 +495,31 @@ struct PhoneBrowser {
   private settingsNav: NavPathStack = new NavPathStack();
   private lastToolbarInset: number = -1;
   @State zoom: number = 100;
+  @StorageLink('phoneShowZoom') showZoom: boolean = false;
+  @State zoomPanel: boolean = false;
+  @State siteZoom: number = 100;
+  @State zoomOrigin: string = '';
   @State downloadFolder: string = '';
   @State selectedEngineId: string = '';
   @State protectionLevel: number = -1;
   @State protectionEditable: boolean = false;
+  @State privacy: PrivacyState = {};
+  @State safety: SafetyState = {};
+  @State safetyReady: boolean = false;
+  @State siteRules: SiteRule[] = [];
+  @State guideStep: number = 0;
+  @State siteData: SiteData[] = [];
+  @State readingSites: boolean = false;
+  @State siteHost: string = '';
+  private siteRequest: number = 0;
+  @State rulesFor: string = '';
+  @State siteAdded: number = 0;
+  @State rulesTruncated: boolean = false;
+  @StorageLink('phonePrivateLock') privateLock: boolean = false;
+  @State screenLockAvailable: boolean = false;
+  @State privateLocked: boolean = false;
+  private authEpoch: number = 0;
+  private authenticating: boolean = false;
   @State preferredLanguages: PhoneLanguage[] = [];
   @State availableLanguages: PhoneLanguage[] = [];
   @State languageEditable: boolean = false;
@@ -947,10 +975,26 @@ struct PhoneBrowser {
         if (this.siteSheet) { this.siteDetails = state; }
         return;
       }
+      if (state.siteRequest !== undefined) {
+        if (state.siteRequest === this.siteRequest) {
+          this.siteData = state.siteData || [];
+          this.readingSites = false;
+        }
+        return;
+      }
       if (state.siteSettings !== undefined) {
         if (state.siteOrigin !== undefined) {
           if (this.siteSheet) { this.siteOrigin = state.siteOrigin; this.pageRules = state.siteSettings; }
-        } else { this.siteSettings = state.siteSettings; }
+        } else {
+          this.siteSettings = state.siteSettings;
+          if (state.rulesFor && state.rulesFor === this.rulesFor) {
+            this.siteRules = state.siteRules || [];
+            this.rulesTruncated = !!state.rulesTruncated;
+            if (state.siteAdded !== undefined) {
+              this.siteAdded = (Math.abs(this.siteAdded) + 1) * (state.siteAdded ? 1 : -1);
+            }
+          }
+        }
         return;
       }
       if (state.imageSearchFailed) { this.showNotice('无法使用此图片搜索'); return; }
@@ -1004,7 +1048,21 @@ struct PhoneBrowser {
         this.passwordAuthEditable = !!state.passwordAuthEditable;
         return;
       }
+      if (state.zoomTab !== undefined) {
+        if (this.zoomPanel && !this.privateMode && state.zoomTab === this.activeId) {
+          if (this.zoomOrigin && this.zoomOrigin !== state.zoomOrigin) { this.zoomPanel = false; return; }
+          this.zoomOrigin = state.zoomOrigin || '';
+          this.siteZoom = state.zoomPercent || 100;
+        }
+        return;
+      }
+      if (state.safety !== undefined) {
+        this.safety = state.safety;
+        this.safetyReady = true;
+        return;
+      }
       if (state.phonePreferences !== undefined) {
+        if (state.privacy) { this.privacy = state.privacy; }
         this.protectionLevel = state.protectionLevel ?? -1;
         this.protectionEditable = !!state.protectionEditable;
         this.preferences = state.phonePreferences;
@@ -1154,6 +1212,7 @@ struct PhoneBrowser {
       this.voiceRequest = undefined;
       this.searchImage = undefined;
     }
+    if (this.activeId !== tab.id || this.currentUrl !== tab.url) { this.zoomPanel = false; }
     this.activeId = tab.id;
     this.updateNavigation(state);
     this.pageColor = state.pageColor ?? -1;
@@ -1470,6 +1529,11 @@ struct PhoneBrowser {
     return this.hasWallpaperToolbar() ? Color.White : $r('app.color.phone_ink');
   }
 
+  private toolbarSurface(): ResourceColor {
+    if (this.hasWallpaperToolbar()) { return Color.Transparent; }
+    return this.largeScreen ? $r('app.color.phone_toolbar') : this.browserSurface();
+  }
+
   private async syncBarColors(): Promise<void> {
     this.syncToolbarInset();
     const ui = this.getUIContext();
@@ -1515,6 +1579,19 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    this.authEpoch++;
+    this.authenticating = false;
+    if (this.privateLock && this.privateIds.length) {
+      this.privateLocked = true;
+      if (this.privateMode || this.hubPrivate) {
+        this.menuOpen = false;
+        this.siteSheet = false;
+        this.bookmarkSheet = false;
+        this.translationPicker = false;
+        this.clearPrivateSelection();
+        this.getUIContext().getFocusController().clearFocus();
+      }
+    }
     this.cancelDiscover();
     this.pendingHomeAction = undefined;
     this.voiceRequest = undefined;
@@ -1538,6 +1615,7 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    ++this.authEpoch;
     this.cancelDiscover();
     this.getUIContext().getHostContext()?.eventHub.off(PHONE_NOTICE_EVENT, this.showNotice);
     this.clearSnackbars();
@@ -1718,7 +1796,7 @@ struct PhoneBrowser {
           this.settingsNav.clear(false);
           this.searchingSettings = false;
           this.settingsQuery = '';
-          this.send('phonePreferences'); this.send('engines');
+          this.send('phonePreferences'); this.send('engines'); this.send('siteSettings');
           const path = value.toLowerCase().split(/[?#]/)[0].replace(/\/$/, '');
           if (path === 'chrome://settings/syncsetup' || path === 'chrome://settings/syncsetup/advanced' ||
               path === 'chrome://settings/people') {
@@ -1997,6 +2075,7 @@ struct PhoneBrowser {
   }
 
   onBackPress(): boolean {
+    if (this.lockCoversTabs()) { this.changeModel(false, 'tabs'); return true; }
     if (this.voiceRequest) { this.voiceRequest = undefined; return true; }
     if (this.privateMore) { this.clearPrivateSelection(); return true; }
     if (this.selectionMenu) { this.finishSiteDialog(this.selectionMenu.id, 'dismiss'); return true; }
@@ -2006,6 +2085,10 @@ struct PhoneBrowser {
 
   private consumeSettingsBack(): boolean {
     const page = this.settingsPane;
+    if (page === '隐私指南' && this.guideStep > 0) {
+      this.getUIContext().animateTo({curve:settingsPageSpring}, () => { this.guideStep--; });
+      return true;
+    }
     if (this.isLanguagePicker(page) && this.searchingLanguage) {
       this.searchingLanguage = false; this.languageQuery = ''; return true;
     }
@@ -2282,8 +2365,6 @@ struct PhoneBrowser {
         .accessibilityText('切换标签页').onClick(() => this.showTabs())
       PhoneActionButton({ source: $r('app.media.phone_more'), label: '浏览器菜单', activate: () => this.openMenu(), available: true, tint: this.toolbarInk() })
     }.id('phoneBrowserToolbar').width('100%').height(56).padding({ left: this.largeScreen ? 4 : 2, right: 4 })
-      .backgroundColor(this.largeScreen || !this.showStartPage || this.editing ? $r('app.color.phone_toolbar') :
-        this.privateMode ? $r('app.color.phone_ntp') : this.backgroundName || this.homeTheme.url ? Color.Transparent : this.ntpSurface())
       .priorityGesture(PanGesture({ fingers: 1, distance: 8 })
         .onActionStart(() => this.startToolbarDrag())
         .onActionUpdate((e: GestureEvent) => this.moveToolbarDrag(e))
@@ -2732,6 +2813,7 @@ struct PhoneBrowser {
   }
 
   private endPrivateSession(): void {
+    this.privateLocked = false;
     this.clearPrivateSelection();
     this.endingPrivateSession = true;
     this.privateIds = [];
@@ -3074,6 +3156,7 @@ struct PhoneBrowser {
     this.translationPhase = '';
     this.tabQuery = '';
     this.dismissPageAction();
+    this.zoomPanel = false;
     this.privateMode = toPrivate;
     this.hubPrivate = toPrivate;
     this.tabSheet = route === 'tabs' || route === 'groups';
@@ -4003,8 +4086,14 @@ struct PhoneBrowser {
               })
               if (/^https?:/.test(this.currentUrl)) {
                 if (!this.privateMode) {
-                this.menuItem($r('app.media.phone_menu_translate'), '翻译…', () => { this.action('translate'); })
-                this.menuItem($r('app.media.phone_reading_list'), '显示阅读模式', () => this.action('reader'))
+                  this.menuItem($r('app.media.phone_menu_translate'), '翻译…', () => { this.action('translate'); })
+                  if (this.showZoom) {
+                    this.menuItem($r('app.media.phone_menu_zoom'), '缩放', () => {
+                      this.menuOpen = false; this.zoomOrigin = ''; this.zoomPanel = true;
+                      this.send('phoneZoom', JSON.stringify({tab:this.activeId}));
+                    })
+                  }
+                  this.menuItem($r('app.media.phone_reading_list'), '显示阅读模式', () => this.action('reader'))
                 }
                 this.menuItem($r('app.media.phone_menu_desktop'), '桌面版网站', () => this.action('desktopSite', String(!this.desktopSite)))
               }
@@ -4783,12 +4872,17 @@ struct PhoneBrowser {
   // inside a detail page still push onto the same stack, including after a fold.
   private selectSettingsCategory(): boolean {
     if (!splitSettings(this.windowWidth)) { return true; }
-    if (this.consumeSettingsBack()) { return false; }
+    if (this.settingsPane !== '隐私指南' && this.consumeSettingsBack()) { return false; }
     this.settingsNav.clear(false);
     return true;
   }
 
   private openPreference(name: string): void {
+    if ((name === 'Google 密码管理工具' || name === '密码检查') &&
+        this.settingsNav.getAllPathName().includes(name)) {
+      this.settingsNav.popToName(name);
+      return;
+    }
     if (name === 'Google 密码管理工具') {
       this.passwordAuthEditable = false;
       this.send('phonePasswordAuth');
@@ -4804,30 +4898,49 @@ struct PhoneBrowser {
     if (name === '删除浏览数据') { this.advancedDeletion(6); return; }
     if (name === '通知') { this.openNotificationSettings(); return; }
     if (name === '网站设置') { this.send('siteSettings'); }
+    if (name === '所有网站') { this.siteData = []; this.readSites(); }
+    if (name === '隐私指南') { this.guideStep = 0; }
+    if (name === '隐私与安全') {
+      new DeviceUserAuthAdapter().checkScreenLockAvailable((ok:boolean) => { this.screenLockAvailable = ok; });
+    }
+    if (name === '第三方 Cookie' || name.startsWith('site/')) {
+      this.rulesFor = name === '第三方 Cookie' ? 'cookies' : name.substring(5);
+      this.siteRules = [];
+      this.rulesTruncated = false;
+      this.send('siteSettings', JSON.stringify({rulesFor:this.rulesFor}));
+    }
     if (name === '搜索引擎') { this.send('engines'); }
     this.pushSetting(name);
   }
 
   private prefSummary(name: string): string {
+    if (name.startsWith('site/')) { return this.siteStatus(name.substring(5)); }
     if (name === '搜索引擎') { return this.engine; }
     if (name === '首页') { return this.showHome ? '已启用' : '关闭'; }
     if (name === '工具栏中的快捷方式') { return this.shortcutEnabled ? this.shortcutAction : '关闭'; }
     if (name === '主题') { return this.browserColorScheme === 'dark' ? '深色' : this.browserColorScheme === 'light' ? '浅色' : '系统默认设置'; }
-    if (name === '安全浏览') { return protectionNames[this.protectionLevel] || ''; }
-    if (name === '发送“Do Not Track”请求') { return this.preferences.find((pref: SiteSetting) => pref.key === 'tracking')?.enabled ? '已启用' : '关闭'; }
     if (name === '地址栏') { return this.bottomToolbar ? '底部' : '顶部'; }
     return '';
   }
 
   private settingsMatches(): string[] {
     const query = this.settingsQuery.trim().toLowerCase();
-    return settingsIndex.filter((name: string) => (!this.largeScreen || name !== '地址栏') && name.toLowerCase().includes(query));
+    const names = settingsIndex.filter((name: string) => (!this.largeScreen || name !== '地址栏') &&
+      (name !== '使用安全 DNS' || this.privacy.dnsMode !== undefined) &&
+      (name !== '在使用不安全的连接前询问' || this.privacy.httpsMode !== undefined) &&
+      (name !== '第三方 Cookie' || this.privacy.blockThirdParty !== undefined) &&
+      (!name.includes('预加载') || this.privacy.preload !== undefined) &&
+      (name !== '通用退出机制' || this.preferences.some((value:SiteSetting) => value.key === 'optOut')) &&
+      name.toLowerCase().includes(query));
+    return names.concat(this.siteSettings.filter((item:SiteSetting) =>
+      (siteLabels.get(item.key) || '').toLowerCase().includes(query)).map((item:SiteSetting) => 'site/' + item.key));
   }
 
   @Builder
   preferencesList(items: () => string[], category: boolean = false) {
     ForEach(items(), (name: string, i: number) => {
-      PreferenceRow({ label: name, summary: this.prefSummary(name), first: i === 0, last: i === items().length - 1,
+      PreferenceRow({ label: name.startsWith('site/') ? siteLabels.get(name.substring(5)) || name : name,
+        summary: this.prefSummary(name), first: i === 0, last: i === items().length - 1,
         open: () => {
           if (!category || this.selectSettingsCategory()) { this.openPreference(name); }
         } })
@@ -4934,6 +5047,41 @@ struct PhoneBrowser {
       }.width('100%').padding({left:20,right:20,top:8,bottom:8})
       if (this.homeInvalid) { this.settingsNote('请输入有效的网址') }
     }
+  }
+
+  private applySiteZoom(percent: number): void {
+    if (!this.zoomPanel || !this.zoomOrigin || this.privateMode) { return; }
+    this.send('phoneZoom', JSON.stringify({tab:this.activeId,origin:this.zoomOrigin,percent:percent}));
+  }
+
+  @Builder
+  zoomControls() {
+    Column({space:8}) {
+      if (this.zoomOrigin) {
+        Row({space:12}) {
+          Text(this.siteZoom + '%').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink'))
+          Divider().vertical(true).height(20).color($r('app.color.phone_outline'))
+          Button('重置').fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+            .padding({left:0,right:8}).onClick(() => this.applySiteZoom(0))
+        }.padding({left:20,right:8}).borderRadius(24).backgroundColor($r('app.color.phone_field'))
+        Row() {
+          Button('−').accessibilityText('缩小').fontSize(24).backgroundColor(Color.Transparent)
+            .fontColor($r('app.color.phone_ink')).enabled(this.siteZoom > 50)
+            .onClick(() => this.applySiteZoom(Math.max(50,this.siteZoom - 10)))
+          Slider({value:this.siteZoom,min:50,max:300,step:5}).layoutWeight(1)
+            .accessibilityText('缩放').selectedColor($r('app.color.phone_accent'))
+            .onChange((value:number,mode:SliderChangeMode) => {
+              this.siteZoom = Math.round(value);
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) { this.applySiteZoom(this.siteZoom); }
+            })
+          Button('+').accessibilityText('放大').fontSize(24).backgroundColor(Color.Transparent)
+            .fontColor($r('app.color.phone_ink')).enabled(this.siteZoom < 300)
+            .onClick(() => this.applySiteZoom(Math.min(300,this.siteZoom + 10)))
+        }.width('100%').constraintSize({maxWidth:WIDE_CONTENT_WIDTH})
+      } else {
+        LoadingProgress().width(32).height(32).color($r('app.color.phone_accent'))
+      }
+    }.width('100%').padding({top:12,bottom:12 + this.bottomInset,left:12,right:12})
   }
 
   @Builder
@@ -5117,18 +5265,28 @@ struct PhoneBrowser {
     }
   }
 
+  private siteKeys(keys:string[]): string[] {
+    return keys.filter((key:string) => this.siteSettings.some((item:SiteSetting) => item.key === key));
+  }
+
   @Builder
   siteCategory(keys: string[], title: string) {
     this.settingsGroup(title)
-    ForEach(keys.filter((key: string) => this.siteSettings.some((item: SiteSetting) => item.key === key)), (key: string, i: number) => {
-      PreferenceRow({ label: siteLabels.get(key) || key, summary: this.siteStatus(key), first: i === 0, last: i === keys.length - 1,
-        open: () => this.pushSetting('site/' + key) })
-    }, (key: string) => key)
+    ForEach(this.siteKeys(keys), (key: string, i: number) => {
+      PreferenceRow({ label: siteLabels.get(key) || key, summary: this.siteStatus(key),
+        first:i === 0,last:i === this.siteKeys(keys).length - 1,open:() => this.openPreference('site/' + key) })
+    }, (key: string) => key + this.siteStatus(key))
+  }
+
+  private readSites(clearHost?: string, reset?: SiteRule): void {
+    this.readingSites = true;
+    this.send('siteSettings', JSON.stringify({rulesFor:'all',siteRequest:++this.siteRequest,clearHost:clearHost,
+      category:reset?.category,remove:reset?.primary,secondary:reset?.secondary}));
   }
 
   private siteStatus(key: string): string {
     const item = this.siteSettings.find((rule: SiteSetting) => rule.key === key);
-    return item?.enabled ? (item.ask ? '先询问' : '允许') : '已屏蔽';
+    return item ? siteSummary(item) : '';
   }
 
   @Builder
@@ -5137,18 +5295,30 @@ struct PhoneBrowser {
       Column() {
         if (category) {
           ForEach(this.siteSettings.filter((item: SiteSetting) => item.key === category), (item: SiteSetting) => {
-            PreferenceSwitch({ label: siteLabels.get(item.key) || item.key, detail: this.siteStatus(item.key),
+            PreferenceSwitch({ label: siteLabels.get(item.key) || item.key, detail: siteSummary(item),
               isOn: item.enabled, available: item.editable,
               change: (on: boolean) => {
                 const change: Record<string, boolean> = {};
                 change[item.key] = on; this.send('siteSettings', JSON.stringify(change));
               } })
-          }, (item: SiteSetting) => item.key + ':' + item.enabled + ':' + item.editable + ':' + item.ask)
+          }, (item: SiteSetting) => JSON.stringify(item))
+          if (category === this.rulesFor) {
+            PhoneRuleList({rules:this.siteRules,truncated:this.rulesTruncated,remove:(rule:SiteRule) =>
+              this.send('siteSettings',JSON.stringify({rulesFor:category,remove:rule.primary,secondary:rule.secondary}))})
+          }
         } else {
-          this.siteCategory(['camera','microphone','notifications'], '权限')
-          this.siteCategory(['javascript','images','popups','sound','automaticDownloads'], '内容')
+          PreferenceRow({label:'所有网站',open:() => this.openPreference('所有网站')})
+          this.siteCategory(['location','camera','microphone','notifications','sensors','usb','midi','clipboard',
+            'motion','localNetwork','loopback','autoPip'], '权限')
+          this.nativeSwitch('unusedPermissions','移除未使用的网站的权限','自动移除您最近未访问的网站的权限')
+          this.siteCategory(['javascript','images','popups','intrusive','backgroundSync','sound','automaticDownloads',
+            'storageAccess','identity','antiAbuse'], '内容')
+          if (this.privacy.blockThirdParty !== undefined) {
+            PreferenceRow({label:'第三方 Cookie',summary:this.privacy.blockThirdParty ? '已屏蔽第三方 Cookie' : '允许使用第三方 Cookie',
+              open:() => this.openPreference('第三方 Cookie')})
+          }
         }
-      }.width('100%')
+      }.width('100%').padding({top:8,bottom:16})
     }
   }
 
@@ -5156,42 +5326,7 @@ struct PhoneBrowser {
   preferenceDetail(name: string) {
     PhonePageScroll({ endInset: this.bottomInset, blocked: () => !!this.languageDrag }) {
       Column() {
-        if (name === '隐私与安全') {
-          this.settingsGroup('隐私权')
-          PreferenceRow({ label: '删除浏览数据', summary: '删除历史记录、Cookie、网站数据、缓存内容…', last: false,
-            open: () => this.advancedDeletion(6) })
-          PreferenceRow({ label: '发送“Do Not Track”请求', summary: this.prefSummary('发送“Do Not Track”请求'), first: false,
-            open: () => this.openPreference('发送“Do Not Track”请求') })
-          this.settingsGroup('安全')
-          PreferenceRow({ label: '安全浏览', summary: this.prefSummary('安全浏览'),
-            open: () => this.openPreference('安全浏览') })
-          this.nativeSwitch('https', '在使用不安全的连接前询问')
-          this.nativeSwitch('canMakePayment', '查询付款方式', '允许网站检查您是否已保存付款方式')
-        } else if (name === '发送“Do Not Track”请求') {
-          this.nativeSwitch('tracking', '')
-          this.settingsNote('如果您启用了“不跟踪”，您的浏览流量中将会包含一项请求。具体影响取决于网站是否会回应该请求以及如何解读该请求。\n\n例如：某些网站在收到该请求后，可能会向您展示相应的广告（这些广告并不是根据您访问过的其他网站而展示的）。许多网站仍会出于一些目的收集并使用您的浏览数据，例如，为了提高安全性，为了提供相关内容、广告和推荐内容，以及为了生成报告统计信息。')
-        } else if (name === '安全浏览') {
-          ForEach([2,1,0], (level: number) => {
-            PreferenceRadio({ label: protectionNames[level], value: String(level), group: 'protection',
-              isSelected: level === this.protectionLevel, available: this.protectionEditable,
-              detail: level === 2 ? '实时防范危险的网站、下载内容和扩展程序' :
-              level === 1 ? '防范已知危险的网站、下载内容和扩展程序' : '不会防范危险的网站、下载内容和扩展程序。',
-              choose: () => this.chooseProtection(level) })
-          })
-        } else if (name === '安全检查') {
-          this.settingsGroup('安全状况概览')
-          PreferenceRow({ label: '安全浏览', summary: this.prefSummary('安全浏览'), last: false,
-            open: () => this.openPreference('安全浏览') })
-          PreferenceRow({ label: '网站权限', summary: '查看和管理网站权限', first: false,
-            open: () => this.openPreference('网站设置') })
-          this.settingsGroup('了解 Chromium 如何保障您的安全')
-          PreferenceRow({ label: 'Chromium 的安全工具', summary: '借助 Chromium 中的工具，您可以安全地浏览并掌控个人数据的安全', last: false,
-            open: () => this.googleLink('https://www.google.com/chrome/#safe') })
-          PreferenceRow({ label: 'Chromium 无痕模式', summary: '无痕模式可实现私密浏览，与您共用设备的其他人无法知晓您浏览了什么内容', first: false, last: false,
-            open: () => this.googleLink('https://support.google.com/chrome/?p=incognito') })
-          PreferenceRow({ label: '安全浏览', summary: '在检测到不安全的网站和下载内容时，Chromium 会向您发出警告', first: false,
-            open: () => this.googleLink('https://support.google.com/chrome?p=safe_browsing_preferences') })
-        } else if (name === '自动填充和密码') {
+        if (name === '自动填充和密码') {
           PreferenceRow({ label: 'Google 密码管理工具', summary: '密码 • 通行密钥', last: false,
             open: () => this.openPreference('Google 密码管理工具') })
           PreferenceRow({ label: '支付方式', summary: '信用卡和借记卡', first: false, last: false,
@@ -5199,7 +5334,10 @@ struct PhoneBrowser {
           PreferenceRow({ label: '联系信息', summary: '地址', first: false,
             open: () => this.openPreference('联系信息') })
         } else if (name === 'Google 密码管理工具') {
+          PreferenceRow({label:'密码检查',summary:'检查已保存的密码',open:() => this.openPreference('密码检查')})
+          this.settingsGroup('设置')
           this.nativeSwitch('passwords', '提示保存密码')
+          this.nativeSwitch('autoSignIn', '自动登录', '使用已保存的凭据自动登录网站')
           PreferenceSwitch({ label: '填充密码前验证身份',
             detail: this.passwordAuthAvailable ? '使用指纹、面容或锁屏密码验证身份' : '需要在系统中设置屏幕锁定',
             isOn: this.passwordAuthEnabled, available: this.passwordAuthEditable,
@@ -5212,8 +5350,11 @@ struct PhoneBrowser {
             open: () => this.googleLink('https://passwords.google.com/') })
         } else if (name === '支付方式') {
           this.nativeSwitch('payments', '保存并填写付款方式')
+          this.nativeSwitch('canMakePayment', '查询付款方式', '允许网站检查您是否已保存付款方式')
+          PreferenceRow({label:'管理付款方式',summary:'payments.google.com',open:() => this.googleLink('https://payments.google.com/')})
         } else if (name === '联系信息') {
           this.nativeSwitch('addresses', '保存并填写地址')
+          PreferenceRow({label:'管理地址',summary:'Google 账号',open:() => this.googleLink('https://myaccount.google.com/addresses')})
         } else if (name === '地址栏') {
           Image(this.bottomToolbar ? $r('app.media.phone_toolbar_on_bottom') : $r('app.media.phone_toolbar_on_top'))
             .width(160).height(160).margin({top:16,bottom:16}).accessibilityText(this.bottomToolbar ? '地址栏目前位于底部' : '地址栏目前位于顶部')
@@ -5250,6 +5391,11 @@ struct PhoneBrowser {
             choose: () => this.send('themeSetColorScheme', 'dark') })
         } else if (name === '无障碍') {
           this.zoomSettings()
+          PreferenceSwitch({label:'显示缩放选项',detail:'在主菜单中显示缩放选项',isOn:this.showZoom,
+            change:(on:boolean) => { this.showZoom = on; }})
+          this.settingsGroup('网页内容')
+          this.nativeSwitch('forceZoom', '强制启用缩放', '取代网站不允许缩放的请求')
+          this.nativeSwitch('caret', '使用光标浏览网页', '使用文本光标在网页中浏览')
         } else if (name === '标签页和标签页分组') {
           PreferenceRow({ label: '标签页组', last: false,
             open: () => {
@@ -5355,7 +5501,7 @@ struct PhoneBrowser {
           }
 
         } else {
-          Text(this.isLanguagePicker(name) ? '选择语言' : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
+          Text(this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
             .fontColor($r('app.color.phone_ink')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.isLanguagePicker(name)) {
             PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索语言', activate: () => { this.searchingLanguage = true; } })
@@ -5384,6 +5530,26 @@ struct PhoneBrowser {
         }
       } else if (name === '加密') {
         this.encryptionPage()
+      } else if (name === '安全检查' || name === '密码检查' || name === '已移除的权限') {
+        PhoneSafety({page:name,bottom:this.bottomInset,level:this.protectionLevel,status:this.safety,available:this.safetyReady,
+          request:(command:string) => this.send('phoneSafety',command),open:(dest:string) => this.openPreference(dest),
+          link:(url:string) => this.googleLink(url)})
+      } else if (privacyPages.includes(name)) {
+        PhonePrivacy({page:name,step:$guideStep,bottom:this.bottomInset,info:this.privacy,prefs:this.preferences,
+          level:this.protectionLevel,editable:this.protectionEditable,rules:this.rulesFor === 'cookies' ? this.siteRules : [],
+          truncated:this.rulesTruncated,added:this.siteAdded,lockEnabled:this.privateLock,lockAvailable:this.screenLockAvailable,
+          lock:(on:boolean) => this.authenticatePrivate(on),
+          improve:!!this.account.improve,canImprove:!!this.account.improveEditable,hasAccount:!!this.account.email,
+          history:!!this.account.types.find((row:SyncTypeRow) => row.key === 'typedUrls')?.on,
+          canHistory:!!this.account.types.find((row:SyncTypeRow) => row.key === 'typedUrls')?.editable,
+          google:(key:string,on:boolean) => this.setGoogleOption(key,on,key === 'improve'),
+          change:(data:string) => this.send('phonePreferences',data),cookieRule:(data:string) => this.send('siteSettings',data),
+          open:(dest:string) => this.openPreference(dest),link:(url:string) => this.googleLink(url),
+          protection:(level:number) => this.chooseProtection(level),back:() => this.navigateBack()})
+      } else if (name === '所有网站' || name === '网站详情') {
+        PhoneSites({items:this.siteData,bottom:this.bottomInset,host:name === '网站详情' ? this.siteHost : '',
+          busy:this.readingSites,select:(host:string) => { this.siteHost = host; this.openPreference('网站详情'); },
+          clear:(host:string) => this.readSites(host),remove:(rule:SiteRule) => this.readSites(undefined,rule)})
       } else if (name === '网站设置' || name.startsWith('site/')) {
         this.sitePreferences(name.startsWith('site/') ? name.substring(5) : '')
       } else if (name === '搜索引擎') {
@@ -5702,9 +5868,10 @@ struct PhoneBrowser {
         Column() { this.findToolbar() }.width('100%').padding({top:this.toolbarTop()})
           .backgroundColor($r('app.color.phone_toolbar')).transition(barTransition(-8))
       } else {
+        // Keep the system inset and toolbar on one surface when a narrow window hides the tab strip.
         Column() { this.browserToolbar() }.width('100%')
           .padding({ top: this.toolbarAtBottom() ? 0 : this.toolbarTop(), bottom: this.toolbarAtBottom() ? this.bottomInset : 0 })
-          .backgroundColor(this.toolbarAtBottom() ? $r('app.color.phone_toolbar') : Color.Transparent)
+          .backgroundColor(this.toolbarSurface())
           .position(this.toolbarAtBottom() ? { left: 0, bottom: 0 } : { left: 0, top: 0 })
       }
       if (this.stripHeight() > 0) {
@@ -5836,6 +6003,44 @@ struct PhoneBrowser {
     }
   }
 
+  private lockCoversTabs(): boolean {
+    return this.privateLocked && this.privateIds.length > 0 && (this.tabSheet ? this.hubPrivate : this.privateMode);
+  }
+
+  private authenticatePrivate(enable?: boolean): void {
+    if (this.authenticating || !this.pageVisible) { return; }
+    const epoch = ++this.authEpoch;
+    this.authenticating = true;
+    const auth = new DeviceUserAuthAdapter();
+    auth.checkBiometricAvailable((biometric:boolean,type:number) => {
+      if (epoch !== this.authEpoch || !this.pageVisible) { return; }
+      auth.startUserAuth(enable === undefined ? '解锁无痕模式' : '确认您的身份', (ok:boolean) => {
+        if (epoch !== this.authEpoch) { return; }
+        this.authenticating = false;
+        if (!ok || !this.pageVisible) { return; }
+        if (enable !== undefined) { this.privateLock = enable; }
+        this.privateLocked = false;
+      }, biometric, type);
+    });
+  }
+
+  @Builder
+  privateLockScreen() {
+    Column({space:16}) {
+      Image($r('app.media.phone_menu_incognito')).width(56).height(56).fillColor(Color.White)
+      Text('已锁定无痕模式').fontSize(22).fontColor(Color.White)
+      Button('解锁无痕模式').fontColor('#202124').backgroundColor('#A8C7FA')
+        .onClick(() => this.authenticatePrivate())
+      Button('查看其他标签页').backgroundColor(Color.Transparent).fontColor('#A8C7FA')
+        .onClick(() => this.changeModel(false,'tabs'))
+      Button('关闭所有无痕式标签页').backgroundColor(Color.Transparent).fontColor('#A8C7FA')
+        .onClick(() => this.getUIContext().showAlertDialog({title:'关闭所有无痕式标签页？',message:'这些标签页将无法恢复。',
+          primaryButton:{value:'取消',action:() => {}},
+          secondaryButton:{value:'全部关闭',action:() => this.changeModel(false,'tabs',true)}}))
+    }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor('#202124')
+      .id('phonePrivateLocked')
+  }
+
   @Builder
   browserContent() {
     Stack({ alignContent: Alignment.Top }) {
@@ -5884,6 +6089,9 @@ struct PhoneBrowser {
         mode: SheetMode.EMBEDDED, height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false,
         enableOutsideInteractive: true, backgroundColor: $r('app.color.phone_bookmark_surface')
       })
+      Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.zoomPanel, this.zoomControls(), {
+        height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false, backgroundColor: $r('app.color.phone_module')
+      })
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.siteSheet, this.siteControls(), {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: $r('app.color.phone_module'),
         onWillDismiss: (event: DismissSheetAction) => {
@@ -5895,8 +6103,8 @@ struct PhoneBrowser {
         height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: $r('app.color.phone_module')
       })
       }.width('100%').height('100%')
-        .hitTestBehavior(this.signinCoversBrowser() || this.customizingHome ? HitTestMode.None : HitTestMode.Default)
-        .accessibilityLevel(this.signinCoversBrowser() || this.customizingHome ? 'no-hide-descendants' : 'auto')
+        .hitTestBehavior(this.lockCoversTabs() || this.signinCoversBrowser() || this.customizingHome ? HitTestMode.None : HitTestMode.Default)
+        .accessibilityLevel(this.lockCoversTabs() || this.signinCoversBrowser() || this.customizingHome ? 'no-hide-descendants' : 'auto')
       // Share the browser's edge-to-edge layout, including the navigation indicator.
       if (this.customizingHome) { this.customizeSheet() }
       if (this.signinCoversBrowser()) {
@@ -5941,6 +6149,7 @@ struct PhoneBrowser {
         BrowserStartupNotice({ state: this.startupState, retry: () => this.retryStartup?.() })
           .padding({ top: this.topInset, bottom: this.bottomInset })
       }
+      if (this.lockCoversTabs()) { this.privateLockScreen() }
     }.width('100%').height(LayoutPolicy.matchParent)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .onAppear(() => this.observeInsets())

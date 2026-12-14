@@ -1,0 +1,5 @@
+<!-- Copyright 2020 The Chromium Authors. BSD-style license, see phone/CHROMIUM_LICENSE.
+     Adapted from components/browser_ui/styles/android/java/res/drawable/ic_check_circle_filled_green_24dp.xml -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-4-4 1.4-1.4 2.6 2.6 6.6-6.6L18 9l-8 8z" fill="#000000" />
+</svg>

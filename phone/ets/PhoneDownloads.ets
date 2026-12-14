@@ -411,7 +411,7 @@ export struct PhoneDownloads {
           this.actionIcon($r('app.media.phone_close'),'关闭','downloadClose',this.close)
         }
       }
-    }.height(56).width('100%').padding({left:4,right:4})
+    }.height(56 + this.topInset).width('100%').padding({left:4,right:4,top:this.topInset})
       .backgroundColor(this.selected.length ? $r('app.color.phone_tile') : $r('app.color.phone_toolbar'))
   }
   @Builder
@@ -541,7 +541,7 @@ export struct PhoneDownloads {
           }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({left:24,right:24,bottom:this.bottomInset})
         }
       }
-    }.height('100%').width('100%').padding({top:this.topInset}).backgroundColor($r('app.color.phone_page'))
+    }.height('100%').width('100%').backgroundColor($r('app.color.phone_page'))
   }
   @Builder
   destination(name: string) {

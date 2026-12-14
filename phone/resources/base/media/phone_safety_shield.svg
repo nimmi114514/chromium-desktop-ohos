@@ -1,0 +1,5 @@
+<!-- Copyright 2026 The Chromium Authors. BSD-style license, see phone/CHROMIUM_LICENSE.
+     Adapted from components/browser_ui/styles/android/java/res/drawable/ic_shield_24dp.xml -->
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="960" viewBox="0 0 960 960">
+  <path d="M480,880Q341,845 250.5,720.5Q160,596 160,444L160,200L480,80L800,200L800,444Q800,596 709.5,720.5Q619,845 480,880ZM480,796Q584,763 652,664Q720,565 720,444L720,255L480,165L240,255L240,444Q240,565 308,664Q376,763 480,796ZM480,480Q480,480 480,480Q480,480 480,480L480,480L480,480L480,480L480,480Q480,480 480,480Q480,480 480,480Z" fill="#000000" />
+</svg>

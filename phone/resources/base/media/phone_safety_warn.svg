@@ -1,0 +1,5 @@
+<!-- Copyright 2020 The Chromium Authors. BSD-style license, see phone/CHROMIUM_LICENSE.
+     Adapted from components/browser_ui/styles/android/java/res/drawable/ic_warning_red_24dp.xml -->
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="960" viewBox="0 0 960 960">
+  <path d="M40,840L480,80L920,840L40,840ZM480,720Q497,720 508.5,708.5Q520,697 520,680Q520,663 508.5,651.5Q497,640 480,640Q463,640 451.5,651.5Q440,663 440,680Q440,697 451.5,708.5Q463,720 480,720ZM440,600L520,600L520,400L440,400L440,600Z" fill="#000000" />
+</svg>
