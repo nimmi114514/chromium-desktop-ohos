@@ -144,7 +144,8 @@ export struct PhoneTabStrip {
 
   // Keep the two shoulder arcs fixed while the centre of the folio resizes.
   private shoulder(): string {
-    const r = this.getUIContext().vp2px(14);
+    // Cover the last pixel of the snapped frame at both straight edges.
+    const r = Math.ceil(this.getUIContext().vp2px(14));
     return 'M0 ' + r + ' A' + r + ' ' + r + ' 0 0 0 ' + r + ' 0 V' + r + ' Z';
   }
 
@@ -153,9 +154,12 @@ export struct PhoneTabStrip {
     Stack({ alignContent: Alignment.Start }) {
       if (this.selected === id) {
         Stack() {
-          Path().commands(this.shoulder()).fill($r('app.color.phone_toolbar')).width(14).height(14)
+          // Some ArkUI versions outline closed paths unless the stroke is explicitly disabled.
+          Path().commands(this.shoulder()).fill($r('app.color.phone_toolbar'))
+            .stroke(Color.Transparent).strokeWidth(0).width(14).height(14)
             .position({left:-14, bottom:0})
-          Path().commands(this.shoulder()).fill($r('app.color.phone_toolbar')).width(14).height(14)
+          Path().commands(this.shoulder()).fill($r('app.color.phone_toolbar'))
+            .stroke(Color.Transparent).strokeWidth(0).width(14).height(14)
             .scale({x:-1,y:1}).position({right:-14, bottom:0})
         }.width('100%').height(STRIP_HEIGHT - 2).position({x:0,y:2})
           .backgroundColor($r('app.color.phone_toolbar')).borderRadius({topLeft:12,topRight:12})
