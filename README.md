@@ -30,7 +30,7 @@
 
 - **渲染与媒体**：支持 AVC/HEVC 硬件解码、DrDc 独立合成线程、Vulkan/Dawn WebGPU 及基础 HDR 播放；网站 HDR 选流与面板色准尚未完整验收。
 - **未启用/未支持项**：Graphite、TreesInViz、WebNN 暂未启用；DRM 受保护内容（如 Widevine 会员视频）暂不支持。
-- **账号同步**：沿用社区公开 OAuth 配置，实际可用性受网络及服务端策略影响。
+- **账号同步**：支持 Google 账号登录与同步（需要自备 OAuth client id / 代理环境）。
 
 ## 目录结构
 
