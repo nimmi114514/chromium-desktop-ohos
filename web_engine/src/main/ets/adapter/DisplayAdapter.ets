@@ -30,7 +30,7 @@
 import { inject, injectable } from 'inversify';
 import { BusinessError } from '@ohos.base';
 import { display } from '@kit.ArkUI';
-import { colorSpaceManager } from '@kit.ArkGraphics2D';
+import { colorSpaceManager, hdrCapability } from '@kit.ArkGraphics2D';
 import { BaseAdapter } from '../common/BaseAdapter';
 import LogUtil from '../utils/LogUtil';
 import LogMethod from '../common/LogDecorator';
@@ -43,6 +43,7 @@ export interface CompleteDisplay {
   id: number;
   baseDisplay: display.Display | undefined;
   availArea: display.Rect | undefined;
+  supportsHdr10: boolean;
 }
 
 export interface BrightnessInfo {
@@ -73,6 +74,7 @@ export class DisplayAdapter extends BaseAdapter {
     id: -1,
     baseDisplay: undefined,
     availArea: undefined,
+    supportsHdr10: false,
   };
 
   private static invalidBrightnessInfo: BrightnessInfo = {
@@ -101,6 +103,15 @@ export class DisplayAdapter extends BaseAdapter {
     }
   }
 
+  private static supportsHdr10(screen: display.Display): boolean {
+    try {
+      return screen.hdrFormats?.includes(hdrCapability.HDRFormat.VIDEO_HDR10) ?? false;
+    } catch (_) {
+      // A display being disconnected may already have lost its capabilities.
+      return false;
+    }
+  }
+
   @LogMethod
   getPrimaryDisplay(callback: (completeDisplay: CompleteDisplay) => void) { 
     try {
@@ -110,6 +121,7 @@ export class DisplayAdapter extends BaseAdapter {
           id: displayClass.id,
           baseDisplay: displayClass,
           availArea: availArea,
+          supportsHdr10: DisplayAdapter.supportsHdr10(displayClass),
         }
         LogUtil.info(DisplayAdapter.TAG,
           'getPrimaryDisplay, displayId: ' + displayClass.id +
@@ -142,8 +154,13 @@ export class DisplayAdapter extends BaseAdapter {
         maxHeadroom: sdkBrightnessInfo.maxHeadroom,
         sdrNits: sdkBrightnessInfo.sdrNits,
         brightnessPosition: sdkBrightnessInfo.brightnessPosition ?? -1,
-        supportsP3: display.getDisplayByIdSync(displayId).colorSpaces.includes(
-          colorSpaceManager.ColorSpace.DISPLAY_P3),
+        supportsP3: false,
+      }
+      try {
+        brightnessInfo.supportsP3 = display.getDisplayByIdSync(displayId).colorSpaces?.includes(
+          colorSpaceManager.ColorSpace.DISPLAY_P3) ?? false;
+      } catch (_) {
+        // The brightness sample is still usable without a color gamut report.
       }
       callback(brightnessInfo);
     } catch (exception) {
@@ -181,6 +198,7 @@ export class DisplayAdapter extends BaseAdapter {
               baseDisplays.map((baseDisplay, index) => ({
                 id: baseDisplay.id,
                 baseDisplay: baseDisplay,
+                supportsHdr10: DisplayAdapter.supportsHdr10(baseDisplay),
                 availArea: availAreas[index] }
               ) as CompleteDisplay);
             for (let i = 0; i < completeDisplays.length; i++) {

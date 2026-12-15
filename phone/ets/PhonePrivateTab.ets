@@ -1,4 +1,6 @@
 import { webview } from '@kit.ArkWeb';
+import deviceInfo from '@ohos.deviceInfo';
+import { PHONE_COMPAT_HOSTS, phoneRelease, PrivateUserAgents } from 'web_engine/src/main/ets/utils/PhoneUserAgent';
 
 export const PRIVATE_START = 'about:blank#newtab';
 
@@ -51,34 +53,50 @@ export class PhonePrivateTab {
     }
   }
 
-  configureUserAgent(desktop: boolean): void {
-    const original = webview.WebviewController.getDefaultUserAgent();
-    const token = original.match(/Chrome\/([0-9.]+)/);
-    if (!token) { return; }
-    const platform = desktop ? 'X11; Linux x86_64' : 'Linux; Android 10; K';
-    const version = token[1].split('.')[0] + '.0.0.0';
-    const agent = 'Mozilla/5.0 (' + platform + ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' +
-      version + (desktop ? '' : ' Mobile') + ' Safari/537.36';
-    if (typeof this.controller.setUserAgentMetadata === 'function') {
-      const meta = this.controller.getUserAgentMetadata(original);
-      if (!meta.getBrandVersionList().length) {
-        const chromium = new webview.UserAgentBrandVersion();
-        chromium.setBrand('Chromium');
-        chromium.setMajorVersion(token[1].split('.')[0]);
-        chromium.setFullVersion(token[1]);
-        meta.setBrandVersionList([chromium]);
-        meta.setFullVersion(token[1]);
-      }
-      meta.setPlatform(desktop ? 'Linux' : 'Android');
-      meta.setMobile(!desktop);
-      meta.setFormFactors([desktop ? webview.UserAgentFormFactor.DESKTOP : webview.UserAgentFormFactor.MOBILE]);
-      meta.setPlatformVersion('');
-      meta.setModel('');
-      meta.setArchitecture(desktop ? 'x86' : '');
-      meta.setBitness(desktop ? '64' : '');
-      this.controller.setUserAgentMetadata(agent, meta);
+  private static agents?: PrivateUserAgents;
+
+  // ArkWeb gives per-controller overrides priority over host rules. Register
+  // the mobile defaults before creating a Web and reserve that override for
+  // an explicitly requested desktop tab.
+  static initializeUserAgents(): void {
+    const agents = new PrivateUserAgents(webview.WebviewController.getDefaultUserAgent(),
+      phoneRelease(deviceInfo.majorVersion, deviceInfo.seniorVersion));
+    PhonePrivateTab.agents = agents;
+    webview.WebviewController.setAppCustomUserAgent(agents.mobile);
+    webview.WebviewController.setUserAgentForHosts(agents.compatible, PHONE_COMPAT_HOSTS);
+  }
+
+  private registerMetadata(agents: PrivateUserAgents, agent: string, desktop: boolean): void {
+    const meta = this.controller.getUserAgentMetadata(webview.WebviewController.getDefaultUserAgent());
+    if (agents.version && !meta.getBrandVersionList().length) {
+      const chromium = new webview.UserAgentBrandVersion();
+      chromium.setBrand('Chromium');
+      chromium.setMajorVersion(agents.version.split('.')[0]);
+      chromium.setFullVersion(agents.version);
+      meta.setBrandVersionList([chromium]);
+      meta.setFullVersion(agents.version);
     }
-    this.controller.setCustomUserAgent(agent);
+    meta.setPlatform(desktop ? 'Linux' : 'OpenHarmony');
+    meta.setMobile(!desktop);
+    meta.setFormFactors([desktop ? webview.UserAgentFormFactor.DESKTOP : webview.UserAgentFormFactor.MOBILE]);
+    meta.setPlatformVersion(desktop ? '' : agents.release);
+    meta.setModel('');
+    meta.setArchitecture(desktop ? 'x86' : '');
+    meta.setBitness(desktop ? '64' : '');
+    this.controller.setUserAgentMetadata(agent, meta);
+  }
+
+  configureUserAgent(desktop: boolean): void {
+    const agents = PhonePrivateTab.agents;
+    if (!agents) { return; }
+    if (typeof this.controller.setUserAgentMetadata === 'function') {
+      this.registerMetadata(agents, agents.mobile, false);
+      this.registerMetadata(agents, agents.compatible, false);
+      this.registerMetadata(agents, agents.desktop, true);
+    }
+    if (desktop || this.desktop) {
+      this.controller.setCustomUserAgent(desktop ? agents.desktop : '');
+    }
     this.desktop = desktop;
   }
 

@@ -73,6 +73,14 @@
       "value": "Open tabs to visit different pages at the same time"
     },
     {
+      "name": "phone_fullscreen_exit",
+      "value": "Swipe in from the left or right edge to exit full screen."
+    },
+    {
+      "name": "phone_fullscreen_exit_origin",
+      "value": "%s – Swipe in from the left or right edge to exit full screen."
+    },
+    {
       "name": "phone_tab_closed",
       "value": "Closed %s"
     },

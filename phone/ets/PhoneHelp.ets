@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll } from './PhoneMotion';
 interface HelpTopic { title: string; article: string }
 const topics: HelpTopic[] = [
@@ -10,6 +11,7 @@ const topics: HelpTopic[] = [
 
 @Component
 export struct PhoneHelp {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop bottomInset: number = 0;
   @State query: string = '';
   close: () => void = () => {};
@@ -22,8 +24,8 @@ export struct PhoneHelp {
   @Builder
   row(icon: Resource, title: string, open: () => void) {
     Row({ space: 16 }) {
-      Image(icon).width(24).height(24).fillColor($r('app.color.phone_subtle'))
-      Text(title).layoutWeight(1).fontSize(16).lineHeight(23).fontColor($r('app.color.phone_ink'))
+      Image(icon).width(24).height(24).fillColor(this.colors.subtle)
+      Text(title).layoutWeight(1).fontSize(16).lineHeight(23).fontColor(this.colors.ink)
     }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 20, right: 16, top: 8, bottom: 8 })
       .accessibilityGroup(true).onClick(open)
   }
@@ -31,21 +33,21 @@ export struct PhoneHelp {
     Column() {
       Row({ space: 12 }) {
         Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.phone_close')).width(24).height(24).fillColor($r('app.color.phone_ink'))
+          Image($r('app.media.phone_close')).width(24).height(24).fillColor(this.colors.ink)
         }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('关闭帮助').onClick(this.close)
-        Text('帮助').fontSize(22).fontColor($r('app.color.phone_ink'))
+        Text('帮助').fontSize(22).fontColor(this.colors.ink)
       }.width('100%').height(56).padding({ left: 4 })
       PhonePageScroll({ endInset: this.bottomInset }) {
         Column() {
           Row({ space: 12 }) {
-            Image($r('app.media.phone_search')).width(22).height(22).fillColor($r('app.color.phone_subtle'))
+            Image($r('app.media.phone_search')).width(22).height(22).fillColor(this.colors.subtle)
             TextInput({ text: this.query, placeholder: '搜索帮助' }).layoutWeight(1).padding(0).height(48)
               .backgroundColor(Color.Transparent).fontSize(16).enterKeyType(EnterKeyType.Search)
               .onChange((value: string) => { this.query = value; }).onSubmit(() => this.search())
-          }.padding({ left: 16, right: 16 }).width('calc(100% - 32vp)').borderRadius(28).backgroundColor($r('app.color.phone_field'))
+          }.padding({ left: 16, right: 16 }).width('calc(100% - 32vp)').borderRadius(28).backgroundColor(this.colors.field)
             .margin({ top: 12, bottom: 12 })
           Text(this.query ? '搜索结果' : '热门帮助资源').width('100%').padding({ left: 20, top: 12, bottom: 8 })
-            .fontColor($r('app.color.phone_subtle')).fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.subtle).fontSize(14).fontWeight(FontWeight.Medium)
           ForEach(topics.filter((item: HelpTopic) => item.title.toLowerCase().includes(this.query.trim().toLowerCase())),
             (item: HelpTopic) => {
               this.row($r('app.media.phone_help_article'), item.title, () =>
@@ -56,6 +58,6 @@ export struct PhoneHelp {
           this.row($r('app.media.phone_feedback'), '发送反馈', () => this.link('https://github.com/nimmi114514/chromium-desktop-ohos/issues'))
         }.width('100%')
       }
-    }.width('100%').height('100%').backgroundColor($r('app.color.phone_module'))
+    }.width('100%').height('100%').backgroundColor(this.colors.module)
   }
 }

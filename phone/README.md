@@ -1,6 +1,6 @@
-# Chromium 手机版 1.0.8（预览）
+# Chromium 手机版 1.0.9（预览）
 
-手机版使用 ArkUI 构建界面，包名为 `com.example.ohos.chromium.phone`。普通网页由自编 Chromium 158 渲染，无痕网页使用系统 ArkWeb 的隐私组件。两个模式共用一个窗口，默认使用 Android Mobile UA 和对应内核版本的 Client Hints。
+手机版使用 ArkUI 构建界面，包名为 `com.example.ohos.chromium.phone`。普通网页由自编 Chromium 158 渲染，无痕网页使用系统 ArkWeb 的隐私组件。两个模式共用一个窗口，默认以 OpenHarmony 手机身份浏览。Google 搜索和百度首页会额外携带 Android 兼容标识，Client Hints 仍报告 OpenHarmony。手动切换「桌面版网站」优先。
 
 ## 浏览与系统集成
 

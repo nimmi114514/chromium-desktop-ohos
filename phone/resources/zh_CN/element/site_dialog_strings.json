@@ -73,6 +73,14 @@
       "value": "打开多个标签页即可同时访问不同网页"
     },
     {
+      "name": "phone_fullscreen_exit",
+      "value": "从屏幕左侧或右侧边缘向内滑动即可退出全屏模式。"
+    },
+    {
+      "name": "phone_fullscreen_exit_origin",
+      "value": "%s – 从屏幕左侧或右侧边缘向内滑动即可退出全屏模式。"
+    },
+    {
       "name": "phone_tab_closed",
       "value": "已关闭“%s”"
     },

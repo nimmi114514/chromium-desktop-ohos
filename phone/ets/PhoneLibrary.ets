@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, PhoneEdgeStretch } from './PhoneMotion';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
@@ -124,6 +125,7 @@ export struct PhoneLibrary {
 
 @Component
 struct PhoneLibraryPage {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop inTab: boolean = false;
   private listScroller: Scroller = new Scroller();
   scene: LibraryScene = {kind:'list'};
@@ -380,7 +382,7 @@ struct PhoneLibraryPage {
 
   @Builder
   imageIcon(icon: Resource, size: number) {
-    Image(icon).width(size).height(size).objectFit(ImageFit.Contain).fillColor($r('app.color.phone_ink'))
+    Image(icon).width(size).height(size).objectFit(ImageFit.Contain).fillColor(this.colors.ink)
   }
 
   @Builder
@@ -396,7 +398,7 @@ struct PhoneLibraryPage {
     Row({ space: 10 }) {
       if (this.page !== 'bookmarks') { this.imageIcon($r('app.media.phone_search'), 20) }
       TextInput({ text: this.query, placeholder: this.page === 'bookmarks' ? '搜索书签' : '搜索' + this.title() })
-        .id('librarySearch').placeholderColor($r('app.color.phone_subtle')).fontColor($r('app.color.phone_ink'))
+        .id('librarySearch').placeholderColor(this.colors.subtle).fontColor(this.colors.ink)
           .onVisibleAreaChange([0.01], (visible: boolean) => {
             if (visible && this.searching && this.page !== 'bookmarks') {
               try {
@@ -409,7 +411,7 @@ struct PhoneLibraryPage {
           }).height(40).padding(0).fontSize(16).layoutWeight(1)
         .backgroundColor(Color.Transparent).onChange((text: string) => this.search(text))
     }.width('100%').height(40).padding({ left: 16, right: 12 }).borderRadius(20)
-      .backgroundColor($r('app.color.phone_field'))
+      .backgroundColor(this.colors.field)
   }
 
   build() {
@@ -417,17 +419,17 @@ struct PhoneLibraryPage {
       if (this.editor === 'bookmark' || this.editor === 'pickFolder') { this.bookmarkEditor() }
       else { this.libraryPage() }
     }.width('100%').height('100%').padding({top:this.topInset})
-      .backgroundColor(this.page === 'bookmarks' ? $r('app.color.phone_bookmark_surface') : $r('app.color.phone_toolbar'))
+      .backgroundColor(this.page === 'bookmarks' ? this.colors.bookmarkSurface : this.colors.toolbar)
   }
 
   @Builder
   bookmarkField(label: string, value: string, change: (text: string) => void) {
     Column() {
-      Text(label).fontSize(12).fontColor($r('app.color.phone_subtle'))
+      Text(label).fontSize(12).fontColor(this.colors.subtle)
       TextInput({text:value}).height(48).width('100%').fontSize(16).padding(0)
-        .backgroundColor(Color.Transparent).borderRadius(0).fontColor($r('app.color.phone_ink'))
+        .backgroundColor(Color.Transparent).borderRadius(0).fontColor(this.colors.ink)
         .accessibilityText(label).onChange(change)
-      Divider().color($r('app.color.phone_subtle'))
+      Divider().color(this.colors.subtle)
     }.alignItems(HorizontalAlign.Start).width('100%')
   }
 
@@ -437,7 +439,7 @@ struct PhoneLibraryPage {
       this.iconButton($r('app.media.phone_back'), '返回', () => this.goBack())
       Text(this.editor === 'bookmark' ? '编辑书签' : (this.pickerPath.length ?
         this.pickerPath[this.pickerPath.length - 1].title : '选择文件夹'))
-        .layoutWeight(1).fontSize(22).fontColor($r('app.color.phone_ink')).maxLines(1)
+        .layoutWeight(1).fontSize(22).fontColor(this.colors.ink).maxLines(1)
       if (this.editor === 'bookmark') {
         Button({type:ButtonType.Circle}) { this.imageIcon($r('app.media.phone_bookmark_delete'), 24) }
           .id('phoneDeleteBookmark').width(48).height(48).padding(0).backgroundColor(Color.Transparent)
@@ -450,12 +452,12 @@ struct PhoneLibraryPage {
           this.bookmarkField('名称', this.draft, (v: string) => { this.draft = v; this.editError = ''; })
           Blank().height(24)
           this.bookmarkField('网址', this.editUrl, (v: string) => { this.editUrl = v; this.editError = ''; })
-          if (this.editError) { Text(this.editError).fontSize(14).fontColor($r('app.color.phone_ink')) }
-          Text('文件夹').fontSize(12).fontColor($r('app.color.phone_subtle')).margin({top:18,bottom:6})
+          if (this.editError) { Text(this.editError).fontSize(14).fontColor(this.colors.ink) }
+          Text('文件夹').fontSize(12).fontColor(this.colors.subtle).margin({top:18,bottom:6})
           Row({space:16}) {
             Stack() { this.imageIcon($r('app.media.phone_folder'), 24) }
-              .width(48).height(48).borderRadius(12).backgroundColor($r('app.color.phone_folder_tile'))
-            Text(this.parentTitle).fontSize(16).layoutWeight(1).fontColor($r('app.color.phone_ink'))
+              .width(48).height(48).borderRadius(12).backgroundColor(this.colors.folderTile)
+            Text(this.parentTitle).fontSize(16).layoutWeight(1).fontColor(this.colors.ink)
           }.width('100%').height(64).onClick(() => {
             this.openPicker();
           })
@@ -468,7 +470,7 @@ struct PhoneLibraryPage {
             ListItem() {
               Row({space:16}) {
                 this.imageIcon($r('app.media.phone_folder'), 24)
-                Text(row.title).fontSize(16).layoutWeight(1).fontColor($r('app.color.phone_ink'))
+                Text(row.title).fontSize(16).layoutWeight(1).fontColor(this.colors.ink)
                 this.imageIcon($r('app.media.phone_theme_chevron'), 24)
               }.height(64).padding({left:16,right:16}).width('100%').onClick(() => {
                 this.openPicker({id:row.id || '',title:row.title,writable:true});
@@ -498,7 +500,7 @@ struct PhoneLibraryPage {
         } else {
           Text(this.title()).margin({ left: this.folders.length || this.page === 'downloads' ? 0 : this.inTab ? 25 : 12 })
             .fontSize(22).fontWeight(FontWeight.Normal).layoutWeight(1)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.colors.ink)
           if (this.page === 'bookmarks' && !this.editor) {
             Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_sort'), 24) }
               .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('排序和视图')
@@ -527,9 +529,9 @@ struct PhoneLibraryPage {
         if (!this.inTab && this.page !== 'downloads' && !this.searching && !this.editor) {
           this.iconButton($r('app.media.phone_close'), '关闭', () => this.onExit())
         }
-      }.width('100%').height(56).padding({ left: 4, right: 4 }).backgroundColor(this.page === 'bookmarks' ? $r('app.color.phone_bookmark_surface') : $r('app.color.phone_toolbar'))
+      }.width('100%').height(56).padding({ left: 4, right: 4 }).backgroundColor(this.page === 'bookmarks' ? this.colors.bookmarkSurface : this.colors.toolbar)
       Column() { this.libraryBody() }.width('100%').layoutWeight(1).clip(true)
-        .backgroundColor(this.page === 'bookmarks' ? $r('app.color.phone_bookmark_surface') : $r('app.color.phone_page'))
+        .backgroundColor(this.page === 'bookmarks' ? this.colors.bookmarkSurface : this.colors.page)
   }
 
   @Builder
@@ -537,7 +539,7 @@ struct PhoneLibraryPage {
       if (this.editor) {
         Column({ space: 12 }) {
           Text(this.editor === 'rename' ? '重命名' : '新建文件夹').width('100%').fontSize(20)
-            .fontColor($r('app.color.phone_ink'))
+            .fontColor(this.colors.ink)
           TextInput({ text: this.draft, placeholder: '名称' }).onChange((value: string) => { this.draft = value; })
           Row({ space: 8 }) {
             Button('取消').onClick(() => this.back())
@@ -559,7 +561,7 @@ struct PhoneLibraryPage {
             }
             Text(this.query ? '没有匹配结果' :
               this.page === 'bookmarks' ? (this.folders.length && this.folders[this.folders.length - 1].id === 'reading' ? '阅读清单为空' : '此文件夹为空') : '暂无下载内容')
-              .fontSize(18).fontColor($r('app.color.phone_ink'))
+              .fontSize(18).fontColor(this.colors.ink)
           }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
         }
       } else {
@@ -571,26 +573,26 @@ struct PhoneLibraryPage {
                   if (row.time !== undefined && (index === 0 ||
                     this.date(row.time) !== this.date(this.rows[index - 1].time || 0))) {
                     Text(this.date(row.time)).width('100%').height(40).padding({ left: 16 })
-                      .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_subtle'))
+                      .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.colors.subtle)
                   }
                   Row() {
                     Row({ space: 16 }) {
                     if (row.count !== undefined) {
                       Stack({ alignContent: Alignment.TopStart }) {
                         Image(row.id === 'reading' ? $r('app.media.phone_reading_list') : $r('app.media.phone_folder')).width(this.compact ? 20 : 24).height(this.compact ? 20 : 24).margin({ left: this.compact ? 7 : 14, top: this.compact ? 7 : 14 })
-                          .fillColor($r('app.color.phone_folder_ink'))
+                          .fillColor(this.colors.folderInk)
                         Text(String(row.count)).width('100%').textAlign(TextAlign.End).align(Alignment.BottomEnd)
-                          .fontSize(14).fontColor($r('app.color.phone_folder_ink')).padding({ right: 12, top: this.compact ? 25 : 52 })
-                      }.width(this.compact ? 48 : 80).height(this.compact ? 48 : 80).borderRadius(16).backgroundColor($r('app.color.phone_folder_tile'))
+                          .fontSize(14).fontColor(this.colors.folderInk).padding({ right: 12, top: this.compact ? 25 : 52 })
+                      }.width(this.compact ? 48 : 80).height(this.compact ? 48 : 80).borderRadius(16).backgroundColor(this.colors.folderTile)
                     } else if (this.page === 'downloads') {
                       Stack() { this.imageIcon($r('app.media.phone_download'), 24) }.width(40).height(40)
-                        .borderRadius(12).backgroundColor($r('app.color.phone_field'))
+                        .borderRadius(12).backgroundColor(this.colors.field)
                     } else {
                       if (this.page === 'bookmarks' && !this.compact) {
                         Stack() {
                           PhoneSiteIcon({ url: row.url || '', diameter: 32, icons: this.icons,
                             fetch: (url: string) => this.command('favicon', url) })
-                        }.width(80).height(80).borderRadius(12).backgroundColor($r('app.color.phone_tile'))
+                        }.width(80).height(80).borderRadius(12).backgroundColor(this.colors.tile)
                       } else {
                       PhoneSiteIcon({ url: row.url || '', diameter: 36, icons: this.icons,
                         fetch: (url: string) => this.command('favicon', url) })
@@ -598,10 +600,10 @@ struct PhoneLibraryPage {
                     }
                     Column({ space: 3 }) {
                       Text(row.title || this.host(row.url || '')).fontSize(16).width('100%').maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_ink'))
+                        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.colors.ink)
                       if (row.count === undefined) {
                       Text(this.detail(row)).fontSize(14).width('100%').maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_subtle'))
+                        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.colors.subtle)
                       }
                     }.layoutWeight(1)
                     }.height(this.page === 'bookmarks' ? (this.compact ? 60 : 92) : 64).layoutWeight(1).padding({ left: this.page === 'bookmarks' ? 6 : 16, right: 8 }).onClick(() => this.selectRow(row))

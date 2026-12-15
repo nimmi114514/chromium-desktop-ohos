@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll } from './PhoneMotion';
 // Layouts and strings follow Chromium's Android fullscreen_signin, account_picker and history_sync views.
 export interface PhoneSigninAccount {
@@ -9,6 +10,7 @@ export interface PhoneSigninAccount {
 
 @CustomDialog
 export struct PhoneNotificationDialog {
+  colors: PhoneColors = new PhoneColors();
   controller?: CustomDialogController;
   mode: ThemeColorMode = ThemeColorMode.SYSTEM;
   answer: (enable: boolean) => void = () => {};
@@ -19,36 +21,37 @@ export struct PhoneNotificationDialog {
   }
 
   build() {
-    WithTheme({ colorMode: this.mode }) {
+    WithTheme({ colorMode: this.mode, theme: this.colors.arkTheme }) {
       Column() {
         Scroll() {
           Column() {
             Image($r('app.media.phone_notification_illustration')).width(224).height(245)
               .objectFit(ImageFit.Contain).margin({top:20,bottom:20}).accessibilityLevel('no')
             Text($r('app.string.phone_notification_dialog_title')).width('100%')
-              .fontSize(24).lineHeight(32).fontColor($r('app.color.phone_ink'))
+              .fontSize(24).lineHeight(32).fontColor(this.colors.ink)
             Text($r('app.string.phone_notification_dialog_message')).width('100%')
-              .fontSize(16).lineHeight(24).fontColor($r('app.color.phone_ink')).margin({top:12})
+              .fontSize(16).lineHeight(24).fontColor(this.colors.ink).margin({top:12})
           }.width('100%').padding({left:24,right:24})
         }.layoutWeight(1).scrollBar(BarState.Auto)
         Flex({ justifyContent: FlexAlign.End, alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap }) {
           Button($r('app.string.phone_notification_reject_button_text')).fontSize(14)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
-            .border({width:1,color:$r('app.color.phone_outline')}).margin({right:8})
+            .backgroundColor(Color.Transparent).fontColor(this.colors.accent)
+            .border({width:1,color:this.colors.outline}).margin({right:8})
             .onClick(() => this.finish(false))
           Button($r('app.string.phone_notification_accept_button_text')).fontSize(14)
-            .backgroundColor($r('app.color.phone_accent')).fontColor($r('app.color.phone_on_selected'))
+            .backgroundColor(this.colors.accent).fontColor(this.colors.onSelected)
             .onClick(() => this.finish(true))
         }.width('100%').padding({left:16,right:16,top:16,bottom:16})
       }.id('phoneNotificationRationale').width('90%').height(476)
         .constraintSize({maxWidth:400,maxHeight:'90%'}).borderRadius(28)
-        .backgroundColor($r('app.color.phone_module')).clip(true)
+        .backgroundColor(this.colors.module).clip(true)
     }
   }
 }
 
 @Component
 export struct PhoneSigninRow {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop account: PhoneSigninAccount;
   @Prop expandable: boolean = false;
   select: () => void = () => {};
@@ -56,26 +59,27 @@ export struct PhoneSigninRow {
   build() {
     Button({type: ButtonType.Normal}) {
       Row({space: 16}) {
-        Image($r('app.media.phone_account')).width(40).height(40).fillColor($r('app.color.phone_subtle'))
+        Image($r('app.media.phone_account')).width(40).height(40).fillColor(this.colors.subtle)
         Column({space: 2}) {
           Text(this.account.name || this.account.email).fontSize(16).maxLines(1)
-            .textOverflow({overflow: TextOverflow.Ellipsis}).fontColor($r('app.color.phone_ink'))
+            .textOverflow({overflow: TextOverflow.Ellipsis}).fontColor(this.colors.ink)
           if (this.account.name) {
             Text(this.account.email).fontSize(14).maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
-              .fontColor($r('app.color.phone_subtle'))
+              .fontColor(this.colors.subtle)
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.expandable) {
-          Image($r('app.media.phone_down')).width(24).height(24).fillColor($r('app.color.phone_subtle'))
+          Image($r('app.media.phone_down')).width(24).height(24).fillColor(this.colors.subtle)
         }
       }.width('100%')
     }.width('100%').constraintSize({minHeight: 64}).padding(16).borderRadius(16)
-      .backgroundColor($r('app.color.phone_tile')).onClick(this.select)
+      .backgroundColor(this.colors.tile).onClick(this.select)
   }
 }
 
 @Component
 export struct PhoneSigninPage {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop history: boolean = false;
   @Prop ready: boolean = false;
   @Prop allowed: boolean = false;
@@ -99,7 +103,7 @@ export struct PhoneSigninPage {
         if (this.portrait) {
           Image(this.portrait).width(48).height(48).borderRadius(24)
         } else {
-          Image($r('app.media.phone_account')).width(48).height(48).fillColor($r('app.color.phone_subtle'))
+          Image($r('app.media.phone_account')).width(48).height(48).fillColor(this.colors.subtle)
         }
       }
     } else {
@@ -111,26 +115,26 @@ export struct PhoneSigninPage {
   heading() {
     Text(this.history ? $r('app.string.phone_history_sync_title') :
       (!this.ready || this.allowed ? $r('app.string.phone_signin_fre_title') : $r('app.string.phone_fre_welcome')))
-      .fontSize(24).lineHeight(32).textAlign(TextAlign.Center).fontColor($r('app.color.phone_ink'))
+      .fontSize(24).lineHeight(32).textAlign(TextAlign.Center).fontColor(this.colors.ink)
     if (this.history || this.allowed) {
       Text(this.history ? $r('app.string.phone_history_sync_subtitle') : $r('app.string.phone_signin_fre_subtitle'))
-        .fontSize(14).lineHeight(20).textAlign(TextAlign.Center).fontColor($r('app.color.phone_subtle')).margin({top:8})
+        .fontSize(14).lineHeight(20).textAlign(TextAlign.Center).fontColor(this.colors.subtle).margin({top:8})
     }
   }
 
   @Builder
   actions() {
     if (!this.ready || this.busy) {
-      LoadingProgress().width(32).height(32).color($r('app.color.phone_accent'))
+      LoadingProgress().width(32).height(32).color(this.colors.accent)
       if (this.busy) {
-        Text($r('app.string.phone_fre_signing_in')).fontSize(14).margin({top:12}).fontColor($r('app.color.phone_subtle'))
+        Text($r('app.string.phone_fre_signing_in')).fontSize(14).margin({top:12}).fontColor(this.colors.subtle)
       }
     } else if (this.history) {
       Flex({justifyContent:FlexAlign.End, alignItems:ItemAlign.Center, wrap:FlexWrap.Wrap}) {
         Button($r('app.string.phone_history_sync_secondary_action')).backgroundColor(Color.Transparent)
-          .fontColor($r('app.color.phone_accent')).onClick(this.secondary)
-        Button($r('app.string.phone_history_sync_primary_action')).backgroundColor($r('app.color.phone_accent'))
-          .fontColor($r('app.color.phone_on_selected')).onClick(this.primary)
+          .fontColor(this.colors.accent).onClick(this.secondary)
+        Button($r('app.string.phone_history_sync_primary_action')).backgroundColor(this.colors.accent)
+          .fontColor(this.colors.onSelected).onClick(this.primary)
       }.width('100%')
     } else {
       if (this.allowed && this.account.key) {
@@ -141,10 +145,10 @@ export struct PhoneSigninPage {
         $r('app.string.phone_sync_promo_continue_as',this.account.given || this.account.name || this.account.email) :
         $r('app.string.phone_signin_add_account_to_device'))
         .width('100%').height(48).fontSize(14).fontWeight(FontWeight.Medium)
-        .backgroundColor($r('app.color.phone_accent')).fontColor($r('app.color.phone_on_selected')).onClick(this.primary)
+        .backgroundColor(this.colors.accent).fontColor(this.colors.onSelected).onClick(this.primary)
       if (this.allowed && !this.signedIn) {
         Button($r('app.string.phone_signin_fre_stay_signed_out_button')).width('100%').height(48).fontSize(14)
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent')).onClick(this.secondary)
+          .backgroundColor(Color.Transparent).fontColor(this.colors.accent).onClick(this.secondary)
       }
     }
   }
@@ -153,13 +157,13 @@ export struct PhoneSigninPage {
   footer() {
     if (this.history) {
       Text($r('app.string.phone_history_sync_footer_without_email')).fontSize(12).lineHeight(16)
-        .fontColor($r('app.color.phone_subtle')).textAlign(TextAlign.Center)
+        .fontColor(this.colors.subtle).textAlign(TextAlign.Center)
     } else {
       Text() {
         Span($r('app.string.phone_tos_before'))
-        Span($r('app.string.phone_tos_link')).fontColor($r('app.color.phone_accent')).onClick(this.terms)
+        Span($r('app.string.phone_tos_link')).fontColor(this.colors.accent).onClick(this.terms)
         Span($r('app.string.phone_tos_after'))
-      }.fontSize(12).lineHeight(16).fontColor($r('app.color.phone_subtle')).textAlign(TextAlign.Center)
+      }.fontSize(12).lineHeight(16).fontColor(this.colors.subtle).textAlign(TextAlign.Center)
     }
   }
 
@@ -190,12 +194,13 @@ export struct PhoneSigninPage {
     }.id(this.history ? 'phoneHistorySyncOptIn' : 'phoneFirstRunSignin')
       .width('100%').height('100%').padding({left:24,right:24,top:this.topInset,bottom:this.bottomInset+16})
       .onAreaChange((_previous:Area, area:Area) => { this.wide = Number(area.width) > Number(area.height); })
-      .backgroundColor($r('app.color.phone_module'))
+      .backgroundColor(this.colors.module)
   }
 }
 
 @Component
 export struct PhoneSigninSheet {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop accounts: PhoneSigninAccount[] = [];
   @Prop selected: PhoneSigninAccount = {key:'', email:''};
   @Prop expanded: boolean = false;
@@ -210,10 +215,10 @@ export struct PhoneSigninSheet {
       Text(this.failed ? $r('app.string.phone_signin_account_picker_bottom_sheet_error_title') :
         (this.expanded ? $r('app.string.phone_signin_account_picker_dialog_title') :
           $r('app.string.phone_signin_account_picker_bottom_sheet_title'))).fontSize(24).lineHeight(32)
-        .textAlign(TextAlign.Center).fontColor($r('app.color.phone_ink')).margin({top:12,bottom:16})
+        .textAlign(TextAlign.Center).fontColor(this.colors.ink).margin({top:12,bottom:16})
       if (this.failed) {
         Text($r('app.string.phone_signin_account_picker_general_error_subtitle')).fontSize(14)
-          .fontColor($r('app.color.phone_subtle')).margin({bottom:16})
+          .fontColor(this.colors.subtle).margin({bottom:16})
       } else if (this.expanded) {
         Column() {
           PhonePageScroll({ fit: true }) {
@@ -222,7 +227,7 @@ export struct PhoneSigninSheet {
                 PhoneSigninRow({account:a, select:() => this.choose(a.key)})
               },(a:PhoneSigninAccount) => a.key)
               Button($r('app.string.phone_signin_add_account_to_device')).width('100%').height(52)
-                .fontColor($r('app.color.phone_accent')).backgroundColor(Color.Transparent).onClick(() => this.submit(''))
+                .fontColor(this.colors.accent).backgroundColor(Color.Transparent).onClick(() => this.submit(''))
             }
           }
         }.constraintSize({maxHeight:'60%'})
@@ -233,8 +238,8 @@ export struct PhoneSigninSheet {
         Button(this.failed ? $r('app.string.phone_signin_account_picker_general_error_button') : (this.selected.key ?
           $r('app.string.phone_sync_promo_continue_as',this.selected.given || this.selected.name || this.selected.email) :
           $r('app.string.phone_signin_add_account_to_device'))).width('100%').height(48).fontSize(14)
-          .fontWeight(FontWeight.Medium).backgroundColor($r('app.color.phone_accent'))
-          .fontColor($r('app.color.phone_on_selected')).margin({top:8}).onClick(() => this.submit(this.selected.key))
+          .fontWeight(FontWeight.Medium).backgroundColor(this.colors.accent)
+          .fontColor(this.colors.onSelected).margin({top:8}).onClick(() => this.submit(this.selected.key))
       }
     }.id('phoneSigninPicker').width('100%').padding({left:24,right:24,bottom:24}).constraintSize({maxWidth:600})
   }

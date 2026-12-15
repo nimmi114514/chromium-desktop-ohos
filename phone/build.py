@@ -34,6 +34,9 @@ def stage_shared_sources(project):
             archive.extractall(project, filter='data')
         if process.wait():
             raise RuntimeError('Cannot stage shared sources for the phone build')
+    # The per-display capabilities must match the shared native ScreenAdapter.
+    display_adapter = Path('web_engine/src/main/ets/adapter/DisplayAdapter.ets')
+    copy(ROOT / display_adapter, project / display_adapter)
     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1',
                     '-i', PHONE / 'native/phone-hap.patch'], cwd=project, check=True)
 
@@ -75,6 +78,7 @@ def main():
                        ('ets/PhoneMotion.ets', 'chromium/src/main/ets/pages/PhoneMotion.ets'),
                        ('ets/PhoneSiteIcon.ets', 'chromium/src/main/ets/pages/PhoneSiteIcon.ets'),
                        ('ets/PhoneUpload.ets', 'web_engine/src/main/ets/utils/PhoneUpload.ets'),
+                       ('ets/PhoneUserAgent.ets', 'web_engine/src/main/ets/utils/PhoneUserAgent.ets'),
                        ('ets/PhoneExternalLinks.ets', 'web_engine/src/main/ets/utils/PhoneExternalLinks.ets'),
                        ('ets/PhoneSiteDialog.ets', 'chromium/src/main/ets/pages/PhoneSiteDialog.ets'),
                        ('ets/PhoneTabPreviews.ets', 'chromium/src/main/ets/pages/PhoneTabPreviews.ets'),
@@ -90,6 +94,7 @@ def main():
                        ('ets/PhoneDownloads.ets', 'chromium/src/main/ets/pages/PhoneDownloads.ets'),
                        ('ets/PhoneLibrary.ets', 'chromium/src/main/ets/pages/PhoneLibrary.ets'),
                        ('ets/PhoneLayout.ets', 'chromium/src/main/ets/pages/PhoneLayout.ets'),
+                       ('ets/PhoneThemeColors.ets', 'chromium/src/main/ets/pages/PhoneThemeColors.ets'),
                        ('ets/PhoneSecurityModel.ets', 'chromium/src/main/ets/pages/PhoneSecurityModel.ets'),
                        ('ets/PhonePrivacy.ets', 'chromium/src/main/ets/pages/PhonePrivacy.ets'),
                        ('ets/PhoneOmnibox.ets', 'chromium/src/main/ets/pages/PhoneOmnibox.ets'),

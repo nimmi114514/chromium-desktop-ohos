@@ -34,10 +34,18 @@
    if (param.type == CommandType::kGetWidget) {
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2186,6 +2186,7 @@
+@@ -2181,11 +2181,15 @@
+     sources += [
+       "ui/ohos/browser_exit_monitor_ohos.cc",
+       "ui/ohos/execute_command_singleton.cc",
++      "ui/ohos/phone_passwords.cc",
++      "ui/ohos/phone_passwords.h",
+       "ui/ohos/browser_list_observer_ohos.cc",
+       "ui/ohos/browser_list_observer_ohos.h",
      ]
      deps += [
        "//chrome/browser/ui/ohos:browser_integration_headers",
++      "//chrome/browser/ui/ohos:phone_theme_colors",
 +      "//components/feed/core/v2:feed_core_v2",
        "//chrome/browser/captive_portal",
        "//chrome/browser/indigo/onboarding",
@@ -191,7 +199,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,219 @@
+@@ -2,17 +2,223 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -311,6 +319,9 @@
 +#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 +#include "chrome/browser/browsing_data/browsing_data_important_sites_util.h"
 +#include "components/browsing_data/core/browsing_data_utils.h"
++#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
++#include "components/url_formatter/elide_url.h"
++#include "ui/gfx/text_elider.h"
 +#include "components/url_formatter/url_formatter.h"
 +#include "components/url_formatter/url_fixer.h"
 +#include "content/public/browser/browsing_data_filter_builder.h"
@@ -387,6 +398,7 @@
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/utf_string_conversions.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "chrome/browser/ui/ohos/phone_theme_colors.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 +#include "components/sessions/core/session_constants.h"
@@ -411,7 +423,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +229,22 @@
+@@ -27,10 +233,22 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -434,7 +446,7 @@
  
  using namespace ohos::adapter;
  
-@@ -53,6 +267,3896 @@
+@@ -53,6 +271,3970 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -1184,10 +1196,38 @@
 +  return false;
 +}
 +
++// Use the requesting frame's security origin, including for embedded
++// players. Like Android, keep the end of long hosts visible in the snackbar.
++void SetPhoneFullscreenState(content::WebContents* contents, bool entered,
++                             base::DictValue& state) {
++  state.Set("pageFullscreen", entered);
++  if (!entered)
++    return;
++  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  auto* window = tab && tab->IsActivated() ? tab->GetBrowserWindowInterface() : nullptr;
++  auto* access = window ? ExclusiveAccessManager::From(window) : nullptr;
++  if (!access)
++    return;
++  const auto origin = access->GetExclusiveAccessBubbleOrigin();
++  if (origin.opaque())
++    return;
++  std::u16string label = url_formatter::FormatOriginForSecurityDisplay(
++      origin, url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC);
++  constexpr size_t kMaxOriginLength = 40;
++  if (label.size() > kMaxOriginLength) {
++    label = gfx::StringSlicer(label, gfx::kEllipsisUTF16,
++                              /*elide_in_middle=*/false,
++                              /*elide_at_beginning=*/true)
++                .CutString(kMaxOriginLength - 1, /*insert_ellipsis=*/true);
++  }
++  state.Set("fullscreenOrigin", base::UTF16ToUTF8(label));
++}
++
 +// An ordinary link also starts life with an empty document. Only an explicit
 +// NTP entry should display the start page.
 +void SetPhoneNavigationState(content::WebContents* contents, base::DictValue& state) {
 +  const auto* pending = contents->GetController().GetPendingEntry();
++  SetPhoneFullscreenState(contents, contents->IsFullscreen(), state);
 +  state.Set("webDocument", contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
 +  const auto* entry = pending ? pending : contents->GetController().GetLastCommittedEntry();
 +  if (entry && !entry->IsInitialEntry())
@@ -1200,6 +1240,7 @@
 +}
 +
 +void SchedulePhoneNavigationSave(content::WebContents* contents);
++void SendPhoneMessage(int widget, base::DictValue message);
 +
 +class PhonePageColors : public content::WebContentsObserver,
 +                        public content::OhosPhoneRefreshClient {
@@ -1212,7 +1253,8 @@
 +  }
 +  void BeginPull(bool at_top) override {
 +    EndPull(false);
-+    tracking_ = at_top && web_contents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
++    tracking_ = at_top && !web_contents()->IsFullscreen() &&
++                web_contents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
 +  }
 +
 +  void UpdatePull(float distance_dip) override {
@@ -1242,6 +1284,15 @@
 +    SchedulePhoneNavigationSave(web_contents());
 +  }
 +  void NavigationEntriesDeleted() override { SchedulePhoneNavigationSave(web_contents()); }
++  void DidToggleFullscreenModeForTab(bool entered, bool) override {
++    EndPull(false);
++    // Deliver exits even while the ability is hidden. The phone shell filters
++    // messages by tab ID and also reads the current state on tab activation.
++    base::DictValue state;
++    state.Set("fullscreenTab", tab_id_);
++    SetPhoneFullscreenState(web_contents(), entered, state);
++    SendPhoneMessage(widget_, std::move(state));
++  }
 +  void DidStartLoading() override { PublishNavigation(); }
 +  void DidStopLoading() override { PublishNavigation(); }
 +  void DidFirstVisuallyNonEmptyPaint() override { PublishNavigation(); }
@@ -2064,6 +2115,32 @@
 +  }
 +
 +  void Handle(const std::string& action, const std::string& value) {
++    if (action == "themePalette") {
++      if (value.size() > 54000) return;
++      auto request = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++      if (!request) return;
++      const int id = request->FindInt("id").value_or(0);
++      const auto* rgba = request->FindString("rgba");
++      if (id <= 0) return;
++      base::OnceCallback<base::DictValue()> generate;
++      if (rgba) {
++        generate = base::BindOnce(&ExtractPhoneThemeColors, *rgba);
++      } else {
++        const auto light = request->FindInt("lightSeed");
++        const auto dark = request->FindInt("darkSeed");
++        if (!light || !dark) return;
++        generate = base::BindOnce(&PhoneColorsFromSeeds,
++                                  static_cast<uint32_t>(*light),
++                                  static_cast<uint32_t>(*dark));
++      }
++      base::ThreadPool::PostTaskAndReplyWithResult(
++          FROM_HERE, {base::TaskPriority::USER_VISIBLE}, std::move(generate),
++          base::BindOnce([](int widget, int id, base::DictValue colors) {
++            SendPhoneMessage(widget, base::DictValue()
++                .Set("paletteRequest", id).Set("wallpaperColors", std::move(colors)));
++          }, widget_, id));
++      return;
++    }
 +    if (action == "themeInitColorScheme" || action == "themeSetColorScheme") {
 +      auto* service = ThemeServiceFactory::GetForProfile(profile_);
 +      const auto* pref = profile_->GetPrefs()->FindPreference(prefs::kBrowserColorScheme);
@@ -3292,6 +3369,15 @@
 +    }
 +    return;
 +  }
++  if (action == "exitPageFullscreen") {
++    int tab_id;
++    if (base::StringToInt(value, &tab_id) &&
++        tab_id == static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value()) &&
++        contents->IsFullscreen()) {
++      contents->ExitFullscreen(/*will_cause_resize=*/true);
++    }
++    return;
++  }
 +  if (action == "toolbarInset") {
 +    int inset;
 +    auto* view = BrowserView::GetBrowserViewForBrowser(browser);
@@ -4331,7 +4417,7 @@
  }
  
  // static
-@@ -103,12 +4207,31 @@
+@@ -103,12 +4285,31 @@
  
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -4377,7 +4463,22 @@
  #include "base/containers/flat_set.h"
  #include "base/feature_list.h"
  #include "base/functional/bind.h"
-@@ -2399,6 +2402,10 @@
+@@ -791,6 +794,14 @@
+       // ...TYPE_NONE indicates deleting the bubble, except when used with
+       // download.
+       should_close_bubble |= params.type == EXCLUSIVE_ACCESS_BUBBLE_TYPE_NONE;
++#if BUILDFLAG(IS_OHOS)
++      // ArkUI shows the touch exit instructions with the tab's fullscreen
++      // transition. Keep separate download and input-lock notifications.
++      if (params.type == EXCLUSIVE_ACCESS_BUBBLE_TYPE_FULLSCREEN_EXIT_INSTRUCTION &&
++          base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++        should_close_bubble = true;
++      }
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+       // Immersive mode allows the toolbar to be shown, so do not show the
+       // bubble. However, do show the bubble in a managed guest session (see
+@@ -2403,6 +2414,10 @@
  }
  
  void BrowserView::UpdateToolbar(content::WebContents* contents) {
@@ -4422,13 +4523,14 @@
  
  #include <algorithm>
  #include <memory>
-@@ -870,6 +874,15 @@
+@@ -842,6 +846,16 @@
    }
  
    BrowserLayoutParams params = layout_data_->revised_params;
 +#if BUILDFLAG(IS_OHOS)
-+  // Reserve the native ArkUI address bar inside the full-window input surface.
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++  // ArkUI removes both toolbar placements in page fullscreen.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      !is_fullscreen(layout_data_->window_state)) {
 +    if (const int bottom = chrome::PhoneBottomToolbarInset(views().browser_view))
 +      params.Inset(gfx::Insets::TLBR(0, 0, bottom, 0));
 +    else
@@ -4438,7 +4540,7 @@
    bool needs_exclusion = true;
    const HorizontalLayout& horizontal_layout = layout_data_->horizontal_layout;
  
-@@ -1627,6 +1640,12 @@
+@@ -1594,6 +1608,12 @@
  
  void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      const BrowserLayoutParams& params) {
@@ -4618,18 +4720,22 @@
    ChildProcess::current()->SetIOThreadType(base::ThreadType::kPresentation);
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
-@@ -458,6 +458,10 @@
+@@ -458,6 +458,14 @@
    }
  #endif
  
 +#if BUILDFLAG(IS_OHOS)
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
-+    return BuildUserAgentFromOSAndProduct("Linux; Android 10; K", product + " Mobile");
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    const std::string version = base::CommandLine::ForCurrentProcess()
++                                    ->GetSwitchValueASCII("ohos-phone-version");
++    return BuildUserAgentFromOSAndProduct(
++        "Phone; OpenHarmony " + version, product + " Mobile");
++  }
 +#endif
    return ShouldSendUserAgentUnifiedPlatform()
               ? BuildUnifiedPlatformUserAgentFromProduct(product)
               : BuildUserAgentFromProduct(product);
-@@ -554,6 +558,10 @@
+@@ -554,6 +562,10 @@
  }
  
  bool GetMobileBitForUAMetadata() {
@@ -4640,25 +4746,26 @@
    // The mobile bit for UA-CH is true if the platform is iOS, or if it's
    // Android and not a desktop form factor, AND the kUseMobileUserAgent switch
    // is present.
-@@ -603,6 +611,10 @@
+@@ -603,6 +615,10 @@
  }
  
  std::string GetPlatformForUAMetadata() {
 +#if BUILDFLAG(IS_OHOS)
 +  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
-+    return "Android";
++    return "OpenHarmony";
 +#endif
  #if BUILDFLAG(IS_ANDROID)
    if (base::android::device_info::is_desktop() ||
        base::android::device_info::is_xr()) {
-@@ -670,6 +682,15 @@
+@@ -670,6 +686,16 @@
    metadata.bitness = GetCpuBitness();
    metadata.wow64 = IsWoW64();
    metadata.platform_version = GetPlatformVersion();
 +#if BUILDFLAG(IS_OHOS)
 +  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
-+    // A compatibility identity has no actual Android OS version or model.
-+    metadata.platform_version.clear();
++    // Report only the OS release, not the device model or build number.
++    metadata.platform_version = base::CommandLine::ForCurrentProcess()
++                                    ->GetSwitchValueASCII("ohos-phone-version");
 +    metadata.model.clear();
 +    metadata.architecture.clear();
 +    metadata.bitness.clear();
@@ -5521,7 +5628,7 @@
    if (event_type == blink::WebGestureEvent::Type::kGestureScrollBegin ||
        event_type == blink::WebGestureEvent::Type::kGestureScrollEnd) {
      if (host()->delegate()) {
-@@ -2831,6 +2872,10 @@
+@@ -2835,6 +2876,10 @@
      return;
    }
    ScopedInputDispatchPin pin(this);
@@ -5532,7 +5639,7 @@
    last_pointer_type_ = event->pointer_details().pointer_type;
  
  #if BUILDFLAG(IS_WIN)
-@@ -2876,6 +2921,10 @@
+@@ -2880,6 +2925,10 @@
      return;
    }
    ScopedInputDispatchPin pin(this);
@@ -5699,16 +5806,15 @@
  
 --- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
 +++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
-@@ -70,6 +70,13 @@
+@@ -70,6 +70,12 @@
  }
  
  String NavigatorBase::platform() const {
 +#if BUILDFLAG(IS_OHOS)
-+  // Use the effective identity of this document or worker, including a
-+  // per-tab desktop-site override. Match Android's reduced platform token.
++  // A compatibility token in the UA does not change the actual platform.
 +  const auto metadata = GetUserAgentMetadata();
-+  if (metadata.mobile && metadata.platform == "Android")
-+    return "Linux armv81";
++  if (metadata.mobile && metadata.platform == "OpenHarmony")
++    return "OpenHarmony";
 +#endif
  #if BUILDFLAG(IS_ANDROID)
    // We need to check the ReduceUserAgentMinorVersion feature flag for
@@ -6158,7 +6264,7 @@
    if (is_keyboard_shown_ == shown) {
      return;
    }
-@@ -1270,7 +1293,7 @@
+@@ -1279,7 +1302,7 @@
      CheckAndReleaseApiResources();
    }
    is_attach_ = false;
@@ -6167,7 +6273,7 @@
    ResetAttachConfig();
    preview_text_.clear();
    preview_cursor_ = 0;
-@@ -1677,7 +1700,7 @@
+@@ -1686,7 +1709,7 @@
      ime_instance.DetachTextInput();
    }
    is_attach_ = false;
@@ -6640,24 +6746,14 @@
      // logic (like TabModalLifetimeHandler) has completed its cleanups.
 --- a/chrome/browser/ui/views/chrome_views_delegate.cc
 +++ b/chrome/browser/ui/views/chrome_views_delegate.cc
-@@ -3,6 +3,37 @@
- // found in the LICENSE file.
+@@ -4,6 +4,28 @@
  
  #include "chrome/browser/ui/views/chrome_views_delegate.h"
-+
+
 +#if BUILDFLAG(IS_OHOS)
 +#include <algorithm>
-+#include "base/json/json_reader.h"
-+#include "chrome/browser/password_manager/chrome_password_manager_client.h"
-+#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
-+#include "components/password_manager/content/browser/content_password_manager_driver.h"
-+#include "components/password_manager/core/browser/password_form.h"
-+#include "components/password_manager/core/browser/password_autofill_manager.h"
-+#include "components/password_manager/core/browser/password_form_cache.h"
-+#include "components/password_manager/core/browser/password_manager_interface.h"
++#include "chrome/browser/ui/ohos/phone_passwords.h"
 +#include "content/public/browser/render_frame_host.h"
-+#include "content/public/browser/weak_document_ptr.h"
-+#include "services/network/public/cpp/is_potentially_trustworthy.h"
 +#include <utility>
 +#include <vector>
 +#include "base/command_line.h"
@@ -6675,108 +6771,17 @@
 +#include "ui/touch_selection/touch_editing_controller.h"
 +#include "ui/views/touchui/touch_selection_menu_runner_views.h"
 +#endif
- 
++
  #include <memory>
  
-@@ -66,7 +97,200 @@
+ #include "base/check_op.h"
+@@ -66,7 +88,107 @@
  
  // ChromeViewsDelegate --------------------------------------------------------
  
 +#if BUILDFLAG(IS_OHOS)
 +namespace {
 +
-+
-+struct PhoneLoginForm {
-+  content::WeakDocumentPtr document;
-+  autofill::FieldRendererId username;
-+  autofill::FieldRendererId password;
-+  autofill::FieldRendererId focused;
-+  GURL action;
-+  gfx::RectF username_bounds;
-+  gfx::RectF password_bounds;
-+};
-+
-+std::optional<PhoneLoginForm> GetPhoneLoginForm(content::WebContents* contents) {
-+  auto* frame = contents->GetFocusedFrame();
-+  if (!frame || !frame->IsActive() || !frame->GetFocusedDOMNodeId() ||
-+      !frame->GetLastCommittedOrigin().IsSameOriginWith(
-+          contents->GetPrimaryMainFrame()->GetLastCommittedOrigin()) ||
-+      !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
-+      !network::IsOriginPotentiallyTrustworthy(frame->GetLastCommittedOrigin()))
-+    return std::nullopt;
-+  auto* client = ChromePasswordManagerClient::FromWebContents(contents);
-+  if (!client || !client->IsFillingEnabled(frame->GetLastCommittedOrigin()))
-+    return std::nullopt;
-+  auto* driver = password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(frame);
-+  if (!driver || !driver->GetPasswordManager())
-+    return std::nullopt;
-+  const autofill::FieldRendererId focused(frame->GetFocusedDOMNodeId().value());
-+  auto* cache = driver->GetPasswordManager()->GetPasswordFormCache();
-+  const auto* form = cache ? cache->GetPasswordForm(driver, focused) : nullptr;
-+  if (!form || !form->password_element_renderer_id || form->new_password_element_renderer_id ||
-+      (focused != form->password_element_renderer_id && focused != form->username_element_renderer_id) ||
-+      !frame->GetLastCommittedOrigin().IsSameOriginWith(form->url) ||
-+      (form->action.is_valid() && !network::IsUrlPotentiallyTrustworthy(form->action)))
-+    return std::nullopt;
-+  auto bounds_for = [&](autofill::FieldRendererId id) {
-+    for (const auto& field : form->form_data.fields()) {
-+      if (field.renderer_id() == id)
-+        return field.bounds();
-+    }
-+    return gfx::RectF();
-+  };
-+  return PhoneLoginForm{frame->GetWeakDocumentPtr(), form->username_element_renderer_id,
-+                        form->password_element_renderer_id, focused, form->action,
-+                        bounds_for(form->username_element_renderer_id), bounds_for(form->password_element_renderer_id)};
-+}
-+
-+bool MatchesPhoneLogin(content::WebContents* tab, const PhoneLoginForm& target) {
-+  const auto current = GetPhoneLoginForm(tab);
-+  auto* frame = target.document.AsRenderFrameHostIfValid();
-+  return frame && current && current->document.AsRenderFrameHostIfValid() == frame &&
-+         current->focused == target.focused && current->username == target.username &&
-+         current->password == target.password && current->action == target.action;
-+}
-+
-+void RequestPhoneVault(content::WebContents* contents, const PhoneLoginForm& target) {
-+  auto* frame = target.document.AsRenderFrameHostIfValid();
-+  if (!frame)
-+    return;
-+  auto rect = [](const gfx::RectF& r) {
-+    return base::DictValue().Set("left", r.x()).Set("top", r.y())
-+        .Set("width", r.width()).Set("height", r.height());
-+  };
-+  auto model = base::DictValue().Set("kind", "credentialFill")
-+      .Set("usernameBounds", rect(target.username_bounds))
-+      .Set("passwordBounds", rect(target.password_bounds))
-+      .Set("origin", frame->GetLastCommittedOrigin().Serialize())
-+      .Set("hasUsername", static_cast<bool>(target.username))
-+      .Set("passwordFocused", target.password == target.focused);
-+  chrome::ShowPhoneSiteDialog(contents, std::move(model), base::BindOnce(
-+      [](base::WeakPtr<content::WebContents> tab, PhoneLoginForm target, const std::string& result) {
-+        if (!tab || result == "dismiss")
-+          return;
-+        auto* frame = target.document.AsRenderFrameHostIfValid();
-+        if (!frame || !MatchesPhoneLogin(tab.get(), target))
-+          return;
-+        auto values = base::JSONReader::ReadDict(result, base::JSON_PARSE_RFC);
-+        const auto* password = values ? values->FindString("password") : nullptr;
-+        const auto* username = values ? values->FindString("username") : nullptr;
-+        if (!password || password->empty() || !username)
-+          return;
-+        auto* driver = password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(frame);
-+        driver->GetPasswordAutofillManager()->FillFromSystemVault(base::BindOnce(
-+            [](base::WeakPtr<content::WebContents> tab, PhoneLoginForm target,
-+               std::u16string username, std::u16string password) {
-+              if (!tab || tab->GetVisibility() != content::Visibility::VISIBLE || !MatchesPhoneLogin(tab.get(), target))
-+                return;
-+              auto* driver = password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
-+                  target.document.AsRenderFrameHostIfValid());
-+              driver->FillSuggestionById(target.username, target.password, username, password,
-+                  autofill::mojom::AutofillSuggestionTriggerSource::kManualFallbackPasswords);
-+            }, tab, target, base::UTF8ToUTF16(*username), base::UTF8ToUTF16(*password)));
-+      }, contents->GetWeakPtr(), target));
-+}
 +
 +// Keep Blink's selection and handles. ArkUI presents the commands supplied by
 +// the active selection client, including selections inside child frames.
@@ -6825,7 +6830,7 @@
 +                                         command == Command::kPaste ? "paste" : command == Command::kSelectAll ? "all" : "select")
 +                                    .Set("label", base::UTF16ToUTF8(gfx::RemoveAccelerator(l10n_util::GetStringUTF16(label)))));
 +    }
-+    const auto login = GetPhoneLoginForm(contents);
++    auto login = chrome::GetPhoneVaultAction(contents);
 +    auto* frame = contents->GetFocusedFrame();
 +    const bool copyable = client->IsCommandIdEnabled(std::to_underlying(Command::kCopy), can_paste) &&
 +                          frame && !frame->IsFocusedElementPasswordLike();
@@ -6833,7 +6838,7 @@
 +    if (items.empty() && !login)
 +      return;
 +    auto model = base::DictValue().Set("kind", "textSelection")
-+        .Set("hasLoginForm", login.has_value())
++        .Set("hasLoginForm", static_cast<bool>(login))
 +        .Set("selectedText", base::UTF16ToUTF8(selected))
 +        .Set("anchorWidth", std::clamp(anchor.width() * 100.0 / bounds.width(), 0., 100.))
 +        .Set("anchorX", std::clamp((anchor.CenterPoint().x() - bounds.x()) * 100.0 / bounds.width(), 0., 100.))
@@ -6843,17 +6848,16 @@
 +    contents_ = contents->GetWeakPtr();
 +    id_ = chrome::ShowPhoneSiteDialog(contents, std::move(model),
 +        base::BindOnce(&PhoneTouchMenuRunner::OnChoice, callbacks_.GetWeakPtr(),
-+                       client, std::move(offered), can_paste, login));
++                       client, std::move(offered), can_paste, std::move(login)));
 +  }
 +
 +  void OnChoice(base::WeakPtr<ui::TouchSelectionMenuClient> client,
-+                std::vector<int> offered, bool can_paste, std::optional<PhoneLoginForm> login,
++                std::vector<int> offered, bool can_paste, base::OnceClosure login,
 +                const std::string& choice) {
 +    id_ = 0;
 +    auto contents = std::exchange(contents_, {});
 +    if (choice == "vault" && contents && login) {
-+      if (MatchesPhoneLogin(contents.get(), *login))
-+        RequestPhoneVault(contents.get(), *login);
++      std::move(login).Run();
 +      return;
 +    }
 +    int command;
@@ -7296,3 +7300,1091 @@
 
  #if BUILDFLAG(IS_ANDROID)
    settings->SetAllowCustomScrollbarInMainFrame(false);
+--- a/chrome/browser/ui/ohos/BUILD.gn
++++ b/chrome/browser/ui/ohos/BUILD.gn
+@@ -18,3 +18,12 @@
+     "//ui/ozone",
+   ]
+ }
++
++source_set("phone_theme_colors") {
++  sources = [
++    "phone_theme_colors.cc",
++    "phone_theme_colors.h",
++  ]
++  public_deps = [ "//base" ]
++  deps = [ "//third_party/material_color_utilities" ]
++}
+--- /dev/null
++++ b/chrome/browser/ui/ohos/phone_theme_colors.cc
+@@ -0,0 +1,96 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/ohos/phone_theme_colors.h"
++
++#include <cstdint>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/strings/stringprintf.h"
++#include "cpp/cam/hct.h"
++#include "cpp/palettes/tones.h"
++#include "cpp/quantize/celebi.h"
++#include "cpp/score/score.h"
++
++namespace chrome {
++namespace {
++
++using material_color_utilities::Argb;
++using material_color_utilities::Hct;
++using material_color_utilities::TonalPalette;
++
++std::string Hex(Argb color) {
++  return base::StringPrintf("#%06X", color & 0xFFFFFFu);
++}
++
++// Use SchemeContent's neutral and primary palettes. The normal toolbar and
++// the selected tab (including its two shoulders) share a single surface.
++base::DictValue Surfaces(const Hct& seed, bool dark) {
++  const double hue = seed.get_hue();
++  const double chroma = seed.get_chroma();
++  const TonalPalette neutral(hue, chroma / 8.0);
++  const TonalPalette variant(hue, chroma / 8.0 + 4.0);
++  const TonalPalette primary(hue, chroma);
++  base::DictValue colors;
++  colors.Set("toolbar", Hex(neutral.get(dark ? 10 : 98)));
++  colors.Set("field", Hex(neutral.get(dark ? 22 : 92)));
++  colors.Set("ink", Hex(neutral.get(dark ? 90 : 10)));
++  colors.Set("subtle", Hex(variant.get(dark ? 80 : 30)));
++  colors.Set("accent", Hex(primary.get(dark ? 80 : 40)));
++  colors.Set("onAccent", Hex(primary.get(dark ? 20 : 100)));
++  colors.Set("container", Hex(primary.get(dark ? 30 : 90)));
++  colors.Set("onContainer", Hex(primary.get(dark ? 90 : 10)));
++  colors.Set("outline", Hex(variant.get(dark ? 60 : 50)));
++  colors.Set("outlineVariant", Hex(variant.get(dark ? 30 : 80)));
++  colors.Set("surface", Hex(neutral.get(dark ? 6 : 98)));
++  colors.Set("surfaceLow", Hex(neutral.get(dark ? 10 : 96)));
++  colors.Set("surfaceContainer", Hex(neutral.get(dark ? 12 : 94)));
++  colors.Set("surfaceHigh", Hex(neutral.get(dark ? 17 : 92)));
++  colors.Set("surfaceHighest", Hex(neutral.get(dark ? 22 : 90)));
++  colors.Set("disabled", Hex(neutral.get(dark ? 53 : 57)));
++  return colors;
++}
++
++}  // namespace
++
++base::DictValue PhoneColorsFromSeeds(uint32_t light, uint32_t dark) {
++  base::DictValue result;
++  result.Set("light", Surfaces(Hct(light | 0xff000000u), false));
++  result.Set("dark", Surfaces(Hct(dark | 0xff000000u), true));
++  return result;
++}
++
++base::DictValue ExtractPhoneThemeColors(const std::string& rgba) {
++  constexpr size_t kMaxBytes = 100 * 100 * 4;
++  if (rgba.size() > ((kMaxBytes + 2) / 3) * 4) {
++    return {};
++  }
++  auto bytes = base::Base64Decode(rgba);
++  if (!bytes || bytes->size() > kMaxBytes || bytes->size() % 4 != 0) {
++    return {};
++  }
++  std::vector<Argb> pixels;
++  pixels.reserve(bytes->size() / 4);
++  for (size_t i = 0; i < bytes->size(); i += 4) {
++    if ((*bytes)[i + 3] == 255) {
++      pixels.push_back(0xff000000u | ((*bytes)[i] << 16) |
++                       ((*bytes)[i + 1] << 8) | (*bytes)[i + 2]);
++    }
++  }
++  if (pixels.empty()) {
++    return {};
++  }
++  // Material DynamicColorsOptions.setContentBasedSource(Bitmap) uses
++  // Celebi (128 swatches) and the highest-ranked Material Score suggestion.
++  const auto quantized = material_color_utilities::QuantizeCelebi(pixels, 128);
++  const auto colors =
++      material_color_utilities::RankedSuggestions(quantized.color_to_count);
++  if (colors.empty()) {
++    return {};
++  }
++  return PhoneColorsFromSeeds(colors.front(), colors.front());
++}
++
++}  // namespace chrome
+--- /dev/null
++++ b/chrome/browser/ui/ohos/phone_theme_colors.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_OHOS_PHONE_THEME_COLORS_H_
++#define CHROME_BROWSER_UI_OHOS_PHONE_THEME_COLORS_H_
++
++#include <cstdint>
++#include <string>
++
++#include "base/values.h"
++
++namespace chrome {
++
++// Chrome color presets supply separate primary colors for the two modes.
++base::DictValue PhoneColorsFromSeeds(uint32_t light, uint32_t dark);
++
++// Runs off the UI thread. Only the wallpaper's downsampled pixels are input.
++base::DictValue ExtractPhoneThemeColors(const std::string& rgba);
++
++}  // namespace chrome
++
++#endif  // CHROME_BROWSER_UI_OHOS_PHONE_THEME_COLORS_H_
+--- a/third_party/blink/renderer/platform/media/video_frame_compositor.cc
++++ b/third_party/blink/renderer/platform/media/video_frame_compositor.cc
+@@ -6,6 +6,7 @@
+
+ #include <memory>
+
++#include "base/logging.h"
+ #include "base/synchronization/waitable_event.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -181,6 +182,16 @@
+   TRACE_EVENT1("media", "VideoFrameCompositor::SetCurrentFrame", "frame",
+                frame->AsHumanReadableString());
+   current_frame_lock_.AssertAcquired();
++  // Log the decoded signal, independently of the output surface. Never log
++  // the page URL, video title or frame data.
++  if (frame && (!current_frame_ ||
++                current_frame_->ColorSpace() != frame->ColorSpace() ||
++                current_frame_->format() != frame->format())) {
++    LOG(INFO) << "[OHOS HDR] video_hdr=" << frame->ColorSpace().IsHDR()
++              << " transfer="
++              << static_cast<int>(frame->ColorSpace().GetTransferID())
++              << " format=" << media::VideoPixelFormatToString(frame->format());
++  }
+   current_frame_ = std::move(frame);
+   last_presentation_time_ = tick_clock_->NowTicks();
+   last_expected_display_time_ = expected_display_time;
+--- a/ui/ozone/platform/ohos/host/ohos_event_source_base.cc
++++ b/ui/ozone/platform/ohos/host/ohos_event_source_base.cc
+@@ -29,6 +29,9 @@
+
+ #include "ui/ozone/platform/ohos/host/ohos_event_source_base.h"
+
++#include <cmath>
++
++#include "base/command_line.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "ui/events/base_event_utils.h"
+@@ -103,6 +106,73 @@
+   UpdateSwitchState(key_flags, KEYCODE_NUM_LOCK, EF_NUM_LOCK_ON);
+ }
+
++// OHOS also forwards the swipe that reveals the transient status bar to
++// the XComponent. Keep taps and horizontal drags, but never let a player
++// start dragging its fullscreen surface with the system bar.
++bool OhosEventSourceBase::FilterSystemBarGesture(
++    gfx::AcceleratedWidget widget,
++    OhosWindow* target,
++    const TouchEvent& touch) {
++  const int32_t id = touch.pointer_details().id;
++  if (touch.type() == EventType::kTouchPressed) {
++    if (top_edge_touch_ && top_edge_touch_->id != id) {
++      // Give multi-finger gestures to the page unless already cancelled.
++      if (!top_edge_touch_->cancelled)
++        top_edge_touch_.reset();
++      return false;
++    }
++    top_edge_touch_.reset();
++    if (active_touch_id_ < 0 &&
++        touch.pointer_details().pointer_type == EventPointerType::kTouch &&
++        target->GetPlatformWindowState() == PlatformWindowState::kFullScreen &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      constexpr float kTopEdgeDip = 40.f;
++      constexpr float kSlopDip = 5.f;
++      const int width = target->GetBoundsInDIP().width();
++      if (width > 0) {
++        const float scale = static_cast<float>(target->GetBoundsInPixels().width()) /
++                            width;
++        if (cursor_screen_point_.y() < kTopEdgeDip * scale) {
++          top_edge_touch_ = TopEdgeTouch{widget, id, touch.location_f(),
++                                         kSlopDip * scale};
++        }
++      }
++    }
++    return false;
++  }
++  if (!top_edge_touch_ || top_edge_touch_->widget != widget ||
++      top_edge_touch_->id != id) {
++    return false;
++  }
++  auto& edge = *top_edge_touch_;
++  if (touch.type() != EventType::kTouchMoved) {
++    const bool consumed = edge.cancelled;
++    top_edge_touch_.reset();
++    return consumed;
++  }
++  if (edge.cancelled)
++    return true;
++
++  const auto delta = touch.location_f() - edge.start;
++  const float dx = std::abs(delta.x());
++  if (dx < edge.slop && std::abs(delta.y()) < edge.slop)
++    return true;
++  if (delta.y() <= dx) {
++    top_edge_touch_.reset();
++    return false;
++  }
++
++  edge.cancelled = true;
++  if (active_touch_id_ == id)
++    active_touch_id_ = -1;
++  TouchEvent cancel(EventType::kTouchCancelled, edge.start, edge.start,
++                    touch.time_stamp(), touch.pointer_details(), touch.flags());
++  cancel.set_display_id(touch.display_id());
++  Event::DispatcherApi(&cancel).set_target(target);
++  DispatchEvent(&cancel);
++  return true;
++}
++
+ void OhosEventSourceBase::SetTargetAndDispatchEvent(
+     const gfx::AcceleratedWidget widget_id,
+     Event& event) {
+@@ -112,6 +182,8 @@
+     return;
+   }
+   if (event.IsTouchEvent()) {
++    if (FilterSystemBarGesture(widget_id, target, *event.AsTouchEvent()))
++      return;
+     const int32_t touch_id = event.AsTouchEvent()->pointer_details().id;
+     if (event.type() == EventType::kTouchPressed && active_touch_id_ < 0) {
+       active_touch_id_ = touch_id;
+--- a/ui/ozone/platform/ohos/host/ohos_event_source_base.h
++++ b/ui/ozone/platform/ohos/host/ohos_event_source_base.h
+@@ -30,6 +30,8 @@
+ #ifndef UI_OZONE_PLATFORM_OHOS_HOST_OHOS_EVENT_SOURCE_BASE_H_
+ #define UI_OZONE_PLATFORM_OHOS_HOST_OHOS_EVENT_SOURCE_BASE_H_
+
++#include <optional>
++
+ #include "base/memory/raw_ptr.h"
+ #include "ohos/adapter/drag_drop/drag_drop_common.h"
+ #include "ui/events/event.h"
+@@ -109,6 +111,19 @@
+   int32_t active_touch_id_ = -1;
+   const raw_ptr<OhosWindowManager> window_manager_;
+   const raw_ptr<OhosWindowDragManager> window_drag_manager_;
++
++ private:
++  struct TopEdgeTouch {
++    gfx::AcceleratedWidget widget;
++    int32_t id;
++    gfx::PointF start;
++    float slop;
++    bool cancelled = false;
++  };
++  bool FilterSystemBarGesture(gfx::AcceleratedWidget widget,
++                              OhosWindow* target,
++                              const TouchEvent& touch);
++  std::optional<TopEdgeTouch> top_edge_touch_;
+ };
+ }  // namespace ui
+ #endif  // UI_OZONE_PLATFORM_OHOS_HOST_OHOS_EVENT_SOURCE_BASE_H_
+--- a/ui/ozone/platform/ohos/host/ohos_toplevel_window.cc
++++ b/ui/ozone/platform/ohos/host/ohos_toplevel_window.cc
+@@ -37,6 +37,7 @@
+
+ #include <string>
+
++#include "base/command_line.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "ohos/adapter/browser/browser_adapter.h"
+ #include "ohos/adapter/device_info/device_info.h"
+@@ -133,7 +134,10 @@
+     new_state = previous_state_;
+   }
+
+-  SetWindowState(new_state);
++  // Keep DOM fullscreen within the current phone window. ArkUI owns system
++  // bars and the viewport; a desktop maximize/restore would leave split view.
++  SetWindowState(new_state, !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                                "ohos-phone-ui"));
+ }
+
+ void OhosToplevelWindow::Maximize() {
+--- a/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc
++++ b/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc
+@@ -50,6 +50,7 @@
+ #include "content/public/browser/url_loader_throttles.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
++#include "content/public/common/ohos_phone_user_agent.h"
+ #include "content/public/common/content_constants.h"
+ #include "net/cookies/site_for_cookies.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+@@ -115,7 +116,8 @@
+       }
+     }
+   }
+-  return embedder_support::GetUserAgent();
++  return content::ohos_phone::UserAgentForUrl(
++      request_url, embedder_support::GetUserAgent());
+ }
+
+ // Used for StateTransitions matching.
+--- a/content/browser/preloading/prefetch/prefetch_resource_request_utils.cc
++++ b/content/browser/preloading/prefetch/prefetch_resource_request_utils.cc
+@@ -23,6 +23,7 @@
+ #include "content/public/browser/frame_accept_header.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
++#include "content/public/common/ohos_phone_user_agent.h"
+ #include "content/public/common/content_features.h"
+ #include "services/network/public/cpp/client_hints.h"
+ #include "services/network/public/cpp/http_request_headers_update_params.h"
+@@ -256,6 +257,14 @@
+     const GURL& request_url,
+     const PrefetchRequest& prefetch_request) {
+   if (!ShouldApplyUserAgentOverride(request_url, prefetch_request)) {
++#if BUILDFLAG(IS_OHOS)
++    if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      request_headers.SetHeader(
++          net::HttpRequestHeaders::kUserAgent,
++          ohos_phone::UserAgentForUrl(request_url,
++                                      GetContentClient()->browser()->GetUserAgent()));
++    }
++#endif
+     return;
+   }
+   WebContents* referring_web_contents =
+@@ -560,9 +569,12 @@
+
+   // ------------------------------------------------------------------------
+   // [3] WebContents override (`User-Agent`):
+-  // TODO(crbug.com/441612842): Support User-Agent overrides, which is applied
+-  // for the initial request by
+-  // `MaybeApplyOverrideForWebContentsUserAgentHeader()`.
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    MaybeApplyOverrideForWebContentsUserAgentHeader(
++        headers_update_params.modified_headers, request_url, prefetch_request);
++  }
++#endif
+
+   // ------------------------------------------------------------------------
+   // [2] Client Hints:
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -150,6 +150,7 @@
+ #include "content/public/browser/tracing_support.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/weak_document_ptr.h"
++#include "content/public/common/ohos_phone_user_agent.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/content_switches.h"
+@@ -418,8 +419,18 @@
+   // https://w3c.github.io/webappsec/specs/upgrade/#feature-detect
+   headers->SetHeaderIfMissing("Upgrade-Insecure-Requests", "1");
+
+-  headers->SetHeaderIfMissing(net::HttpRequestHeaders::kUserAgent,
+-                              ComputeUserAgentValue(user_agent_override));
++#if BUILDFLAG(IS_OHOS)
++  // A renderer-initiated navigation may carry the previous document's UA.
++  // Re-evaluate it for the destination before sending the first request.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    headers->SetHeader(net::HttpRequestHeaders::kUserAgent,
++                       ComputeUserAgentValue(user_agent_override));
++  } else
++#endif
++  {
++    headers->SetHeaderIfMissing(net::HttpRequestHeaders::kUserAgent,
++                                ComputeUserAgentValue(user_agent_override));
++  }
+
+   if (!render_prefs.enable_referrers) {
+     *referrer =
+@@ -11798,6 +11809,14 @@
+ }
+
+ std::string NavigationRequest::GetUserAgentOverride() {
++#if BUILDFLAG(IS_OHOS)
++  // This is recomputed on each redirect. A requested desktop site wins.
++  if (!is_overriding_user_agent() &&
++      ohos_phone::NeedsCompatibilityToken(common_params_->url)) {
++    return ohos_phone::WithCompatibilityToken(
++        GetContentClient()->browser()->GetUserAgent());
++  }
++#endif
+   return is_overriding_user_agent()
+              ? frame_tree_node_->navigator()
+                    .GetDelegate()
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4013,6 +4013,11 @@
+       switches::kUseCmdDecoder,
+       switches::kUseFakeCodecForPeerConnection,
+       switches::kUseFakeUIForMediaStream,
++#if BUILDFLAG(IS_OHOS)
++      "ohos-phone-ui",
++      "ohos-phone-version",
++      "ohos-phone-ua-hosts",
++#endif
+       embedder_support::kUseMobileUserAgent,
+       switches::kVideoCaptureUseGpuMemoryBuffer,
+       switches::kVideoThreads,
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -61,6 +61,7 @@
+ #include "content/public/browser/page_navigator.h"
+ #include "content/public/browser/service_worker_context.h"
+ #include "content/public/browser/service_worker_external_request_result.h"
++#include "content/public/common/ohos_phone_user_agent.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/result_codes.h"
+@@ -2822,7 +2823,8 @@
+       outside_fetch_client_settings_object_.Clone();
+
+   ContentBrowserClient* browser_client = GetContentClient()->browser();
+-  params->user_agent = browser_client->GetUserAgent();
++  params->user_agent = ohos_phone::UserAgentForUrl(
++      script_url_, browser_client->GetUserAgent());
+   params->ua_metadata = browser_client->GetUserAgentMetadata();
+   params->is_installed = IsInstalled(status_);
+   params->script_url_to_skip_throttling = updated_script_url_;
+--- a/content/browser/worker_host/shared_worker_host.cc
++++ b/content/browser/worker_host/shared_worker_host.cc
+@@ -45,6 +45,7 @@
+ #include "content/public/browser/service_worker_context.h"
+ #include "content/public/browser/site_isolation_policy.h"
+ #include "content/public/browser/weak_document_ptr.h"
++#include "content/public/common/ohos_phone_user_agent.h"
+ #include "content/public/common/child_process_id_util.h"
+ #include "content/public/common/content_client.h"
+ #include "net/base/isolation_info.h"
+@@ -512,7 +513,8 @@
+       instance_.worker_storage_key().origin(),
+       creator_policy_container_host_ &&
+           creator_policy_container_host_->policies().is_web_secure_context,
+-      GetContentClient()->browser()->GetUserAgent(),
++      ohos_phone::UserAgentForUrl(instance_.url(),
++                                  GetContentClient()->browser()->GetUserAgent()),
+       GetContentClient()->browser()->GetUserAgentMetadata(),
+       devtools_handle_->pause_on_start(), devtools_handle_->dev_tools_token(),
+       std::move(renderer_preferences), std::move(preference_watcher_receiver),
+--- /dev/null
++++ b/content/public/common/ohos_phone_user_agent.h
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_PUBLIC_COMMON_OHOS_PHONE_USER_AGENT_H_
++#define CONTENT_PUBLIC_COMMON_OHOS_PHONE_USER_AGENT_H_
++
++#include <algorithm>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_split.h"
++#include "url/gurl.h"
++
++namespace content::ohos_phone {
++
++// The ArkUI shell supplies the same exact hosts to Chromium and ArkWeb.
++// Match a parsed destination, never a substring, referrer or previous tab URL.
++inline bool NeedsCompatibilityToken(const GURL& url) {
++  static const base::NoDestructor<std::vector<std::string>> hosts(
++      base::SplitString(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++                            "ohos-phone-ua-hosts"),
++                        ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY));
++  return url.SchemeIsHTTPOrHTTPS() && std::ranges::contains(*hosts, url.host());
++}
++
++// Keep the native platform in both the UA and Client Hints. Only the legacy
++// OS field needs a compatibility token for these mobile search pages.
++inline std::string WithCompatibilityToken(std::string agent) {
++  if (agent.starts_with("Mozilla/5.0 (Phone; OpenHarmony ")) {
++    const auto end = agent.find(')');
++    if (end != std::string::npos && agent.find("; Android ") == std::string::npos)
++      agent.insert(end, "; Android 10");
++  }
++  return agent;
++}
++
++inline std::string UserAgentForUrl(const GURL& url, std::string agent) {
++  if (NeedsCompatibilityToken(url))
++    return WithCompatibilityToken(std::move(agent));
++  return agent;
++}
++
++}  // namespace content::ohos_phone
++
++#endif  // CONTENT_PUBLIC_COMMON_OHOS_PHONE_USER_AGENT_H_
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -71,6 +71,7 @@
+ #include "content/common/renderer_host.mojom.h"
+ #include "content/common/web_package/signed_exchange_utils.h"
+ #include "content/common/web_ui_loading_util.h"
++#include "content/public/common/ohos_phone_user_agent.h"
+ #include "content/public/common/bindings_policy.h"
+ #include "content/public/common/content_constants.h"
+ #include "content/public/common/content_features.h"
+@@ -5041,6 +5042,15 @@
+                                    .user_agent_override.ua_string_override);
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  // Scope the identity to the document, including back/forward cache restores.
++  // Blink uses this for navigator.userAgent and the document's subresources.
++  const auto* loader = frame_ ? frame_->GetDocumentLoader() : nullptr;
++  if (loader && ohos_phone::NeedsCompatibilityToken(loader->GetUrl())) {
++    return WebString::FromUtf8(ohos_phone::WithCompatibilityToken(
++        RenderThread::Get()->GetUserAgent().Utf8()));
++  }
++#endif
+   return blink::WebString();
+ }
+
+@@ -5052,4 +5062,9 @@
+         .user_agent_override.ua_metadata_override;
+   }
++#if BUILDFLAG(IS_OHOS)
++  const auto* loader = frame_ ? frame_->GetDocumentLoader() : nullptr;
++  if (loader && ohos_phone::NeedsCompatibilityToken(loader->GetUrl()))
++    return RenderThread::Get()->GetUserAgentMetadata();
++#endif
+   return std::nullopt;
+ }
+--- a/chrome/browser/password_manager/chrome_password_manager_client.cc
++++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
+@@ -12,6 +12,14 @@
+
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
++#if BUILDFLAG(IS_OHOS)
++#include "base/json/json_reader.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "components/password_manager/core/browser/password_string.h"
++#include "chrome/browser/ui/ohos/phone_passwords.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "services/network/public/cpp/is_potentially_trustworthy.h"
++#endif
+ #include "base/containers/map_util.h"
+ #include "base/containers/span.h"
+ #include "base/containers/to_vector.h"
+@@ -392,6 +400,77 @@
+   if (!CanShowBubbleOnURL(web_contents()->GetLastCommittedURL())) {
+     return false;
+   }
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    const auto& pending = form_to_save->GetPendingCredentials();
++    const auto origin = url::Origin::Create(pending.url);
++    if (form_to_save->IsBlocklisted() || !pending.url.SchemeIsHTTPOrHTTPS() ||
++        !network::IsOriginPotentiallyTrustworthy(origin) ||
++        !IsSavingAndFillingEnabled(origin, pending.url))
++      return false;
++    using Store = password_manager::PasswordForm::Store;
++    const auto destination = form_to_save->GetPasswordStoreForSaving(pending);
++    const bool account = (destination & Store::kAccountStore) != Store::kNotSet;
++    // Use the Android message strings. Only the form manager retains the
++    // submitted password. The optional editor may supply a replacement.
++    const bool multiple = update_password && form_to_save->GetBestMatches().size() > 1;
++    auto model = base::DictValue()
++        .Set("kind", "passwordSave")
++        .Set("origin", origin.Serialize())
++        .Set("username", base::UTF16ToUTF8(pending.username_value))
++        .Set("update", update_password)
++        .Set("multiple", multiple)
++        .Set("title", base::UTF16ToUTF8(l10n_util::GetStringUTF16(
++             update_password ? IDS_UPDATE_PASSWORD : IDS_SAVE_PASSWORD)))
++        .Set("body", account ? base::UTF16ToUTF8(l10n_util::GetStringFUTF16(
++             update_password ? IDS_PASSWORD_MANAGER_UPDATE_PASSWORD_SIGNED_IN_MESSAGE_DESCRIPTION
++                             : IDS_PASSWORD_MANAGER_SAVE_PASSWORD_SIGNED_IN_MESSAGE_DESCRIPTION,
++             u"{ACCOUNT}")) : "此设备上的密码管理工具")
++        .Set("positive", base::UTF16ToUTF8(l10n_util::GetStringUTF16(
++             update_password ? IDS_PASSWORD_MANAGER_UPDATE_BUTTON :
++                               IDS_PASSWORD_MANAGER_SAVE_BUTTON)));
++    return chrome::ShowPhoneSiteDialog(web_contents(), std::move(model), base::BindOnce(
++        [](content::WeakDocumentPtr document,
++           std::unique_ptr<password_manager::PasswordFormManagerForUI> form,
++           bool update, const std::string& choice) {
++          auto* frame = document.AsRenderFrameHostIfValid();
++          if (!frame || !frame->IsActive())
++            return;
++          auto* tab = content::WebContents::FromRenderFrameHost(frame);
++          auto* client = ChromePasswordManagerClient::FromWebContents(tab);
++          const GURL& url = form->GetPendingCredentials().url;
++          if (!client || tab->GetVisibility() != content::Visibility::VISIBLE ||
++              !client->IsSavingAndFillingEnabled(url::Origin::Create(url), url)) {
++            return;
++          }
++          if (choice == "never" && !update) {
++            form->Blocklist();
++            return;
++          }
++          if (choice == "allow") {
++            form->Save();
++            return;
++          }
++          if (choice.starts_with("{")) {
++            auto edit = base::JSONReader::ReadDict(choice, base::JSON_PARSE_RFC);
++            const auto* name = edit ? edit->FindString("username") : nullptr;
++            const auto* replacement = edit ? edit->FindString("replacement") : nullptr;
++            if (name && replacement) {
++              auto username = base::UTF8ToUTF16(*name);
++              if (username != form->GetPendingCredentials().username_value)
++                form->OnUpdateUsernameFromPrompt(username);
++              if (!replacement->empty())
++                form->OnUpdatePasswordFromPrompt(password_manager::PasswordString(
++                    base::UTF8ToUTF16(*replacement)));
++              form->Save();
++              return;
++            }
++          }
++          form->OnNoInteraction(update);
++        }, web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
++           std::move(form_to_save), update_password)) != 0;
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   if (form_to_save->IsBlocklisted()) {
+     autofill::LogManager* log_manager = GetCurrentLogManager();
+@@ -437,6 +516,10 @@
+     std::unique_ptr<password_manager::PasswordFormManagerForUI> form_to_save,
+     bool has_generated_password,
+     bool is_update) {
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return;
++#endif
+ #if !BUILDFLAG(IS_ANDROID)
+   if (!CanShowBubbleOnURL(web_contents()->GetLastCommittedURL())) {
+     return;
+@@ -473,6 +556,10 @@
+     PasswordManagerDriver* driver,
+     autofill::FieldRendererId focused_field_id,
+     autofill::mojom::FocusedFieldType focused_field_type) {
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    chrome::PhonePasswordFocusChanged(web_contents(), static_cast<bool>(focused_field_id));
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   // If there was a timer waiting for passkeys before showing a bottom sheet,
+   // cancel it because the original element is no longer focused.
+@@ -933,6 +1020,10 @@
+     const url::Origin& origin,
+     base::span<const password_manager::StoredCredential> federated_matches,
+     bool was_autofilled_on_pageload) {
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    chrome::RefreshPhonePasswordBar(web_contents());
++#endif
+ #if !BUILDFLAG(IS_ANDROID)
+   PasswordsClientUIDelegate* manage_passwords_ui_controller =
+       PasswordsClientUIDelegateFromWebContents(web_contents());
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
++#if BUILDFLAG(IS_OHOS)
++#include <algorithm>
++#include "chrome/browser/ui/ohos/phone_passwords.h"
++#endif
+
+ #include <utility>
+
+@@ -1503,6 +1507,29 @@
+     return;
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  if (delegate &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    // A previously submitted username can also produce a desktop form-history
++    // popup. Replace it only for the login field served by the phone accessory.
++    const auto product = delegate->GetMainFillingProduct();
++    const bool login_popup = product == FillingProduct::kAutocomplete ||
++        (product == FillingProduct::kPassword &&
++         std::ranges::any_of(open_args.suggestions, [](const Suggestion& item) {
++           return item.type == SuggestionType::kPasswordEntry ||
++                  item.type == SuggestionType::kAccountStoragePasswordEntry;
++         }));
++    if (login_popup &&
++        std::ranges::none_of(open_args.suggestions, [](const Suggestion& item) {
++          return item.type == SuggestionType::kWebauthnCredential ||
++                 item.type == SuggestionType::kWebauthnPasskeyQrCode ||
++                 item.type == SuggestionType::kWebauthnSignInWithAnotherDevice;
++        }) &&
++        chrome::RefreshPhonePasswordBar(web_contents())) {
++      return;
++    }
++  }
++#endif
+   // Convert element_bounds to be in screen space.
+   const gfx::Rect client_area = web_contents()->GetContainerBounds();
+   const gfx::RectF element_bounds_in_screen_space =
+--- /dev/null
++++ b/chrome/browser/ui/ohos/phone_passwords.h
+@@ -0,0 +1,14 @@
++#ifndef CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
++#define CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
++
++#include "base/functional/callback.h"
++
++namespace content {
++class WebContents;
++}
++namespace chrome {
++base::OnceClosure GetPhoneVaultAction(content::WebContents* contents);
++void PhonePasswordFocusChanged(content::WebContents* contents, bool focused);
++bool RefreshPhonePasswordBar(content::WebContents* contents);
++}  // namespace chrome
++#endif
+--- /dev/null
++++ b/chrome/browser/ui/ohos/phone_passwords.cc
+@@ -0,0 +1,333 @@
++#include "chrome/browser/ui/ohos/phone_passwords.h"
++
++#include <optional>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/supports_user_data.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/password_manager/chrome_password_manager_client.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
++#include "components/password_manager/content/browser/content_password_manager_driver.h"
++#include "components/password_manager/core/browser/password_autofill_manager.h"
++#include "components/password_manager/core/browser/password_form.h"
++#include "components/password_manager/core/browser/password_form_cache.h"
++#include "components/password_manager/core/browser/password_form_manager.h"
++#include "components/password_manager/core/browser/password_manager_interface.h"
++#include "components/password_manager/core/browser/password_store/stored_credential.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/web_contents.h"
++#include "services/network/public/cpp/is_potentially_trustworthy.h"
++
++namespace chrome {
++namespace {
++
++struct PhoneLoginForm {
++  content::WeakDocumentPtr document;
++  autofill::FieldRendererId username;
++  autofill::FieldRendererId password;
++  autofill::FieldRendererId focused;
++  GURL action;
++  gfx::RectF username_bounds;
++  gfx::RectF password_bounds;
++};
++
++std::optional<PhoneLoginForm> GetPhoneLoginForm(
++    content::WebContents* contents) {
++  if (contents->GetVisibility() != content::Visibility::VISIBLE ||
++      contents->GetBrowserContext()->IsOffTheRecord())
++    return std::nullopt;
++  auto* frame = contents->GetFocusedFrame();
++  if (!frame || !frame->IsActive() || !frame->GetFocusedDOMNodeId() ||
++      !frame->GetLastCommittedOrigin().IsSameOriginWith(
++          contents->GetPrimaryMainFrame()->GetLastCommittedOrigin()) ||
++      !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
++      !network::IsOriginPotentiallyTrustworthy(frame->GetLastCommittedOrigin()))
++    return std::nullopt;
++  auto* client = ChromePasswordManagerClient::FromWebContents(contents);
++  if (!client || !client->IsFillingEnabled(frame->GetLastCommittedOrigin()))
++    return std::nullopt;
++  auto* driver =
++      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
++          frame);
++  if (!driver || !driver->GetPasswordManager())
++    return std::nullopt;
++  const autofill::FieldRendererId focused(frame->GetFocusedDOMNodeId().value());
++  auto* cache = driver->GetPasswordManager()->GetPasswordFormCache();
++  const auto* form = cache ? cache->GetPasswordForm(driver, focused) : nullptr;
++  if (!form || !form->password_element_renderer_id ||
++      form->new_password_element_renderer_id ||
++      (focused != form->password_element_renderer_id &&
++       focused != form->username_element_renderer_id) ||
++      !frame->GetLastCommittedOrigin().IsSameOriginWith(form->url) ||
++      (form->action.is_valid() &&
++       !network::IsUrlPotentiallyTrustworthy(form->action)))
++    return std::nullopt;
++  auto bounds_for = [&](autofill::FieldRendererId id) {
++    for (const auto& field : form->form_data.fields()) {
++      if (field.renderer_id() == id)
++        return field.bounds();
++    }
++    return gfx::RectF();
++  };
++  return PhoneLoginForm{frame->GetWeakDocumentPtr(),
++                        form->username_element_renderer_id,
++                        form->password_element_renderer_id,
++                        focused,
++                        form->action,
++                        bounds_for(form->username_element_renderer_id),
++                        bounds_for(form->password_element_renderer_id)};
++}
++
++bool MatchesPhoneLogin(content::WebContents* tab,
++                       const PhoneLoginForm& target) {
++  const auto current = GetPhoneLoginForm(tab);
++  auto* frame = target.document.AsRenderFrameHostIfValid();
++  return frame && current &&
++         current->document.AsRenderFrameHostIfValid() == frame &&
++         current->focused == target.focused &&
++         current->username == target.username &&
++         current->password == target.password &&
++         current->action == target.action;
++}
++
++base::DictValue VaultModel(const PhoneLoginForm& target, const char* kind) {
++  auto* frame = target.document.AsRenderFrameHostIfValid();
++  auto rect = [](const gfx::RectF& r) {
++    return base::DictValue()
++        .Set("left", r.x())
++        .Set("top", r.y())
++        .Set("width", r.width())
++        .Set("height", r.height());
++  };
++  return base::DictValue()
++      .Set("kind", kind)
++      .Set("usernameBounds", rect(target.username_bounds))
++      .Set("passwordBounds", rect(target.password_bounds))
++      .Set("origin", frame->GetLastCommittedOrigin().Serialize())
++      .Set("hasUsername", static_cast<bool>(target.username))
++      .Set("passwordFocused", target.password == target.focused);
++}
++
++void AcceptVault(base::WeakPtr<content::WebContents> tab,
++                 PhoneLoginForm target,
++                 const std::string& result) {
++  if (!tab || result == "dismiss")
++    return;
++  auto* frame = target.document.AsRenderFrameHostIfValid();
++  if (!frame || !MatchesPhoneLogin(tab.get(), target))
++    return;
++  auto values = base::JSONReader::ReadDict(result, base::JSON_PARSE_RFC);
++  const auto* password = values ? values->FindString("password") : nullptr;
++  const auto* username = values ? values->FindString("username") : nullptr;
++  if (!password || password->empty() || !username)
++    return;
++  auto* driver =
++      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
++          frame);
++  driver->GetPasswordAutofillManager()->FillFromSystemVault(base::BindOnce(
++      [](base::WeakPtr<content::WebContents> tab, PhoneLoginForm target,
++         std::u16string username, std::u16string password) {
++        if (!tab || tab->GetVisibility() != content::Visibility::VISIBLE ||
++            !MatchesPhoneLogin(tab.get(), target))
++          return;
++        auto* driver = password_manager::ContentPasswordManagerDriver::
++            GetForRenderFrameHost(target.document.AsRenderFrameHostIfValid());
++        driver->FillSuggestionById(
++            target.username, target.password, username, password,
++            autofill::mojom::AutofillSuggestionTriggerSource::
++                kManualFallbackPasswords);
++      },
++      tab, target, base::UTF8ToUTF16(*username), base::UTF8ToUTF16(*password)));
++}
++
++void RequestPhoneVault(content::WebContents* contents,
++                       const PhoneLoginForm& target) {
++  ShowPhoneSiteDialog(
++      contents, VaultModel(target, "credentialFill"),
++      base::BindOnce(&AcceptVault, contents->GetWeakPtr(), target));
++}
++
++// Keep credentials inside the password manager. The UI receives only a display
++// name and returns its index in this specific document's offer.
++struct Account {
++  std::u16string username;
++  bool account_store;
++  bool operator==(const Account&) const = default;
++};
++
++template <class Visitor>
++void VisitAccounts(const PhoneLoginForm& target, Visitor visit) {
++  auto* frame = target.document.AsRenderFrameHostIfValid();
++  if (!frame)
++    return;
++  auto* driver =
++      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
++          frame);
++  if (!driver || !driver->GetPasswordManager())
++    return;
++  auto* cache = driver->GetPasswordManager()->GetPasswordFormCache();
++  const auto* form =
++      cache ? cache->GetPasswordForm(driver, target.focused) : nullptr;
++  if (!form)
++    return;
++  for (const auto& manager : cache->GetFormManagers()) {
++    if (manager->GetParsedObservedForm() != form)
++      continue;
++    for (const auto& login : manager->GetBestMatches()) {
++      // Never silently turn an affiliation or sibling-domain match into
++      // an exact match. Those require a separate confirmation flow.
++      if (login.blocked_by_user || login.password_value.empty() ||
++          login.federation_origin.IsValid() ||
++          login.signon_realm != form->signon_realm ||
++          !frame->GetLastCommittedOrigin().IsSameOriginWith(login.url))
++        continue;
++      if (visit(Account{login.username_value, login.IsUsingAccountStore()},
++                login))
++        return;
++    }
++    return;
++  }
++}
++
++void FillAccount(base::WeakPtr<content::WebContents> tab,
++                 PhoneLoginForm target,
++                 Account selected) {
++  // Recheck after biometric authentication, including a possible navigation
++  // or account removal while the system sheet was open.
++  if (!tab || !MatchesPhoneLogin(tab.get(), target))
++    return;
++  VisitAccounts(target, [&](const Account& account, const auto& login) {
++    if (account != selected)
++      return false;
++    auto* driver =
++        password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
++            target.document.AsRenderFrameHostIfValid());
++    driver->FillSuggestionById(
++        target.username, target.password, login.username_value,
++        login.password_value.value(),
++        autofill::mojom::AutofillSuggestionTriggerSource::
++            kManualFallbackPasswords);
++    return true;
++  });
++}
++
++void AcceptOffer(base::WeakPtr<content::WebContents> tab,
++                 PhoneLoginForm target,
++                 std::vector<Account> accounts,
++                 const std::string& choice) {
++  if (!tab || choice == "dismiss" || !MatchesPhoneLogin(tab.get(), target))
++    return;
++  if (choice == "vault") {
++    RequestPhoneVault(tab.get(), target);
++    return;
++  }
++  size_t index;
++  if (!base::StringToSizeT(choice, &index) || index >= accounts.size())
++    return;
++  auto* driver =
++      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
++          target.document.AsRenderFrameHostIfValid());
++  driver->GetPasswordAutofillManager()->FillFromSystemVault(
++      base::BindOnce(&FillAccount, tab, target, std::move(accounts[index])));
++}
++
++struct PasswordBar : public base::SupportsUserData::Data {
++  static constexpr char kKey = 0;
++  int id = 0;
++  std::optional<PhoneLoginForm> target;
++  std::vector<Account> accounts;
++  base::OneShotTimer timer;
++  base::WeakPtrFactory<PasswordBar> callbacks{this};
++
++  static PasswordBar& For(content::WebContents* tab) {
++    if (!tab->GetUserData(&kKey))
++      tab->SetUserData(&kKey, std::make_unique<PasswordBar>());
++    return *static_cast<PasswordBar*>(tab->GetUserData(&kKey));
++  }
++
++  void Answer(base::WeakPtr<content::WebContents> tab, const std::string& choice) {
++    id = 0;
++    auto form = std::exchange(target, std::nullopt);
++    if (form)
++      AcceptOffer(tab, *form, std::move(accounts), choice);
++  }
++
++  void Close(content::WebContents* tab) {
++    callbacks.InvalidateWeakPtrs();
++    target.reset();
++    accounts.clear();
++    timer.Stop();
++    if (id)
++      ClosePhoneSiteDialog(tab, std::exchange(id, 0));
++  }
++};
++
++}  // namespace
++
++base::OnceClosure GetPhoneVaultAction(content::WebContents* contents) {
++  auto target = GetPhoneLoginForm(contents);
++  if (!target)
++    return {};
++  return base::BindOnce(&AcceptOffer, contents->GetWeakPtr(), *target,
++                        std::vector<Account>(), std::string("vault"));
++}
++
++bool RefreshPhonePasswordBar(content::WebContents* contents) {
++  auto target = GetPhoneLoginForm(contents);
++  if (!target)
++    return false;
++  auto& bar = PasswordBar::For(contents);
++  base::ListValue names;
++  std::vector<Account> accounts;
++  VisitAccounts(*target, [&](Account account, const auto&) {
++    names.Append(account.username.empty()
++                     ? "已保存的密码"
++                     : base::UTF16ToUTF8(account.username));
++    accounts.push_back(std::move(account));
++    return false;
++  });
++  // Focus, store delivery and the desktop popup can report the same field.
++  // Keep the original reply alive when the offer did not actually change.
++  if (bar.id && bar.target && bar.accounts == accounts &&
++      MatchesPhoneLogin(contents, *bar.target)) {
++    bar.timer.Stop();
++    return true;
++  }
++  bar.Close(contents);
++  bar.target = *target;
++  bar.accounts = std::move(accounts);
++  auto model = base::DictValue()
++      .Set("kind", "passwordBar")
++      .Set("accounts", std::move(names));
++  bar.id = ShowPhoneSiteDialog(
++      contents, std::move(model),
++      base::BindOnce(&PasswordBar::Answer, bar.callbacks.GetWeakPtr(),
++                     contents->GetWeakPtr()));
++  return bar.id != 0;
++}
++
++void PhonePasswordFocusChanged(content::WebContents* contents, bool focused) {
++  auto& bar = PasswordBar::For(contents);
++  bar.Close(contents);
++  if (!focused)
++    return;
++  // DOM focus and password form parsing are delivered over separate pipes.
++  // Coalesce changes per tab and only offer the field that is still focused.
++  bar.timer.Start(FROM_HERE, base::Milliseconds(75),
++                  base::BindOnce(
++                      [](base::WeakPtr<content::WebContents> tab) {
++                        if (tab)
++                          RefreshPhonePasswordBar(tab.get());
++                      },
++                      contents->GetWeakPtr()));
++}
++
++}  // namespace chrome

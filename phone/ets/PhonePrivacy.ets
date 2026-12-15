@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, settingsPageSpring } from './PhoneMotion';
 import { PhoneInlineSearch, PhoneActionButton, PreferenceRadio, PreferenceRow, PreferenceSwitch, PreferenceValue } from './PhonePreference';
 import { SiteData, filterSites, siteUsage, siteLabels, hasRiskCounts, DnsProvider, PrivacyState, SafetyState, SiteRule, SiteSetting, dnsSummary, guideSteps, httpsSummary,
@@ -11,19 +12,20 @@ const guideTitle = new Map<string, string>([
 ]);
 
 @Builder
-function section(label: string) {
+function section(color: ResourceColor, label: string) {
   Text(label).width('100%').fontSize(14).fontWeight(FontWeight.Medium)
-    .padding({left:32,right:16,top:20,bottom:8}).fontColor($r('app.color.phone_subtle'))
+    .padding({left:32,right:16,top:20,bottom:8}).fontColor(color)
 }
 
 @Builder
-function note(label: string) {
-  Text(label).width('100%').fontSize(14).lineHeight(20).fontColor($r('app.color.phone_subtle'))
+function note(color: ResourceColor, label: string) {
+  Text(label).width('100%').fontSize(14).lineHeight(20).fontColor(color)
     .padding({left:32,right:28,top:10,bottom:10})
 }
 
 @Component
 export struct PhoneRuleList {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop rules: SiteRule[] = [];
   @Prop cookies: boolean = false;
   @Prop showCategory: boolean = false;
@@ -45,13 +47,13 @@ export struct PhoneRuleList {
 
   build() {
     if (this.rules.length) {
-      section('例外情况')
+      section(this.colors.subtle, '例外情况')
       ForEach(this.rules, (item: SiteRule) => {
         Row({space:8}) {
           Column({space:4}) {
-            Text(this.title(item)).width('100%').fontSize(16).fontColor($r('app.color.phone_ink'))
+            Text(this.title(item)).width('100%').fontSize(16).fontColor(this.colors.ink)
             Text((item.allowed ? '允许' : '已屏蔽') + (item.editable ? '' : ' · 由管理员管理'))
-              .width('100%').fontSize(14).fontColor($r('app.color.phone_subtle'))
+              .width('100%').fontSize(14).fontColor(this.colors.subtle)
           }.layoutWeight(1)
           if (item.editable) {
             PhoneActionButton({source:$r('app.media.phone_close'),label:'移除例外情况',activate:() => {
@@ -63,15 +65,16 @@ export struct PhoneRuleList {
             }})
           }
         }.width('calc(100% - 32vp)').padding({left:16,right:4,top:8,bottom:8})
-          .backgroundColor($r('app.color.phone_module')).borderRadius(8).margin({bottom:2})
+          .backgroundColor(this.colors.module).borderRadius(8).margin({bottom:2})
       }, (item:SiteRule) => JSON.stringify(item))
-      if (this.truncated) { note('仅显示前 500 项') }
+      if (this.truncated) { note(this.colors.subtle, '仅显示前 500 项') }
     }
   }
 }
 
 @Component
 export struct PhonePrivacy {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop page: string;
   @Prop bottom: number;
   @Prop @Watch('dnsResult') info: PrivacyState;
@@ -149,7 +152,7 @@ export struct PhonePrivacy {
 
   @Builder
   overview() {
-    section('隐私权')
+    section(this.colors.subtle, '隐私权')
     PreferenceRow({label:'删除浏览数据',summary:'删除历史记录、Cookie、网站数据、缓存内容…',last:false,
       open:() => this.open('删除浏览数据')})
     PreferenceRow({label:'隐私指南',summary:'逐步了解重要的隐私和安全设置',first:false,last:false,
@@ -171,7 +174,7 @@ export struct PhonePrivacy {
     PreferenceSwitch({label:'离开 Chromium 时锁定无痕式标签页',
       detail:this.lockAvailable ? '使用设备屏幕锁定功能查看打开的无痕式标签页' : '请先在设备上设置屏幕锁定',
       isOn:this.lockEnabled,available:this.lockAvailable,change:(on:boolean) => this.lock(on)})
-    section('安全')
+    section(this.colors.subtle, '安全')
     PreferenceRow({label:'安全浏览',summary:protectionNames[this.level] || '',last:false,open:() => this.open('安全浏览')})
     this.nativeSwitch('leaks','发现密码遭遇数据泄露时向您发出警告','当您使用的密码遭遇数据泄露时，Chromium 会通知您')
     if (this.info.httpsMode !== undefined) {
@@ -185,10 +188,10 @@ export struct PhonePrivacy {
     this.nativeSwitch('canMakePayment','查询付款方式','允许网站检查您是否已保存付款方式')
     Row() {
       if (this.hasAccount) {
-        Button('同步').fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+        Button('同步').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.colors.accent)
           .onClick(() => this.open('账号'))
       }
-      Button('Google 服务').fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+      Button('Google 服务').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.colors.accent)
         .onClick(() => this.open('Google 服务'))
     }.width('100%').padding({left:16,top:12})
   }
@@ -203,17 +206,17 @@ export struct PhonePrivacy {
         choose:() => this.toggle('blockThirdParty', i === 1)})
     })
     if (!guide) {
-      note('网站可以在您的浏览器中保存 Cookie，以便记住您的偏好设置、让您保持登录状态和提供个性化内容。')
+      note(this.colors.subtle, '网站可以在您的浏览器中保存 Cookie，以便记住您的偏好设置、让您保持登录状态和提供个性化内容。')
       if (this.info.cookiesEditable) {
         if (this.adding) {
           Column({space:8}) {
             TextInput({text:this.domain,placeholder:'例如 example.com'}).enableAutoFill(false)
               .onChange((v:string) => { this.domain = v; this.invalid = false; })
-            if (this.invalid) { note('请输入有效的网站地址') }
+            if (this.invalid) { note(this.colors.subtle, '请输入有效的网站地址') }
             Row() {
-              Button('取消').backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+              Button('取消').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
                 .onClick(() => { this.adding = false; this.domain = ''; })
-              Button('添加').enabled(!!this.domain.trim()).backgroundColor($r('app.color.phone_accent'))
+              Button('添加').enabled(!!this.domain.trim()).fontColor(this.colors.onSelected).backgroundColor(this.colors.accent)
                 .onClick(() => this.cookieRule(JSON.stringify({rulesFor:'cookies',addSite:this.domain.trim()})))
             }.width('100%').justifyContent(FlexAlign.End)
           }.width('100%').padding(20)
@@ -247,7 +250,7 @@ export struct PhonePrivacy {
             }})
         }.layoutWeight(1)
         if (option !== 0 && !guide) {
-          Divider().vertical(true).height(32).color($r('app.color.phone_outline'))
+          Divider().vertical(true).height(32).color(this.colors.outline)
           PhoneActionButton({source:$r('app.media.phone_safety_info'),label:'详细了解' + (safe ? protectionNames[option] : preloadNames[option]),
             activate:() => this.open(safe ? protectionNames[option] : preloadNames[option])})
         }
@@ -257,19 +260,19 @@ export struct PhonePrivacy {
 
   @Builder
   protectionDetail(enhanced: boolean) {
-    note(enhanced ? '主动提供实时保护，防范危险的网站、下载内容和扩展程序。' :
+    note(this.colors.subtle, enhanced ? '主动提供实时保护，防范危险的网站、下载内容和扩展程序。' :
       '当您访问危险的网站或下载危险的内容时，Chromium 会向您发出警告。')
-    section('开启后')
+    section(this.colors.subtle, '开启后')
     PreferenceValue({label:'网站和下载内容',detail:enhanced ?
       '基于比“标准保护”更全面的网站数据进行分析，针对危险网站（甚至是 Google 之前未知的网站）向您发出警告。' :
       'Chromium 会对照已知的不安全网站列表检查网址。'})
     PreferenceValue({label:'密码',detail:'若您使用的密码遭遇了数据泄露，向您发出警告。'})
     if (enhanced) {
-      section('注意事项')
-      note('会向 Google 安全浏览服务发送网址、部分网页内容、下载内容和系统活动，以检查是否存在安全威胁。')
-      note('如果您已登录，系统可能会暂时将这些数据与您的 Google 账号相关联。')
+      section(this.colors.subtle, '注意事项')
+      note(this.colors.subtle, '会向 Google 安全浏览服务发送网址、部分网页内容、下载内容和系统活动，以检查是否存在安全威胁。')
+      note(this.colors.subtle, '如果您已登录，系统可能会暂时将这些数据与您的 Google 账号相关联。')
     }
-    Button('了解详情').backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+    Button('了解详情').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
       .onClick(() => this.link('https://support.google.com/chrome/answer/13844634?hl=zh-Hans'))
   }
 
@@ -322,16 +325,16 @@ export struct PhonePrivacy {
               TextInput({text:this.endpoint,placeholder:'输入 DNS 提供商网址'}).enableAutoFill(false).layoutWeight(1)
                 .onChange((v:string) => { this.endpoint = v; })
               Button('保存').enabled(!!this.endpoint.trim() && !!this.info.dnsEditable)
-                .backgroundColor($r('app.color.phone_accent')).onClick(() => {
+                .fontColor(this.colors.onSelected).backgroundColor(this.colors.accent).onClick(() => {
                   this.change(JSON.stringify({dnsMode:2,dnsTemplate:this.endpoint.trim()}));
                 })
             }.padding(12).width('100%')
-            if (this.info.dnsInvalid) { note('请输入有效的 DNS 提供商网址') }
+            if (this.info.dnsInvalid) { note(this.colors.subtle, '请输入有效的 DNS 提供商网址') }
           }
         }.padding({left:24,right:16}).width('100%')
       }
     }
-    if (!this.info.dnsEditable) { note('此设置由您的设备或管理员控制。') }
+    if (!this.info.dnsEditable) { note(this.colors.subtle, '此设置由您的设备或管理员控制。') }
   }
 
   private slide(): string { return this.steps[this.step] || 'welcome'; }
@@ -364,26 +367,26 @@ export struct PhonePrivacy {
             Image(this.art()).width('100%').constraintSize({maxWidth:300}).height(180)
               .objectFit(ImageFit.Contain).accessibilityLevel('no')
             Text(guideTitle.get(this.slide()) || '').fontSize(24).textAlign(TextAlign.Center)
-              .fontColor($r('app.color.phone_ink')).margin({left:24,right:24,top:8,bottom:16})
+              .fontColor(this.colors.ink).margin({left:24,right:24,top:8,bottom:16})
             if (this.slide() === 'welcome') {
-              note('只需几步，即可选择适合您的隐私和安全设置。')
-              note('您所做的更改会立即保存。您可以随时返回设置进行调整。')
+              note(this.colors.subtle, '只需几步，即可选择适合您的隐私和安全设置。')
+              note(this.colors.subtle, '您所做的更改会立即保存。您可以随时返回设置进行调整。')
             } else if (this.slide() === 'improve') {
               PreferenceSwitch({label:'改善搜索和浏览体验',detail:'向 Google 发送您访问的网页的网址',
                 isOn:this.improve,available:this.canImprove,change:(on:boolean) => this.google('improve',on)})
-              section('开启后')
-              note('Google 可以根据您访问的网页，提供更实用的搜索建议和浏览体验。')
+              section(this.colors.subtle, '开启后')
+              note(this.colors.subtle, 'Google 可以根据您访问的网页，提供更实用的搜索建议和浏览体验。')
             } else if (this.slide() === 'history') {
               PreferenceSwitch({label:'历史记录',isOn:this.history,available:this.canHistory,
                 change:(on:boolean) => this.google('typedUrls',on)})
-              section('开启后')
-              note('在您登录的设备上访问浏览历史记录。')
+              section(this.colors.subtle, '开启后')
+              note(this.colors.subtle, '在您登录的设备上访问浏览历史记录。')
             } else if (this.slide() === 'protection') {
               this.choices(true,true)
             } else if (this.slide() === 'cookies') {
               this.cookies(true)
             } else {
-              note('您还可以在以下位置管理其他隐私和安全设置。')
+              note(this.colors.subtle, '您还可以在以下位置管理其他隐私和安全设置。')
               PreferenceRow({label:'Google 服务',open:() => this.open('Google 服务')})
               PreferenceRow({label:'安全检查',open:() => this.open('安全检查')})
             }
@@ -392,19 +395,19 @@ export struct PhonePrivacy {
       }.layoutWeight(1)
       Row() {
         if (this.step > 0) {
-          Button('上一步').backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+          Button('上一步').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
             .onClick(() => this.advance(-1))
         }
         Blank()
         Row({space:6}) {
           ForEach(this.steps, (page:string) => {
-            Circle().width(8).height(8).fill(this.slide() === page ? $r('app.color.phone_accent') : $r('app.color.phone_outline'))
+            Circle().width(8).height(8).fill(this.slide() === page ? this.colors.accent : this.colors.outline)
               .stroke(Color.Transparent).strokeWidth(0)
           })
         }.accessibilityGroup(true).accessibilityText('第 ' + (this.step + 1) + ' 步，共 ' + this.steps.length + ' 步')
         Blank()
         Button(this.step === 0 ? '开始使用' : this.slide() === 'done' ? '完成' : '下一步')
-          .backgroundColor($r('app.color.phone_accent')).onClick(() => this.advance(1))
+          .fontColor(this.colors.onSelected).backgroundColor(this.colors.accent).onClick(() => this.advance(1))
       }.width('100%').padding({left:16,right:16,top:12,bottom:12 + this.bottom})
     }.width('100%').height('100%')
   }
@@ -421,25 +424,25 @@ export struct PhonePrivacy {
             this.cookies(false)
           } else if (this.page === '发送“Do Not Track”请求') {
             this.nativeSwitch('tracking','')
-            note('如果您启用了“不跟踪”，您的浏览流量中将会包含一项请求。具体影响取决于网站是否会回应该请求以及如何解读该请求。')
-            note('例如，某些网站在收到该请求后，可能会向您展示相应的广告（这些广告并不是根据您访问过的其他网站而展示的）。许多网站仍会出于一些目的收集并使用您的浏览数据，例如，为了提高安全性，为了提供相关内容、广告和推荐内容，以及为了生成报告统计信息。')
+            note(this.colors.subtle, '如果您启用了“不跟踪”，您的浏览流量中将会包含一项请求。具体影响取决于网站是否会回应该请求以及如何解读该请求。')
+            note(this.colors.subtle, '例如，某些网站在收到该请求后，可能会向您展示相应的广告（这些广告并不是根据您访问过的其他网站而展示的）。许多网站仍会出于一些目的收集并使用您的浏览数据，例如，为了提高安全性，为了提供相关内容、广告和推荐内容，以及为了生成报告统计信息。')
           } else if (this.page === '通用退出机制') {
             this.nativeSwitch('optOut','')
-            note('请求网站不要出售或分享您的个人信息。')
+            note(this.colors.subtle, '请求网站不要出售或分享您的个人信息。')
           } else if (this.page === '安全浏览') {
             this.choices(true,false)
           } else if (this.page === '增强型保护' || this.page === '标准保护') {
             this.protectionDetail(this.page === '增强型保护')
           } else if (this.page === '预加载网页') {
-            note('如果 Chromium 预加载它认为您可能会访问的网页，您便可更快速地浏览和搜索')
+            note(this.colors.subtle, '如果 Chromium 预加载它认为您可能会访问的网页，您便可更快速地浏览和搜索')
             this.choices(false,false)
           } else if (this.page === '标准预加载' || this.page === '扩展型预加载') {
-            section('开启后')
-            note(this.page === '标准预加载' ? '预加载 Chromium 认为您可能会访问的网页。' :
+            section(this.colors.subtle, '开启后')
+            note(this.colors.subtle, this.page === '标准预加载' ? '预加载 Chromium 认为您可能会访问的网页。' :
               '更频繁地预加载 Chromium 认为您可能会访问的网页。此设置可能会消耗更多数据流量。')
-            section('注意事项')
-            note('如果您允许使用 Cookie，Chromium 便可能会使用 Cookie 进行预加载。')
-            note(this.page === '标准预加载' ?
+            section(this.colors.subtle, '注意事项')
+            note(this.colors.subtle, '如果您允许使用 Cookie，Chromium 便可能会使用 Cookie 进行预加载。')
+            note(this.colors.subtle, this.page === '标准预加载' ?
               '当某个 Google 网站或应用请求以私密方式预加载其网页上的链接时，Chromium 会通过 Google 服务器（而不使用 Cookie）加密和预加载网页。' :
               '当某个网站或应用请求以私密方式预加载其网页上的链接时，Chromium 会通过 Google 服务器（而不使用 Cookie）加密和预加载网页。')
           } else if (this.page === '在使用不安全的连接前询问') {
@@ -455,6 +458,7 @@ export struct PhonePrivacy {
 
 @Component
 export struct PhoneSafety {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop page: string;
   @Prop bottom: number;
   @Prop level: number;
@@ -514,24 +518,24 @@ export struct PhoneSafety {
     Column() {
       Row({space:16}) {
         if (key === 'passwords' && this.status.busy && !this.timedOut) {
-          LoadingProgress().width(24).height(24).color($r('app.color.phone_accent'))
+          LoadingProgress().width(24).height(24).color(this.colors.accent)
         } else {
           Image(risk ? $r('app.media.phone_safety_warn') : icon).width(24).height(24)
-            .fillColor(risk ? '#D93025' : $r('app.color.phone_subtle')).accessibilityLevel('no')
+            .fillColor(risk ? '#D93025' : this.colors.subtle).accessibilityLevel('no')
         }
-        Text(title).fontSize(16).fontColor($r('app.color.phone_ink')).layoutWeight(1)
-        Image($r('app.media.phone_down')).width(24).height(24).fillColor($r('app.color.phone_subtle'))
+        Text(title).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+        Image($r('app.media.phone_down')).width(24).height(24).fillColor(this.colors.subtle)
           .rotate({angle:this.expanded === key ? 180 : 0}).accessibilityLevel('no')
       }.width('100%').constraintSize({minHeight:64}).padding({left:16,right:16,top:12,bottom:12})
         .id('phoneSafety-' + key).accessibilityGroup(true).accessibilityText(title).onClick(() => this.toggle(key))
       if (this.expanded === key) {
         Column({space:12}) {
-          Text(summary).width('100%').fontSize(14).lineHeight(20).fontColor($r('app.color.phone_subtle'))
-          Button(action).fontSize(14).fontColor($r('app.color.phone_accent')).backgroundColor($r('app.color.phone_field'))
+          Text(summary).width('100%').fontSize(14).lineHeight(20).fontColor(this.colors.subtle)
+          Button(action).fontSize(14).fontColor(this.colors.accent).backgroundColor(this.colors.field)
             .onClick(() => this.open(action))
         }.alignItems(HorizontalAlign.Start).width('100%').padding({left:56,right:16,bottom:16})
       }
-    }.width('calc(100% - 32vp)').margin({bottom:2}).backgroundColor($r('app.color.phone_module'))
+    }.width('calc(100% - 32vp)').margin({bottom:2}).backgroundColor(this.colors.module)
       .borderRadius({topLeft:key === 'passwords' ? 16 : 4,topRight:key === 'passwords' ? 16 : 4,
         bottomLeft:key === 'permissions' ? 16 : 4,bottomRight:key === 'permissions' ? 16 : 4})
   }
@@ -539,23 +543,23 @@ export struct PhoneSafety {
   @Builder
   tip(title:string, summary:string, target:string) {
     Row({space:16}) {
-      Image($r('app.media.phone_safety_tips')).width(18).height(18).fillColor($r('app.color.phone_subtle'))
+      Image($r('app.media.phone_safety_tips')).width(18).height(18).fillColor(this.colors.subtle)
       Column({space:4}) {
-        Text(title).width('100%').fontSize(16).fontColor($r('app.color.phone_ink'))
-        Text(summary).width('100%').fontSize(14).lineHeight(20).fontColor($r('app.color.phone_subtle'))
+        Text(title).width('100%').fontSize(16).fontColor(this.colors.ink)
+        Text(summary).width('100%').fontSize(14).lineHeight(20).fontColor(this.colors.subtle)
       }.layoutWeight(1)
-    }.width('calc(100% - 32vp)').padding(16).backgroundColor($r('app.color.phone_module')).borderRadius(8)
+    }.width('calc(100% - 32vp)').padding(16).backgroundColor(this.colors.module).borderRadius(8)
       .margin({bottom:2}).accessibilityGroup(true).onClick(() => this.link(target))
   }
 
   @Builder
   dashboard() {
     Row({space:16}) {
-      Image($r('app.media.phone_safety_shield')).width(36).height(36).fillColor($r('app.color.phone_accent'))
+      Image($r('app.media.phone_safety_shield')).width(36).height(36).fillColor(this.colors.accent)
       Text('查看 Chromium 的安全设置、密码检查结果和网站权限。')
-        .layoutWeight(1).fontSize(14).lineHeight(20).fontColor($r('app.color.phone_subtle'))
+        .layoutWeight(1).fontSize(14).lineHeight(20).fontColor(this.colors.subtle)
     }.width('100%').padding({left:28,right:28,top:16,bottom:8})
-    section('安全状况概览')
+    section(this.colors.subtle, '安全状况概览')
     this.moduleRow('passwords',this.passwordTitle(),
       '检查重复使用和安全性较低的密码，并查看已有的密码泄露警告。',
       hasRiskCounts(this.status) && !passwordRisk(this.status) ? $r('app.media.phone_safety_check') : $r('app.media.phone_safety_lock'),
@@ -566,7 +570,7 @@ export struct PhoneSafety {
       (this.status.revoked ? '没有需要检查的权限' : '网站权限'),
       '查看 Chromium 为不常访问的网站移除的权限。',$r('app.media.phone_safety_info'),
       this.status.revoked?.length ? '已移除的权限' : '网站设置')
-    section('了解 Chromium 如何保障您的安全')
+    section(this.colors.subtle, '了解 Chromium 如何保障您的安全')
     this.tip('Chromium 的安全工具','借助 Chromium 中的工具，您可以安全地浏览并掌控个人数据的安全',safetyHelp)
     this.tip('Chromium 无痕模式','无痕模式可实现私密浏览，与您共用设备的其他人无法知晓您浏览了什么内容',
       'https://support.google.com/chrome/?p=incognito')
@@ -579,21 +583,21 @@ export struct PhoneSafety {
       PhonePageScroll({endInset:this.bottom}) {
         Column() {
           if (this.page === '密码检查') {
-            section(this.passwordTitle())
+            section(this.colors.subtle, this.passwordTitle())
             if (hasRiskCounts(this.status)) {
               PreferenceValue({label:'已泄露的密码',detail:String(this.status.compromised || 0)})
               PreferenceValue({label:'重复使用的密码',detail:String(this.status.reused || 0)})
               PreferenceValue({label:'安全性较低的密码',detail:String(this.status.weak || 0)})
             }
-            note('重新检查会分析已保存密码的安全性和重复使用情况。泄露警告来自已记录的检查结果。')
+            note(this.colors.subtle, '重新检查会分析已保存密码的安全性和重复使用情况。泄露警告来自已记录的检查结果。')
             if (this.timedOut || (this.available && !this.status.busy)) {
-              Button('重新检查').backgroundColor($r('app.color.phone_accent')).margin(16).onClick(() => this.check(true))
+              Button('重新检查').fontColor(this.colors.onSelected).backgroundColor(this.colors.accent).margin(16).onClick(() => this.check(true))
             }
             PreferenceRow({label:'Google 密码管理工具',open:() => this.open('Google 密码管理工具')})
             PreferenceRow({label:'检查 Google 账号中的密码',summary:'passwords.google.com',
               open:() => this.link('https://passwords.google.com/checkup/start')})
           } else if (this.page === '已移除的权限') {
-            note('为保护您的隐私，Chromium 移除了您最近未访问的网站的权限。')
+            note(this.colors.subtle, '为保护您的隐私，Chromium 移除了您最近未访问的网站的权限。')
             ForEach(this.status.revoked || [], (origin:string) => {
               PreferenceRow({label:origin,summary:'重新允许',open:() => {
                 this.getUIContext().showAlertDialog({
@@ -603,7 +607,7 @@ export struct PhoneSafety {
                 });
               }})
             })
-            if (this.status.revoked?.length === 0) { note('没有需要检查的权限') }
+            if (this.status.revoked?.length === 0) { note(this.colors.subtle, '没有需要检查的权限') }
             PreferenceRow({label:'网站设置',open:() => this.open('网站设置')})
           } else {
             this.dashboard()
@@ -617,6 +621,7 @@ export struct PhoneSafety {
 
 @Component
 export struct PhoneSites {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop items: SiteData[];
   @Prop host: string = '';
   @Prop bottom: number = 0;
@@ -638,10 +643,10 @@ export struct PhoneSites {
 
   @Builder
   detail(site: SiteData) {
-    section('用量')
+    section(this.colors.subtle, '用量')
     if (site.cookies || site.bytes) {
       PreferenceValue({label:site.host,detail:siteUsage(site)})
-      Button('删除数据').margin(12).backgroundColor($r('app.color.phone_field')).fontColor($r('app.color.phone_accent'))
+      Button('删除数据').margin(12).backgroundColor(this.colors.field).fontColor(this.colors.accent)
         .onClick(() => {
           this.getUIContext().showAlertDialog({
             title:'要删除网站数据吗？',
@@ -650,7 +655,7 @@ export struct PhoneSites {
             secondaryButton:{value:'删除',action:() => this.clear(site.host)}
           });
         })
-    } else { note('未存储任何数据') }
+    } else { note(this.colors.subtle, '未存储任何数据') }
     PhoneRuleList({rules:site.rules,showCategory:true,remove:(rule:SiteRule) => this.remove(rule)})
   }
 
@@ -663,12 +668,12 @@ export struct PhoneSites {
               this.query = v; this.restart();
             }})
           }.layoutWeight(1)
-          Button(this.byStorage ? '按用量排序' : '按名称排序').fontSize(14).fontColor($r('app.color.phone_accent'))
+          Button(this.byStorage ? '按用量排序' : '按名称排序').fontSize(14).fontColor(this.colors.accent)
             .backgroundColor(Color.Transparent).onClick(() => { this.byStorage = !this.byStorage; this.restart(); })
         }.width('100%').padding(16)
       }
       if (this.busy) {
-        LoadingProgress().width(32).height(32).margin(24).color($r('app.color.phone_accent'))
+        LoadingProgress().width(32).height(32).margin(24).color(this.colors.accent)
       } else {
         Column() {
           PhonePageScroll({scroller:this.scroll,endInset:this.bottom}) {
@@ -678,17 +683,17 @@ export struct PhoneSites {
                   this.detail(item)
                 }, (item:SiteData) => JSON.stringify(item))
                 if (!this.items.some((item:SiteData) => item.host === this.host)) {
-                  note('没有此网站的存储数据或权限例外情况')
+                  note(this.colors.subtle, '没有此网站的存储数据或权限例外情况')
                 }
               } else {
                 ForEach(this.matching().slice(0,this.limit), (item:SiteData) => {
                   PreferenceRow({label:item.host,summary:siteUsage(item),first:false,last:false,open:() => this.select(item.host)})
                 }, (item:SiteData) => item.host + '|' + siteUsage(item))
                 if (this.matching().length > this.limit) {
-                  Button('显示更多').backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+                  Button('显示更多').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
                     .onClick(() => { this.limit += 50; })
                 } else if (this.matching().length === 0) {
-                  note(this.query ? '未找到匹配的网站' : '没有网站数据')
+                  note(this.colors.subtle, this.query ? '未找到匹配的网站' : '没有网站数据')
                 }
               }
             }.padding({top:8,bottom:16}).width('100%')

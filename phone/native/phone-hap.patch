@@ -184,15 +184,16 @@ diff --git a/web_engine/src/main/ets/utils/CmdArgsHelper.ets b/web_engine/src/ma
 index 9eb6b3d..7cc1b06 100644
 --- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
 +++ b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
-@@ -26,6 +26,7 @@
+@@ -26,6 +26,8 @@
   * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
   * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   */
++import { PHONE_COMPAT_HOSTS, phoneRelease } from './PhoneUserAgent';
 +import childProcessManager from '@ohos.app.ability.childProcessManager';
  import LogUtil from "./LogUtil";
  import { deviceInfo } from '@kit.BasicServicesKit';
  import { NativeContext } from "../interface/CommonInterface";
-@@ -100,7 +101,7 @@ export class CmdArgsHelper {
+@@ -100,7 +102,7 @@ export class CmdArgsHelper {
      }
    }
  
@@ -201,7 +202,7 @@ index 9eb6b3d..7cc1b06 100644
      // 添加默认参数
      // Copy the defaults so each window gets an independent argument list.
      let vec_args = [...CmdArgsHelper.DEFAULT_ARGS];
-@@ -126,7 +127,7 @@ export class CmdArgsHelper {
+@@ -126,7 +128,7 @@ export class CmdArgsHelper {
      if (googleConfig) {
        vec_args.push('--gaia-config=' + googleConfig);
      }
@@ -210,12 +211,14 @@ index 9eb6b3d..7cc1b06 100644
      if (appId !== undefined) {
        vec_args.push(appId);
      }
-@@ -167,6 +168,20 @@ export class CmdArgsHelper {
+@@ -167,6 +169,22 @@ export class CmdArgsHelper {
        }
      }
  
 +    if (phoneUi) {
 +      vec_args = vec_args.filter(arg => !arg.startsWith('--user-agent=') && !arg.startsWith('--js-flags='));
++      vec_args.push('--ohos-phone-version=' + phoneRelease(deviceInfo.majorVersion, deviceInfo.seniorVersion),
++        '--ohos-phone-ua-hosts=' + PHONE_COMPAT_HOSTS.join(','));
 +      // The phone profile targets API 26, which exposes the platform capability query.
 +      let canStartRenderer = false;
 +      try {
@@ -448,3 +451,4 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
      ]],
      ['bluetooth', [
        'ohos.permission.ACCESS_BLUETOOTH',
+diff --git a/web_engine/src/main/ets/adapter/DisplayAdapter.ets b/web_engine/src/main/ets/adapter/DisplayAdapter.ets

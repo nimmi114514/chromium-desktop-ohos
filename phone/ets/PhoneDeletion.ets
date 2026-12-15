@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhonePageScroll, popupTransition } from './PhoneMotion';
 import { nextLibraryRequest } from './PhoneLibrary';
@@ -15,6 +16,7 @@ const periodOrder: number[] = [6, 0, 1, 2, 3, 4];
 
 @Component
 export struct PhoneDeletion {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop advanced: boolean = false;
   @Prop initialPeriod: number = 6;
   @Prop bottomInset: number = 0;
@@ -66,7 +68,7 @@ export struct PhoneDeletion {
   @Builder
   timeRange() {
     Row() {
-      Text('时间范围').fontSize(16).fontColor($r('app.color.phone_ink')).layoutWeight(1)
+      Text('时间范围').fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
       Select(periodOrder.map((index: number): SelectOption => ({ value: periods[index] })))
         .value(periods[this.period]).selected(periodOrder.indexOf(this.period)).font({ size: 14 })
         .accessibilityText('时间范围，' + periods[this.period]).onSelect((index: number) => this.range(periodOrder[index]))
@@ -75,22 +77,22 @@ export struct PhoneDeletion {
   @Builder
   summary(icon: Resource, title: string, detail: string) {
     Row({ space: 16 }) {
-      Image(icon).width(24).height(24).fillColor($r('app.color.phone_subtle'))
+      Image(icon).width(24).height(24).fillColor(this.colors.subtle)
       Column({ space: 3 }) {
-        Text(title).fontSize(16).fontColor($r('app.color.phone_ink')).width('100%')
-        if (detail) { Text(detail).fontSize(14).fontColor($r('app.color.phone_subtle')).width('100%') }
+        Text(title).fontSize(16).fontColor(this.colors.ink).width('100%')
+        if (detail) { Text(detail).fontSize(14).fontColor(this.colors.subtle).width('100%') }
       }.layoutWeight(1)
     }.width('100%').padding({ top: 8, bottom: 8 })
   }
   @Builder
   textAction(label: string, action: () => void) {
-    Button(label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_accent'))
+    Button(label).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.colors.accent)
       .backgroundColor(Color.Transparent).height(44).padding({ left: 12, right: 12 }).onClick(action)
   }
   @Builder
   submitButton() {
     Button(this.busy ? '正在删除…' : '删除数据').fontSize(14).fontWeight(FontWeight.Medium)
-      .backgroundColor($r('app.color.phone_accent')).fontColor($r('app.color.phone_on_selected'))
+      .backgroundColor(this.colors.accent).fontColor(this.colors.onSelected)
       .height(42).enabled(!this.busy && this.preview.request === this.request &&
           this.selected.some((key: string) => key !== 'history' || this.preview.historyAllowed)).onClick(() => this.submit())
   }
@@ -103,7 +105,7 @@ export struct PhoneDeletion {
       Column() {
         Scroll() {
           Column() {
-            Text('删除浏览数据').fontSize(24).width('100%').fontColor($r('app.color.phone_ink')).margin({ bottom: 12 })
+            Text('删除浏览数据').fontSize(24).width('100%').fontColor(this.colors.ink).margin({ bottom: 12 })
             this.timeRange()
             Divider().margin({ top: 4, bottom: 6 })
             this.summary($r('app.media.phone_history'), this.historySummary(), this.historySync ? '已同步的设备上的更多网域' : '')
@@ -112,18 +114,18 @@ export struct PhoneDeletion {
             Row() { this.textAction('更多选项', () => this.more(this.period)) }.width('100%')
             if (this.signedIn) {
               Text() {
-                Span('搜索记录').fontColor($r('app.color.phone_accent')).onClick(() => this.link('https://myactivity.google.com/product/search'))
+                Span('搜索记录').fontColor(this.colors.accent).onClick(() => this.link('https://myactivity.google.com/product/search'))
                 Span('和')
-                Span('其他形式的活动记录').fontColor($r('app.color.phone_accent')).onClick(() => this.link('https://myactivity.google.com/'))
+                Span('其他形式的活动记录').fontColor(this.colors.accent).onClick(() => this.link('https://myactivity.google.com/'))
                 Span('可能会保存在您的 Google 账号中')
-              }.width('100%').fontSize(14).lineHeight(20).fontColor($r('app.color.phone_subtle')).margin({ top: 4 })
+              }.width('100%').fontSize(14).lineHeight(20).fontColor(this.colors.subtle).margin({ top: 4 })
             }
             Row({ space: 8 }) { this.textAction('取消', this.close); this.submitButton() }
               .width('100%').margin({ top: 12 }).justifyContent(FlexAlign.End)
           }.width('100%').padding(24)
         }.scrollBar(BarState.Auto)
       }.width('calc(100% - 48vp)').constraintSize({ maxWidth: 400, maxHeight: '90%' }).borderRadius(28)
-        .clip(true).backgroundColor($r('app.color.phone_module')).enabled(!this.busy).transition(popupTransition())
+        .clip(true).backgroundColor(this.colors.module).enabled(!this.busy).transition(popupTransition())
     }.width('100%').height('100%')
   }
   @Builder
@@ -131,9 +133,9 @@ export struct PhoneDeletion {
     Column() {
       Row() {
         Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.phone_back')).width(24).height(24).fillColor($r('app.color.phone_ink'))
+          Image($r('app.media.phone_back')).width(24).height(24).fillColor(this.colors.ink)
         }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('返回').onClick(this.close)
-        Text('删除浏览数据').fontSize(22).fontColor($r('app.color.phone_ink')).margin({ left: 12 })
+        Text('删除浏览数据').fontSize(22).fontColor(this.colors.ink).margin({ left: 12 })
       }.width('100%').height(56).padding({ left: 4 })
       PhonePageScroll({}) {
         Column() {
@@ -141,12 +143,12 @@ export struct PhoneDeletion {
           Divider()
           ForEach(dataTypes, (item: DataType) => {
             Row({ space: 12 }) {
-              Checkbox().select(this.selected.includes(item.key) && (item.key !== 'history' || this.preview.historyAllowed)).selectedColor($r('app.color.phone_accent'))
+              Checkbox().select(this.selected.includes(item.key) && (item.key !== 'history' || this.preview.historyAllowed)).selectedColor(this.colors.accent)
                 .accessibilityText(item.title).onChange((on: boolean) => this.toggle(item.key, on))
               Column({ space: 2 }) {
-                Text(item.title).fontSize(16).fontColor($r('app.color.phone_ink'))
+                Text(item.title).fontSize(16).fontColor(this.colors.ink)
                 if (item.key === 'history' || item.key === 'tabs') {
-                  Text(item.key === 'history' ? this.historySummary() : this.tabSummary()).fontSize(14).fontColor($r('app.color.phone_subtle'))
+                  Text(item.key === 'history' ? this.historySummary() : this.tabSummary()).fontSize(14).fontColor(this.colors.subtle)
                 }
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
                 .onClick(() => this.toggle(item.key, !this.selected.includes(item.key)))
@@ -154,9 +156,9 @@ export struct PhoneDeletion {
           }, (item: DataType) => item.key)
           Divider()
           Row() {
-            Text('管理其他 Google 数据').layoutWeight(1).fontSize(16).fontColor($r('app.color.phone_ink'))
+            Text('管理其他 Google 数据').layoutWeight(1).fontSize(16).fontColor(this.colors.ink)
             Image(this.googleExpanded ? $r('app.media.phone_up') : $r('app.media.phone_down')).width(24).height(24)
-              .fillColor($r('app.color.phone_subtle'))
+              .fillColor(this.colors.subtle)
           }.height(56).onClick(() => { this.googleExpanded = !this.googleExpanded; })
           if (this.googleExpanded) {
             this.textAction('Google 密码管理工具', () => this.link('https://passwords.google.com/'))
@@ -168,7 +170,7 @@ export struct PhoneDeletion {
       Divider()
       Row() { this.submitButton() }.width('100%').justifyContent(FlexAlign.End)
         .padding({ left: 16, right: 16, top: 12, bottom: this.bottomInset + 12 })
-    }.width('100%').height('100%').backgroundColor($r('app.color.phone_bookmark_surface')).enabled(!this.busy)
+    }.width('100%').height('100%').backgroundColor(this.colors.bookmarkSurface).enabled(!this.busy)
   }
   private toggle(key: string, on: boolean): void {
     if (on === this.selected.includes(key)) { return; }

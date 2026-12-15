@@ -1,3 +1,5 @@
+import { PhoneColors, packedWallpaper, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, WallpaperColors, WallpaperPalette,
+  WallpaperRequest } from './PhoneThemeColors';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
 import { PhoneSites, PhonePrivacy, PhoneRuleList, PhoneSafety } from './PhonePrivacy';
 import { SiteData, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
@@ -180,6 +182,9 @@ interface BrowserState extends PhoneSiteDetails {
   privateLink?: string;
   signinWebTab?: number;
   navigationTab?: number;
+  fullscreenTab?: number;
+  pageFullscreen?: boolean;
+  fullscreenOrigin?: string;
   showStartPage?: boolean;
   startupContentReady?: boolean;
   previewReady?: boolean;
@@ -221,6 +226,8 @@ interface BrowserState extends PhoneSiteDetails {
   themeImages?: ThemeTile[];
   themeCollectionId?: string;
   phoneTheme?: HomeTheme;
+  paletteRequest?: number;
+  wallpaperColors?: WallpaperColors;
   themeRefreshFailed?: boolean;
   themeRequestId?: number;
   browserColorScheme?: string;
@@ -306,6 +313,7 @@ PersistentStorage.persistProp('phoneRegularLaunchSurface', 'home');
 PersistentStorage.persistProp('phoneLastSearchEngine', '');
 PersistentStorage.persistProp('phoneLastHomeProvider', '');
 PersistentStorage.persistProp('phoneBackdrop', '');
+PersistentStorage.persistProp('phoneWallpaperPalette', '');
 PersistentStorage.persistProp('phoneCompletedSigninWelcome', false);
 PersistentStorage.persistProp('phoneFirstRunSigninStarted', false);
 PersistentStorage.persistProp('phoneNotificationPromptHandled', false);
@@ -435,6 +443,7 @@ struct PhoneNativeSelection {
 @Entry(storage)
 @Component
 struct PhoneBrowser {
+  @Provide('phoneColors') colors: PhoneColors = new PhoneColors();
   @LocalStorageLink('xcomponentId') windowId: string = '';
   @LocalStorageLink('startUri') launchUri: string = '';
   @StorageLink('phoneRegularLaunchSurface') lastRegularSurface: string = 'home';
@@ -442,6 +451,10 @@ struct PhoneBrowser {
   @StorageLink('phoneLastSearchEngine') lastSearchEngine: string = '';
   @StorageLink('phoneLastHomeProvider') lastHomeProvider: string = '';
   @StorageLink('phoneBackdrop') savedBackdrop: string = '';
+  @StorageLink('phoneWallpaperPalette') savedPalette: string = '';
+  @State @Watch('syncBarColors') wallpaperPalette: WallpaperPalette | undefined = undefined;
+  private lastTints?: ThemeTints;
+  private paletteRequest: WallpaperRequest = new WallpaperRequest();
   @State private mountingEngine: boolean = false;
   @State private awaitingRestore: boolean = true;
   private earlyNavigation: string = '';
@@ -561,6 +574,8 @@ struct PhoneBrowser {
   private notificationDialog?: CustomDialogController;
   private siteController?: CustomDialogController;
   private sitePromptId: number = 0;
+  @State private passwordNotice: SiteDialogModel | undefined = undefined;
+  @State private passwordBar: SiteDialogModel | undefined = undefined;
   @State selectionMenu: SiteDialogModel | undefined = undefined;
   @State private selectionExpanded: boolean = false;
   @State private privateMore: SiteDialogModel | undefined = undefined;
@@ -598,7 +613,12 @@ struct PhoneBrowser {
   @State menuOpen: boolean = false;
   @State @Watch('syncBarColors') showStartPage: boolean = false;
   @State loadProgress: number = -1;
-  @State privateMode: boolean = false;
+  @State @Watch('syncBarColors') privateMode: boolean = false;
+  @State pageFullscreen: boolean = false;
+  private privateFullscreenHandler?: FullScreenExitHandler;
+  private privateFullscreenTab: number = -1;
+  private changingSystemBars: boolean = false;
+  private pendingFullscreenBars?: boolean;
   @State private startupState: BrowserStartupState = BrowserStartupState.Ready;
   private retryStartup?: () => void;
 
@@ -769,6 +789,7 @@ struct PhoneBrowser {
     if (this.savedBackdrop) {
       try { this.homeTheme = JSON.parse(this.savedBackdrop) as HomeTheme; } catch { this.savedBackdrop = ''; }
     }
+    this.wallpaperPalette = restorePalette(this.savedPalette, this.activeThemeSource());
     if (!this.welcomeDone) { this.signinStage = 'welcome'; this.signinOrigin = 'welcome'; }
     // This is the same unbranded default tile list packaged by Chromium for Android.
     try {
@@ -786,6 +807,18 @@ struct PhoneBrowser {
         return;
       }
       if (state.siteDialog !== undefined) {
+        if (state.siteDialog.kind === 'passwordSave') {
+          if (this.passwordNotice) { this.finishSiteDialog(this.passwordNotice.id, 'dismiss'); }
+          this.passwordNotice = state.siteDialog;
+          if (!this.pageVisible || this.privateMode || state.siteDialog.tab !== this.activeId) {
+            this.finishSiteDialog(state.siteDialog.id, 'dismiss');
+          }
+          return;
+        }
+        if (state.siteDialog.kind === 'passwordBar') {
+          this.offerPasswords(state.siteDialog);
+          return;
+        }
         if (this.selectionMenu && this.selectionMenu.id !== state.siteDialog.id) {
           this.finishSiteDialog(this.selectionMenu.id, 'dismiss');
         }
@@ -857,6 +890,18 @@ struct PhoneBrowser {
         if (!this.privateMode && this.activeId === state.pullTab) { this.pullDistance = state.pullDistance || 0; }
         return;
       }
+      if (state.fullscreenTab !== undefined) {
+        // Switching models reuses this snapshot before the next native reply.
+        const regular = this.regularState;
+        if (regular && regular.tabs[regular.active]?.id === state.fullscreenTab) {
+          regular.pageFullscreen = state.pageFullscreen;
+          regular.fullscreenOrigin = state.fullscreenOrigin;
+        }
+        if (!this.privateMode && state.fullscreenTab === this.activeId) {
+          this.setPageFullscreen(!!state.pageFullscreen, state.fullscreenOrigin);
+        }
+        return;
+      }
       if (state.navigationTab !== undefined) {
         if (!this.privateMode && this.activeId === state.navigationTab) { this.updateNavigation(state); }
         return;
@@ -871,6 +916,17 @@ struct PhoneBrowser {
           this.themeImages = state.themeImages;
           this.imagesLoading = false;
         }
+        return;
+      }
+      if (state.paletteRequest !== undefined) {
+        const source = this.activeThemeSource();
+        if (this.paletteRequest.matches(state.paletteRequest, source) &&
+            state.wallpaperColors?.light && state.wallpaperColors.dark) {
+          const palette: WallpaperPalette = { source, colors: state.wallpaperColors };
+          this.wallpaperPalette = palette;
+          this.savedPalette = JSON.stringify(palette);
+        }
+        this.paletteRequest.finish(state.paletteRequest);
         return;
       }
       if (state.browserColorScheme !== undefined) {
@@ -888,6 +944,7 @@ struct PhoneBrowser {
       if (state.phoneTheme !== undefined) {
         const theme = state.phoneTheme;
         if (theme.daily) { theme.refreshAfter = Date.now() + 86400000; }
+        if (theme.url !== this.homeTheme.url || this.backgroundName) { this.resetWallpaperColors(); }
         this.homeTheme = theme;
         this.savedBackdrop = JSON.stringify(theme);
         if (this.homeTheme.url) {
@@ -1131,7 +1188,12 @@ struct PhoneBrowser {
         }
       }
       this.regularState = state;
+      const firstTabs = !this.regularTabs.length && state.tabs.length > 0;
       this.regularTabs = state.tabs;
+      if (firstTabs) {
+        this.requestPresetColors();
+        if (this.paintedWallpaper) { this.sampleWallpaper(this.paintedWallpaper); }
+      }
       if (state.regularModelReady) {
         const keys = new Set<string>(state.pendingPreviews || []);
         state.tabs.forEach((tab: PhoneTab) => { if (tab.previewKey) { keys.add(tab.previewKey); } });
@@ -1167,6 +1229,7 @@ struct PhoneBrowser {
   private presentRegular(state: BrowserState): void {
     this.desktopSite = !!state.desktopSite;
     if (state.emptyOverview) {
+      this.setPageFullscreen(false);
       this.restoringWebPage = false;
       if (this.lastRegularSurface !== 'hub') { this.lastRegularSurface = 'hub'; }
       if (!this.emptyRegularHub) {
@@ -1243,6 +1306,9 @@ struct PhoneBrowser {
 
   private updateNavigation(state: BrowserState): void {
     if (this.awaitingRestore) { return; }
+    if (state.pageFullscreen !== undefined) {
+      this.setPageFullscreen(state.pageFullscreen, state.fullscreenOrigin);
+    }
     this.regularWebDocument = !!state.webDocument;
     if (state.showStartPage !== undefined) {
       this.showStartPage = state.showStartPage;
@@ -1298,10 +1364,10 @@ struct PhoneBrowser {
     this.timer = setInterval(() => this.send('state'), 750);
   }
 
-  private browserSurface(): Resource {
+  private browserSurface(): ResourceColor {
     if (this.showStartPage && !this.privateMode) { return this.ntpSurface(); }
-    if (this.showStartPage && this.privateMode) { return $r('app.color.phone_ntp'); }
-    return $r('app.color.phone_toolbar');
+    if (this.showStartPage && this.privateMode) { return this.colors.ntp; }
+    return this.colors.toolbar;
   }
 
   private get settingsPane(): string {
@@ -1339,22 +1405,22 @@ struct PhoneBrowser {
     }
   }
 
-  private secondarySurface(scene: string): Resource {
+  private secondarySurface(scene: string): ResourceColor {
     if (scene === 'bookmarks' || scene === 'history' || scene === 'clearData') {
-      return $r('app.color.phone_bookmark_surface');
+      return this.colors.bookmarkSurface;
     }
-    return ['最近打开的标签页','帮助和反馈'].includes(scene) ? $r('app.color.phone_module') : $r('app.color.phone_toolbar');
+    return ['最近打开的标签页','帮助和反馈'].includes(scene) ? this.colors.module : this.colors.toolbar;
   }
 
-  private bottomSurface(): Resource {
-    if (this.signinStage || this.signinSheet || this.library === '帮助和反馈' || this.library === '最近打开的标签页') { return $r('app.color.phone_module'); }
-    if (this.library === 'bookmarks' || this.library === 'history' || this.library === 'clearData') { return $r('app.color.phone_bookmark_surface'); }
-    if (this.tabSheet) { return $r('app.color.phone_toolbar'); }
-    if (this.library === 'settings') { return $r('app.color.phone_ntp'); }
+  private bottomSurface(): ResourceColor {
+    if (this.signinStage || this.signinSheet || this.library === '帮助和反馈' || this.library === '最近打开的标签页') { return this.colors.module; }
+    if (this.library === 'bookmarks' || this.library === 'history' || this.library === 'clearData') { return this.colors.bookmarkSurface; }
+    if (this.tabSheet) { return this.colors.toolbar; }
+    if (this.library === 'settings') { return this.colors.ntp; }
     if (this.showStartPage && !this.library && !this.editing && !this.privateMode) {
       return this.ntpSurface();
     }
-    return $r('app.color.phone_page');
+    return this.colors.page;
   }
 
   private signinCoversBrowser(): boolean {
@@ -1414,13 +1480,73 @@ struct PhoneBrowser {
     this.syncBarColors();
   }
 
+  private setPageFullscreen(enabled: boolean, origin?: string): void {
+    if (this.pageFullscreen === enabled) { return; }
+    this.pageFullscreen = enabled;
+    this.pullDistance = 0;
+    this.syncToolbarInset();
+    this.updateFullscreenBars(enabled);
+    if (enabled && this.pageVisible) {
+      // Only the requesting frame can identify the origin of an embedded player.
+      this.postSnackbar('fullscreen', origin ? $r('app.string.phone_fullscreen_exit_origin', origin) :
+        $r('app.string.phone_fullscreen_exit'));
+    } else {
+      this.clearSnackbars('fullscreen');
+    }
+  }
+
+  // Serialize requests so a quick exit cannot leave the system bars hidden.
+  // Keep the edge-to-edge window and its split/floating bounds intact.
+  private async updateFullscreenBars(enabled: boolean): Promise<void> {
+    this.pendingFullscreenBars = enabled;
+    if (this.changingSystemBars) { return; }
+    this.changingSystemBars = true;
+    try {
+      while (this.pendingFullscreenBars !== undefined) {
+        const visible = !this.pendingFullscreenBars;
+        this.pendingFullscreenBars = undefined;
+        const win = this.insetWindow;
+        if (!win) { break; }
+        try {
+          await win.setSpecificSystemBarEnabled('status', visible);
+        } catch (e) { console.debug('Status bar unavailable: ' + (e as BusinessError).code); }
+        try {
+          await win.setSpecificSystemBarEnabled('navigationIndicator', visible);
+        } catch (e) { console.debug('Navigation indicator unavailable: ' + (e as BusinessError).code); }
+      }
+    } finally {
+      this.changingSystemBars = false;
+      this.readInsets();
+      this.syncBarColors();
+    }
+  }
+
+  private leavePageFullscreen(): boolean {
+    if (!this.pageFullscreen) { return false; }
+    if (this.privateMode) {
+      try { this.privateFullscreenHandler?.exitFullScreen(); }
+      catch (_) { this.endPrivateFullscreen(this.privateFullscreenTab); }
+    } else {
+      this.send('exitPageFullscreen', String(this.activeId));
+    }
+    return true;
+  }
+
+  private endPrivateFullscreen(id: number): void {
+    if (id !== this.privateFullscreenTab) { return; }
+    this.privateFullscreenHandler = undefined;
+    this.privateFullscreenTab = -1;
+    if (this.privateMode) { this.setPageFullscreen(false); }
+  }
+
   private stripHeight(): number {
+    if (this.pageFullscreen) { return 0; }
     return this.signinStage === 'web' || this.signinStage === 'terms' ||
       !showStrip(this.largeScreen, this.windowWidth) ? 0 : STRIP_HEIGHT;
   }
 
   private toolbarTop(): number {
-    return this.topInset + this.stripHeight();
+    return this.pageFullscreen ? 0 : this.topInset + this.stripHeight();
   }
 
   private fullToolbar(): boolean {
@@ -1493,12 +1619,12 @@ struct PhoneBrowser {
   }
 
   private toolbarAtBottom(): boolean {
-    return !this.largeScreen && !this.signinStage && this.bottomToolbar && !this.showStartPage && !this.editing && !this.finding;
+    return !this.pageFullscreen && !this.largeScreen && !this.signinStage && this.bottomToolbar && !this.showStartPage && !this.editing && !this.finding;
   }
 
   private themeMode(): ThemeColorMode {
     // Global settings use the profile theme even when opened from a private tab.
-    const privateSurface = this.library !== 'settings' && (this.tabSheet ? this.hubPrivate : this.privateMode);
+    const privateSurface = this.usesPrivateTheme();
     if (privateSurface || this.browserColorScheme === 'dark') { return ThemeColorMode.DARK; }
     return this.browserColorScheme === 'light' ? ThemeColorMode.LIGHT : ThemeColorMode.SYSTEM;
   }
@@ -1525,16 +1651,40 @@ struct PhoneBrowser {
       !!this.paintedWallpaper && this.paintedWallpaper === this.homeWallpaperSource();
   }
 
+  private usesPrivateTheme(): boolean {
+    return privateTheme(this.privateMode, this.tabSheet, this.hubPrivate, this.library === 'settings');
+  }
+
+  private activeThemeSource(): string {
+    return themeSource(this.homeWallpaperSource(), this.colorName);
+  }
+
+  private syncTheme(): void {
+    const tints = this.wallpaperPalette ?
+      themeTints(this.wallpaperPalette, this.activeThemeSource(), this.darkArtwork(), this.usesPrivateTheme()) : undefined;
+    if (this.lastTints !== tints) {
+      this.lastTints = tints;
+      this.colors = new PhoneColors(tints, this.darkArtwork());
+    }
+  }
+
+  private windowColor(resources: resourceManager.ResourceManager, color: ResourceColor): number {
+    if (typeof color === 'string') { return parseInt(color.slice(1), 16) & 0xFFFFFF; }
+    if (typeof color === 'number') { return color & 0xFFFFFF; }
+    return resources.getColorSync((color as Resource).id) & 0xFFFFFF;
+  }
+
   private toolbarInk(): ResourceColor {
-    return this.hasWallpaperToolbar() ? Color.White : $r('app.color.phone_ink');
+    return this.hasWallpaperToolbar() ? Color.White : this.colors.ink;
   }
 
   private toolbarSurface(): ResourceColor {
     if (this.hasWallpaperToolbar()) { return Color.Transparent; }
-    return this.largeScreen ? $r('app.color.phone_toolbar') : this.browserSurface();
+    return this.largeScreen || this.colors.arkTheme ? this.colors.toolbar : this.browserSurface();
   }
 
   private async syncBarColors(): Promise<void> {
+    this.syncTheme();
     this.syncToolbarInset();
     const ui = this.getUIContext();
     const name = ui.getWindowName();
@@ -1547,12 +1697,12 @@ struct PhoneBrowser {
         resources = resources.getOverrideResourceManager(config);
       }
       const win = window.findWindow(name);
-      const background = this.visibleWebColor() ? this.pageColor : resources.getColorSync(this.bottomSurface().id) & 0xFFFFFF;
+      const background = this.visibleWebColor() ? this.pageColor : this.windowColor(resources, this.bottomSurface());
       win.setWindowBackgroundColor('#' + background.toString(16).padStart(6, '0'));
       const wallpaperStatusBar = this.hasWallpaperToolbar() && !this.library &&
         !this.tabSheet && !this.finding && !this.signinStage;
       const ink = wallpaperStatusBar ? 'ffffff' :
-        (resources.getColorSync($r('app.color.phone_ink').id) & 0xFFFFFF).toString(16).padStart(6, '0');
+        this.windowColor(resources, this.colors.ink).toString(16).padStart(6, '0');
       await win.setWindowSystemBarProperties({
         statusBarColor: '#00000000', statusBarContentColor: '#' + ink,
         navigationBarColor: '#00000000', navigationBarContentColor: (299 * ((background >> 16) & 255) + 587 * ((background >> 8) & 255) +
@@ -1570,9 +1720,11 @@ struct PhoneBrowser {
     this.maybeOfferNotifications();
     this.observeInsets();
     this.readInsets();
+    if (this.pageFullscreen) { this.updateFullscreenBars(true); }
     if (this.activeId >= 0 && this.showStartPage && !this.privateMode) {
       this.send('engines');
       this.refreshHomeTheme();
+      if (this.paintedWallpaper) { this.sampleWallpaper(this.paintedWallpaper); }
     }
     this.syncBarColors();
     if (this.mountingEngine) { this.requestInitialState(); }
@@ -1615,6 +1767,8 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    this.paletteRequest.clear();
+    this.setPageFullscreen(false);
     ++this.authEpoch;
     this.cancelDiscover();
     this.getUIContext().getHostContext()?.eventHub.off(PHONE_NOTICE_EVENT, this.showNotice);
@@ -2080,7 +2234,7 @@ struct PhoneBrowser {
     if (this.privateMore) { this.clearPrivateSelection(); return true; }
     if (this.selectionMenu) { this.finishSiteDialog(this.selectionMenu.id, 'dismiss'); return true; }
     if (this.editing) { this.stopEditing(); return true; }
-    return this.hideKeyboardForBack() || this.navigateBack();
+    return this.hideKeyboardForBack() || this.leavePageFullscreen() || this.navigateBack();
   }
 
   private consumeSettingsBack(): boolean {
@@ -2163,7 +2317,7 @@ struct PhoneBrowser {
   @Builder
   icon(source: () => Resource, size: number = 24, onToolbar: boolean = false) {
     Image(source()).width(size).height(size).objectFit(ImageFit.Contain)
-      .fillColor(onToolbar ? this.toolbarInk() : $r('app.color.phone_ink')).focusable(false)
+      .fillColor(onToolbar ? this.toolbarInk() : this.colors.ink).focusable(false)
   }
 
 
@@ -2226,13 +2380,13 @@ struct PhoneBrowser {
       Row({space:10}) {
         this.icon(() => this.privateMode ? $r('app.media.phone_menu_incognito') : $r('app.media.phone_tabs'), 20)
         Text(this.dragHintTitle(this.toolbarDragX))
-          .fontSize(16).fontColor($r('app.color.phone_ink')).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+          .fontSize(16).fontColor(this.colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
       }.constraintSize({maxWidth:'86%'}).height(48).padding({left:16,right:16}).borderRadius(24)
-        .backgroundColor($r('app.color.phone_module')).shadow(ShadowStyle.OUTER_DEFAULT_XS)
+        .backgroundColor(this.colors.module).shadow(ShadowStyle.OUTER_DEFAULT_XS)
         .translate({x:this.toolbarDragX * 0.38}).opacity(Math.min(1, Math.abs(this.toolbarDragX) / 32))
     } else if (this.toolbarDragY > 0) {
       Row() { this.icon(() => $r('app.media.phone_tabs'), 22) }.width(44).height(44).justifyContent(FlexAlign.Center)
-        .backgroundColor($r('app.color.phone_module')).borderRadius(22).shadow(ShadowStyle.OUTER_DEFAULT_XS)
+        .backgroundColor(this.colors.module).borderRadius(22).shadow(ShadowStyle.OUTER_DEFAULT_XS)
         .translate({y:(this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.35})
     }
   }
@@ -2268,7 +2422,7 @@ struct PhoneBrowser {
     // Android's modern_toolbar_tablet_text_box_background has 4 dp insets.
     // Anchor the focused popover to the full hit area, not the inset fill.
     Stack() {
-      Row().width('100%').height(40).borderRadius(24).backgroundColor($r('app.color.phone_field'))
+      Row().width('100%').height(40).borderRadius(24).backgroundColor((this.colors.field))
         .hitTestBehavior(HitTestMode.None)
       Row() {
         Button({type:ButtonType.Circle}) {
@@ -2282,10 +2436,10 @@ struct PhoneBrowser {
         Button({type:ButtonType.Normal}) {
           Text() {
             if (this.showStartPage || !this.currentUrl) {
-              Span(this.searchHint()).fontColor($r('app.color.phone_subtle'))
+              Span(this.searchHint()).fontColor((this.colors.subtle))
             } else {
-              Span(tabletLocation(this.currentUrl).origin).fontColor($r('app.color.phone_ink'))
-              Span(tabletLocation(this.currentUrl).rest).fontColor($r('app.color.phone_subtle'))
+              Span(tabletLocation(this.currentUrl).origin).fontColor((this.colors.ink))
+              Span(tabletLocation(this.currentUrl).rest).fontColor((this.colors.subtle))
             }
           }.width('100%').fontSize(16).maxLines(1).textAlign(TextAlign.Start)
             .textOverflow({overflow:TextOverflow.Ellipsis})
@@ -2294,7 +2448,7 @@ struct PhoneBrowser {
         if (this.tabletButtons().bookmark) {
           Button({type:ButtonType.Circle}) {
             Image(this.canSharePage() ? this.bookmarkIcon() : $r('app.media.phone_menu_star')).width(24).height(24)
-              .fillColor(this.canSharePage() && this.pageBookmarkId ? $r('app.color.phone_accent') : $r('app.color.phone_ink'))
+              .fillColor(this.canSharePage() && this.pageBookmarkId ? this.colors.accent : this.colors.ink)
           }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
             .enabled(this.canSharePage()).opacity(this.canSharePage() ? 1 : 0.4)
             .accessibilityText(this.canSharePage() && this.pageBookmarkId ? '编辑书签' : '添加书签')
@@ -2316,16 +2470,16 @@ struct PhoneBrowser {
           this.useCustomHome && this.customHome ? this.customHome : (this.privateMode ? PRIVATE_START : 'about:blank#newtab')), available: true, tint: this.toolbarInk() })
       }
       if (this.largeScreen && this.tabletButtons().back) {
-        PhoneActionButton({ source: $r('app.media.phone_back'), label: '后退',
+        PhoneActionButton({ source: $r('app.media.phone_back'), label: '后退', tint: this.toolbarInk(),
           activate: () => this.action('back'), available: this.back })
       }
       if (this.largeScreen && this.tabletButtons().forward) {
-        PhoneActionButton({ source: $r('app.media.phone_forward'), label: '前进',
+        PhoneActionButton({ source: $r('app.media.phone_forward'), label: '前进', tint: this.toolbarInk(),
           activate: () => this.action('forward'), available: this.forward })
       }
       if (this.largeScreen && this.tabletButtons().reload) {
         PhoneActionButton({ source: this.loading ? $r('app.media.phone_close') : $r('app.media.phone_refresh'),
-          label: this.loading ? '停止加载' : '刷新', available: !this.showStartPage,
+          label: this.loading ? '停止加载' : '刷新', tint: this.toolbarInk(), available: !this.showStartPage,
           activate: () => this.action(this.loading ? 'stop' : 'reload') })
       }
       if (this.largeScreen) {
@@ -2335,11 +2489,11 @@ struct PhoneBrowser {
           Row({ space: 9 }) {
             this.icon(() => this.currentUrl ? $r('app.media.phone_tune') : $r('app.media.phone_search'), 18)
             Text(this.currentUrl ? this.host(this.currentUrl) : '搜索或输入网址').fontSize(16)
-              .fontColor($r('app.color.phone_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontColor((this.colors.ink)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
           }.width('100%')
         }.height(40).layoutWeight(1).padding({ left: 13, right: 12 })
-          .backgroundColor($r('app.color.phone_field')).accessibilityText('地址栏').onClick(() => this.editAddress())
+          .backgroundColor((this.colors.field)).accessibilityText('地址栏').onClick(() => this.editAddress())
           .bindContextMenu(this.addressPositionMenu(), ResponseType.LongPress)
       } else {
         Blank().layoutWeight(1)
@@ -2403,6 +2557,24 @@ struct PhoneBrowser {
     Menu() {
       MenuItem({ content: this.bottomToolbar ? '将地址栏移至顶部' : '将地址栏移至底部' })
         .onClick(() => { this.bottomToolbar = !this.bottomToolbar; })
+    }
+  }
+
+  private canOfferPasswords(model: SiteDialogModel): boolean {
+    return model.tab === this.activeId && this.pageVisible && !this.privateMode && !this.showStartPage &&
+      !this.library && !this.tabSheet && !this.editing && !this.signinStage && !this.signinSheet &&
+      !this.menuOpen && !this.siteSheet && !this.pageFullscreen && !this.selectionMenu;
+  }
+
+  private offerPasswords(model: SiteDialogModel): void {
+    // A keyboard accessory isn't a modal site prompt. Don't block permissions,
+    // text selection or a save prompt when the login is submitted.
+    if (this.passwordBar) { this.finishSiteDialog(this.passwordBar.id, 'dismiss'); }
+    this.passwordBar = model;
+    if (!this.canOfferPasswords(model) || this.sitePromptId ||
+        (!model.accounts?.length && deviceInfo.sdkApiVersion < 26)) {
+      this.finishSiteDialog(model.id, 'dismiss');
+      return;
     }
   }
 
@@ -2471,7 +2643,7 @@ struct PhoneBrowser {
       return;
     }
     this.siteController = new CustomDialogController({
-      builder: PhoneSiteDialog({ model: model, mode: this.themeMode(),
+      builder: PhoneSiteDialog({ colors: this.colors, model: model, mode: this.themeMode(),
         answer: (choice: string) => this.finishSiteDialog(model.id, choice) }),
       autoCancel: true, alignment: DialogAlignment.Center, customStyle: true,
       cancel: () => this.finishSiteDialog(model.id, 'dismiss')
@@ -2480,6 +2652,8 @@ struct PhoneBrowser {
   }
 
   private removeSiteDialog(id: number): void {
+    if (this.passwordNotice?.id === id) { this.passwordNotice = undefined; }
+    if (this.passwordBar?.id === id) { this.passwordBar = undefined; }
     if (this.selectionMenu?.id === id) { this.selectionMenu = undefined; }
     this.siteDialogQueue = this.siteDialogQueue.filter((p: SiteDialogModel) => p.id !== id);
     if (this.sitePromptId === id) {
@@ -2491,7 +2665,8 @@ struct PhoneBrowser {
   }
 
   private finishSiteDialog(id: number, decision: string): void {
-    if (!this.siteDialogQueue.some((p: SiteDialogModel) => p.id === id)) { return; }
+    if (this.passwordBar?.id !== id && this.passwordNotice?.id !== id &&
+        !this.siteDialogQueue.some((p: SiteDialogModel) => p.id === id)) { return; }
     this.removeSiteDialog(id);
     const reply: SiteDialogAnswer = { id, decision };
     this.send('siteDialogReply', JSON.stringify(reply));
@@ -2501,6 +2676,8 @@ struct PhoneBrowser {
   private dismissSiteDialogs(): void {
     const pending = this.siteDialogQueue.slice();
     this.siteDialogQueue = [];
+    if (this.passwordNotice) { pending.push(this.passwordNotice); this.passwordNotice = undefined; }
+    if (this.passwordBar) { pending.push(this.passwordBar); this.passwordBar = undefined; }
     if (this.sitePromptId) { this.removeSiteDialog(this.sitePromptId); }
     pending.forEach((model: SiteDialogModel) => {
       const reply: SiteDialogAnswer = { id: model.id, decision: 'dismiss' };
@@ -2560,7 +2737,7 @@ struct PhoneBrowser {
       PhoneActionButton({ source: $r('app.media.phone_up'), label: '上一个匹配项', activate: () => this.pageCommand('findPrevious', this.findText), available: !!this.findText })
       PhoneActionButton({ source: $r('app.media.phone_down'), label: '下一个匹配项', activate: () => this.pageCommand(this.privateMode ? 'findNext' : 'find', this.findText), available: !!this.findText })
       PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭查找', activate: () => this.endFind() })
-    }.width('100%').height(56).backgroundColor($r('app.color.phone_toolbar'))
+    }.width('100%').height(56).backgroundColor(this.colors.toolbar)
   }
 
   private searchOriginY(): number {
@@ -2575,7 +2752,7 @@ struct PhoneBrowser {
     Stack({alignContent:Alignment.Top}) {
       Column() {
         if (this.fullToolbar()) { this.browserToolbar() }
-      }.width('100%').padding({top:this.toolbarTop()}).backgroundColor($r('app.color.phone_toolbar'))
+      }.width('100%').padding({top:this.toolbarTop()}).backgroundColor(this.colors.toolbar)
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
       Column() {
         PhoneOmnibox({
@@ -2600,7 +2777,7 @@ struct PhoneBrowser {
         })
       }.width('100%').height('100%').padding({top:this.toolbarTop()})
     }.width('100%').height('100%')
-      .backgroundColor(this.fullToolbar() ? Color.Transparent : $r('app.color.phone_tile'))
+      .backgroundColor(this.fullToolbar() ? Color.Transparent : this.colors.tile)
   }
 
   private shortcuts(): FrequentSite[] {
@@ -2633,17 +2810,17 @@ struct PhoneBrowser {
       Column().height('100%').width('100%').backgroundColor('#60000000').expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         .onClick(() => { this.addingShortcut = false; })
       Column({ space: 12 }) {
-        Text('添加快捷方式').fontSize(22).width('100%').fontColor($r('app.color.phone_ink'))
+        Text('添加快捷方式').fontSize(22).width('100%').fontColor(this.colors.ink)
         TextInput({ placeholder: '名称', text: this.shortcutTitle }).onChange((v: string) => { this.shortcutTitle = v; })
         TextInput({ placeholder: '网址', text: this.shortcutUrl }).onChange((v: string) => { this.shortcutUrl = v; this.shortcutError = ''; })
-        if (this.shortcutError) { Text(this.shortcutError).fontSize(14).fontColor($r('app.color.phone_ink')) }
+        if (this.shortcutError) { Text(this.shortcutError).fontSize(14).fontColor(this.colors.ink) }
         Row({ space: 12 }) {
-          Button('取消').type(ButtonType.Capsule).backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+          Button('取消').type(ButtonType.Capsule).backgroundColor(Color.Transparent).fontColor(this.colors.accent)
             .onClick(() => { this.addingShortcut = false; })
           Button('添加').type(ButtonType.Capsule).enabled(!!this.shortcutUrl.trim())
-            .fontColor($r('app.color.phone_on_selected')).backgroundColor($r('app.color.phone_selected')).onClick(() => this.saveShortcut())
+            .fontColor(this.colors.onSelected).backgroundColor(this.colors.selected).onClick(() => this.saveShortcut())
         }.width('100%').justifyContent(FlexAlign.End)
-      }.width('88%').constraintSize({ maxWidth: 360 }).padding(24).borderRadius(28).backgroundColor($r('app.color.phone_module')).transition(popupTransition())
+      }.width('88%').constraintSize({ maxWidth: 360 }).padding(24).borderRadius(28).backgroundColor(this.colors.module).transition(popupTransition())
     }.height('100%').width('100%')
   }
 
@@ -2651,8 +2828,8 @@ struct PhoneBrowser {
   resumeCard(tab: PhoneTab) {
     Column({ space: 12 }) {
       Row() {
-        Text('继续浏览').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink')).layoutWeight(1)
-        Text('查看全部').fontSize(14).fontColor($r('app.color.phone_accent')).padding(4).onClick(() => this.showTabs())
+        Text('继续浏览').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink).layoutWeight(1)
+        Text('查看全部').fontSize(14).fontColor(this.colors.accent).padding(4).onClick(() => this.showTabs())
       }.width('100%')
       Row({ space: 16 }) {
         Stack() {
@@ -2661,15 +2838,15 @@ struct PhoneBrowser {
           } else {
             PhoneSiteIcon({ url: tab.url, diameter: 40, icons: this.icons, fetch: (url: string) => this.send('favicon', url) })
           }
-        }.width(106).height(106).borderRadius(12).clip(true).backgroundColor($r('app.color.phone_tile'))
+        }.width(106).height(106).borderRadius(12).clip(true).backgroundColor(this.colors.tile)
         Column({ space: 6 }) {
           Text(tab.title || this.host(tab.url)).fontSize(16).fontWeight(FontWeight.Medium).width('100%').maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_ink'))
-          Text(this.host(tab.url)).fontSize(12).width('100%').maxLines(1).fontColor($r('app.color.phone_subtle'))
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.colors.ink)
+          Text(this.host(tab.url)).fontSize(12).width('100%').maxLines(1).fontColor(this.colors.subtle)
         }.layoutWeight(1)
       }.width('100%').onClick(() => this.action('select', String(tab.id)))
     }.id('phoneNtpResume').width('100%').padding({ top: 16, bottom: 20, left: 20, right: 20 }).borderRadius(20)
-      .backgroundColor($r('app.color.phone_module')).margin({ top: 12 })
+      .backgroundColor(this.colors.module).margin({ top: 12 })
   }
 
   private watchBookmark(refresh: boolean = false): void {
@@ -2708,6 +2885,10 @@ struct PhoneBrowser {
     const page = this.privatePages.get(this.activePrivate);
     if (!page || !this.privateMode) { return; }
     this.refreshPrivateTabs();
+    if (this.pageFullscreen && (page.id !== this.privateFullscreenTab || page.url === PRIVATE_START)) {
+      this.leavePageFullscreen();
+      this.endPrivateFullscreen(this.privateFullscreenTab);
+    }
     if (this.activeId !== page.id) { this.clearPrivateSelection(); }
     this.activeId = page.id;
     this.showStartPage = page.url === PRIVATE_START;
@@ -2801,6 +2982,7 @@ struct PhoneBrowser {
       if (typeof webview.WebviewController.setUserAgentClientHintsEnabled === 'function') {
         webview.WebviewController.setUserAgentClientHintsEnabled(true);
       }
+      PhonePrivateTab.initializeUserAgents();
       this.arkWebInitialized = true;
     }
     const page = new PhonePrivateTab(this.nextPrivateId++);
@@ -3142,6 +3324,10 @@ struct PhoneBrowser {
   private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false): void {
     if (toPrivate) { this.cancelDiscover(); this.clearSnackbars('tabs'); }
     if (toPrivate !== this.privateMode) {
+      if (this.leavePageFullscreen()) {
+        if (this.privateMode) { this.endPrivateFullscreen(this.privateFullscreenTab); }
+        this.setPageFullscreen(false);
+      }
       this.visitedManagers.clear();
       this.clearPrivateSelection();
       this.dismissSiteDialogs();
@@ -3177,11 +3363,11 @@ struct PhoneBrowser {
   privateInfoList(heading: Resource, entries: Resource[]) {
     Column() {
       Text(heading).fontSize(14).lineHeight(22).fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.phone_ink'))
+        .fontColor(this.colors.ink)
       ForEach(entries, (entry: Resource) => {
         Row({ space: 8 }) {
-          Text('•').fontSize(14).lineHeight(22).fontColor($r('app.color.phone_subtle')).accessibilityLevel('no')
-          Text(entry).fontSize(14).lineHeight(22).fontColor($r('app.color.phone_subtle')).layoutWeight(1)
+          Text('•').fontSize(14).lineHeight(22).fontColor(this.colors.subtle).accessibilityLevel('no')
+          Text(entry).fontSize(14).lineHeight(22).fontColor(this.colors.subtle).layoutWeight(1)
         }.alignItems(VerticalAlign.Top).padding({ left: 8 })
       }, (entry: Resource) => String(entry.id))
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -3193,21 +3379,21 @@ struct PhoneBrowser {
       Blank().height(this.toolbarTop() + 56).flexGrow(0)
       PhonePageScroll({ content: this.privateHomeContent.bind(this) })
         .width('100%').layoutWeight(1)
-    }.width('100%').height('100%').backgroundColor($r('app.color.phone_ntp'))
+    }.width('100%').height('100%').backgroundColor(this.colors.ntp)
   }
 
   @Builder
   privateHomeContent() {
     Column({ space: 18 }) {
       this.icon(() => $r('app.media.phone_menu_incognito'), this.largeScreen ? 120 : 72)
-      Text($r('app.string.incognito_title')).fontSize(24).fontColor($r('app.color.phone_ink'))
-      Text($r('app.string.incognito_subtitle')).fontSize(14).lineHeight(22).fontColor($r('app.color.phone_subtle'))
+      Text($r('app.string.incognito_title')).fontSize(24).fontColor(this.colors.ink)
+      Text($r('app.string.incognito_subtitle')).fontSize(14).lineHeight(22).fontColor(this.colors.subtle)
       this.privateInfoList($r('app.string.incognito_not_saved'), [$r('app.string.incognito_history'),
         $r('app.string.incognito_site_data'), $r('app.string.incognito_forms')])
       this.privateInfoList($r('app.string.incognito_visible'), [$r('app.string.incognito_sites'),
         $r('app.string.incognito_employer'), $r('app.string.incognito_provider')])
       Button($r('app.string.incognito_learn_more')).height(48).padding(0).backgroundColor(Color.Transparent)
-        .fontColor($r('app.color.phone_accent')).onClick(() => this.action('open', 'https://support.google.com/chrome/?p=incognito'))
+        .fontColor(this.colors.accent).onClick(() => this.action('open', 'https://support.google.com/chrome/?p=incognito'))
     }.width('100%').constraintSize({ maxWidth: 600 }).alignItems(HorizontalAlign.Start)
       .padding({ left: 24, right: 24, top: 24, bottom: 24 + this.bottomInset })
   }
@@ -3242,13 +3428,75 @@ struct PhoneBrowser {
     }
   }
 
+  private requestPresetColors(): void {
+    const preset = PALETTES.find((item: Palette) => item.name === this.colorName);
+    if (!preset || this.homeWallpaperSource() || !this.widget || !this.regularTabs.length) { return; }
+    const source = this.activeThemeSource();
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    if (!resources || this.wallpaperPalette?.source === source) { return; }
+    const id = this.paletteRequest.start(source);
+    if (!id) { return; }
+    try {
+      // Android resolves the primary resource separately in day and night mode.
+      const light = resources.getConfigurationSync();
+      light.colorMode = resourceManager.ColorMode.LIGHT;
+      const lightSeed = resources.getOverrideResourceManager(light).getColorSync(preset.primary.id) & 0xFFFFFF;
+      const dark = resources.getConfigurationSync();
+      dark.colorMode = resourceManager.ColorMode.DARK;
+      const darkSeed = resources.getOverrideResourceManager(dark).getColorSync(preset.primary.id) & 0xFFFFFF;
+      this.send('themePalette', JSON.stringify({ id, lightSeed, darkSeed }));
+    } catch { this.paletteRequest.finish(id); }
+  }
+
+  private resetWallpaperColors(): void {
+    this.paletteRequest.clear();
+    this.wallpaperPalette = undefined;
+    this.savedPalette = '';
+  }
+
+  private async sampleWallpaper(source: string): Promise<void> {
+    // Only sample the wallpaper Image after its first successful paint. The
+    // gradient, web content, toolbar and any open sheet are separate siblings.
+    if (!source || source !== this.homeWallpaperSource() || this.privateMode ||
+        !this.widget || !this.regularTabs.length || this.wallpaperPalette?.source === source) { return; }
+    const id = this.paletteRequest.start(source);
+    if (!id) { return; }
+    let map: image.PixelMap | undefined;
+    try {
+      const ui = this.getUIContext();
+      const size = ui.getComponentUtils().getRectangleById('phoneWallpaperImage').size;
+      const scale = Math.min(1, 100 / Math.max(1, size.width, size.height));
+      map = await ui.getComponentSnapshot().get('phoneWallpaperImage', { scale, waitUntilRenderFinished: true });
+      if (!this.paletteRequest.matches(id, this.homeWallpaperSource())) { return; }
+      const info = map.getImageInfoSync();
+      if (info.pixelFormat !== image.PixelMapFormat.BGRA_8888 && info.pixelFormat !== image.PixelMapFormat.RGBA_8888) {
+        await map.convertPixelFormat(image.PixelMapFormat.RGBA_8888);
+      }
+      const data = new ArrayBuffer(map.getPixelBytesNumber());
+      await map.readPixelsToBuffer(data);
+      const rgba = packedWallpaper(new Uint8Array(data), info.size.width, info.size.height,
+        map.getBytesNumberPerRow(), info.pixelFormat === image.PixelMapFormat.BGRA_8888);
+      const encoded = await new util.Base64Helper().encodeToString(rgba);
+      if (!this.privateMode && this.paletteRequest.matches(id, this.homeWallpaperSource())) {
+        this.send('themePalette', JSON.stringify({ id, rgba: encoded }));
+        return;
+      }
+    } catch {
+      // A layout change can discard this Image before the snapshot completes.
+    } finally {
+      map?.release();
+    }
+    this.paletteRequest.finish(id);
+  }
+
   @Builder
   homeWallpaper(source: string) {
-    Image(source).width('100%').height('100%').objectFit(ImageFit.Cover)
+    Image(source).id('phoneWallpaperImage').width('100%').height('100%').objectFit(ImageFit.Cover)
       .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
       .onComplete((event) => {
         if (event?.loadingStatus === 1 && source === this.homeWallpaperSource()) {
           this.paintedWallpaper = source;
+          this.sampleWallpaper(source);
         }
       })
       .onError(() => { if (this.paintedWallpaper === source) { this.paintedWallpaper = ''; } })
@@ -3412,7 +3660,7 @@ struct PhoneBrowser {
                 Column({ space: this.largeScreen ? 8 : 5 }) {
                   PhoneSiteIcon({ url: site.url, diameter: this.largeScreen ? 48 : 46, tile: true, icons: this.icons, fetch: (url: string) => this.send('favicon', url) })
                   Text(site.title || this.host(site.url)).fontSize(12).maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.phone_subtle'))
+                    .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.colors.subtle)
                 }.width(this.largeScreen ? 64 : 77).height(100).padding({ top: 16, left: 4, right: 4 }).onClick(() => this.action('open', site.url))
                   .bindContextMenu(this.shortcutMenu(site), ResponseType.LongPress)
 
@@ -3420,15 +3668,15 @@ struct PhoneBrowser {
               Column({ space: this.largeScreen ? 8 : 5 }) {
                 Stack() { this.icon(() => $r('app.media.phone_add'), 24) }
                   .width(this.largeScreen ? 48 : 46).height(this.largeScreen ? 48 : 46).borderRadius(this.largeScreen ? 24 : 12)
-                  .backgroundColor($r('app.color.phone_tile'))
-                Text('添加').fontSize(12).fontColor($r('app.color.phone_subtle'))
+                  .backgroundColor(this.colors.tile)
+                Text('添加').fontSize(12).fontColor(this.colors.subtle)
               }.width(this.largeScreen ? 64 : 77).height(100).padding({ top: 16 }).onClick(() => {
                 this.shortcutTitle = ''; this.shortcutUrl = ''; this.shortcutError = ''; this.addingShortcut = true;
               })
             }.padding({ left: this.shortcutEdge(), right: this.shortcutEdge() })
           }.id('phoneNtpTiles').scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
             .width('100%').height(118).borderRadius(24).clip(true).margin({ top: 12 })
-            .backgroundColor($r('app.color.phone_module'))
+            .backgroundColor(this.colors.module)
         }
         if (this.cardsVisible && this.showResume) {
           ForEach(this.tabs.filter((tab: PhoneTab) => tab.id === this.lastWebTab && /^https?:/.test(tab.url)),
@@ -3491,9 +3739,9 @@ struct PhoneBrowser {
       this.icon(() => tab.group && !this.groupId ? $r('app.media.phone_hub_groups') :
         this.hubPrivate ? $r('app.media.phone_menu_incognito') : $r('app.media.phone_tabs'), 20)
       Text((tab.group && !this.groupId ? tab.groupName : tab.title) || '标签页')
-        .fontSize(15).fontColor($r('app.color.phone_ink')).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+        .fontSize(15).fontColor(this.colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
     }.constraintSize({maxWidth:220}).height(54).padding({left:14,right:14})
-      .backgroundColor($r('app.color.phone_card')).borderRadius(18).shadow(ShadowStyle.OUTER_DEFAULT_SM)
+      .backgroundColor(this.colors.card).borderRadius(18).shadow(ShadowStyle.OUTER_DEFAULT_SM)
   }
 
   private startTileDrag(index: number): CustomBuilder {
@@ -3615,7 +3863,7 @@ struct PhoneBrowser {
     Column({ space: 6 }) {
       Text(tab.groupName || this.hubTabs().filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页')
         .fontSize(14).maxLines(1).width('100%').padding({ left: 8 }).height(36)
-        .fontColor($r('app.color.phone_ink')).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontColor(this.colors.ink).textOverflow({ overflow: TextOverflow.Ellipsis })
       Grid() {
         ForEach(this.hubTabs().filter((other: PhoneTab) => other.group === tab.group).slice(0, 4), (child: PhoneTab) => {
           GridItem() {
@@ -3626,10 +3874,10 @@ struct PhoneBrowser {
             } else {
               PhoneSiteIcon({ url: child.url, diameter: 28, icons: this.icons, fetch: (url: string) => { if (!this.hubPrivate) { this.send('favicon', url); } } })
             }
-          }.backgroundColor($r('app.color.phone_page')).borderRadius(8).clip(true)
+          }.backgroundColor(this.colors.page).borderRadius(8).clip(true)
         }, (child: PhoneTab) => String(child.id))
       }.id('phoneGroupTile' + tab.group).width('100%').aspectRatio(1).columnsTemplate('1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(2).rowsGap(2)
-    }.width('100%').padding(6).borderRadius(24).backgroundColor($r('app.color.phone_field'))
+    }.width('100%').padding(6).borderRadius(24).backgroundColor(this.colors.field)
       .onClick(() => { this.groupId = tab.group || ''; })
   }
 
@@ -3659,7 +3907,7 @@ struct PhoneBrowser {
           .onItemDragStart((_e: ItemDragInfo, index: number) => this.startTileDrag(index))
           .onItemDrop((_e: ItemDragInfo, index: number, at: number, ok: boolean) => this.dropTile(index, at, ok))
         }
-      }.width('94%').height('88%').borderRadius(20).backgroundColor($r('app.color.phone_toolbar')).clip(true).transition(popupTransition())
+      }.width('94%').height('88%').borderRadius(20).backgroundColor(this.colors.toolbar).clip(true).transition(popupTransition())
     }.width('100%').height('100%')
   }
 
@@ -3681,9 +3929,10 @@ struct PhoneBrowser {
         }
         Text(this.isStart(tab.url) ? '新标签页' : (tab.title || this.host(tab.url)))
           .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1).fontColor(tab.id === this.hubActive() ? $r('app.color.phone_on_selected') : $r('app.color.phone_ink'))
+          .layoutWeight(1).fontColor(tab.id === this.hubActive() ? this.colors.onSelected : this.colors.ink)
         if (this.choosingTabs) {
-          Checkbox().select(this.chosenTabs.includes(tab.id)).onChange((checked: boolean) => {
+          Checkbox().selectedColor(tab.id === this.hubActive() ? this.colors.subtle : this.colors.accent)
+            .select(this.chosenTabs.includes(tab.id)).onChange((checked: boolean) => {
             if (checked !== this.chosenTabs.includes(tab.id)) { this.toggleTab(tab.id); }
           })
         } else if (this.groupId) {
@@ -3694,7 +3943,7 @@ struct PhoneBrowser {
               { value: '关闭标签页', action: () => this.hubCommand({ command: 'close', ids: [tab.id] }) }
             ])
         } else {
-          Button({ type: ButtonType.Circle }) { Image($r('app.media.phone_close')).width(18).height(18).fillColor(tab.id === this.hubActive() ? $r('app.color.phone_on_selected') : $r('app.color.phone_ink')) }
+          Button({ type: ButtonType.Circle }) { Image($r('app.media.phone_close')).width(18).height(18).fillColor(tab.id === this.hubActive() ? this.colors.onSelected : this.colors.ink) }
             .width(32).height(32).padding(0).backgroundColor(Color.Transparent)
             .id('phoneCloseTab' + tab.id).accessibilityText('关闭标签页').onClick(() => this.hubCommand({ command: 'close', ids: [tab.id] }))
         }
@@ -3714,9 +3963,9 @@ struct PhoneBrowser {
       }.id('phoneThumbnail' + tab.id).alignContent(Alignment.Top).width('100%').aspectRatio(0.85)
         .opacity(this.hubFlying && this.flightTab?.id === tab.id ? 0 : 1)
         .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 20, bottomRight: 20 }).clip(true)
-        .backgroundColor(this.isStart(tab.url) ? $r('app.color.phone_ntp') : $r('app.color.phone_page'))
+        .backgroundColor(this.isStart(tab.url) ? this.colors.ntp : this.colors.page)
     }.id('phoneTabCard' + tab.id).width('100%').padding({ left: 4, right: 4, bottom: 4 }).borderRadius(24)
-      .backgroundColor(tab.id === this.hubActive() ? $r('app.color.phone_selected') : $r('app.color.phone_card'))
+      .backgroundColor(tab.id === this.hubActive() ? this.colors.selected : this.colors.card)
       .onClick(() => {
         if (this.choosingTabs) { this.toggleTab(tab.id); } else { this.hubCommand({ command: 'select', ids: [tab.id] }); }
       })
@@ -3734,7 +3983,7 @@ struct PhoneBrowser {
     } else if (nativeTabScene(tab.url, this.hubPrivate)) {
       PhoneSiteIcon({url:tab.url, diameter:40})
     } else {
-      Text(this.host(tab.url)).fontSize(15).fontColor($r('app.color.phone_subtle'))
+      Text(this.host(tab.url)).fontSize(15).fontColor(this.colors.subtle)
         .maxLines(2).textAlign(TextAlign.Center).padding(12)
     }
   }
@@ -3767,7 +4016,7 @@ struct PhoneBrowser {
       Row({ space: 2 }) {
         if (this.choosingTabs) {
           PhoneActionButton({ source: $r('app.media.phone_back'), label: '取消选择', activate: () => { this.choosingTabs = false; this.chosenTabs = []; } })
-          Text('已选择 ' + this.chosenTabs.length + ' 项').layoutWeight(1).fontColor($r('app.color.phone_ink'))
+          Text('已选择 ' + this.chosenTabs.length + ' 项').layoutWeight(1).fontColor(this.colors.ink)
           Button('创建组').enabled(this.chosenTabs.length > 0).onClick(() => {
             this.hubCommand({ command: 'groupTabs', ids: this.chosenTabs });
             this.choosingTabs = false;
@@ -3775,8 +4024,8 @@ struct PhoneBrowser {
           })
         } else {
           Button({ type: ButtonType.Normal }) {
-            Image($r('app.media.phone_add')).width(24).height(24).fillColor($r('app.color.phone_on_selected'))
-          }.width(40).height(40).borderRadius(12).padding(0).backgroundColor($r('app.color.phone_selected'))
+            Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.onSelected)
+          }.width(40).height(40).borderRadius(12).padding(0).backgroundColor(this.colors.selected)
             .accessibilityText('新建标签页').onClick(() => this.switchMode(this.hubPrivate))
           Blank()
           PhoneActionButton({ source: $r('app.media.phone_more'), label: '标签页菜单', activate: () => this.openMenu() })
@@ -3784,15 +4033,15 @@ struct PhoneBrowser {
       }.width('100%').height(56).padding({ left: 16, right: 0 })
       if (!this.choosingTabs) {
         Stack({alignContent:Alignment.Start}) {
-          Column().width(40).height(40).borderRadius(12).backgroundColor($r('app.color.phone_page'))
+          Column().width(40).height(40).borderRadius(12).backgroundColor(this.colors.page)
             .translate({x:this.groupsPane ? (this.privateIds.length ? 80 : 40) : this.hubPrivate ? 40 : 0})
             .animation({curve:settingsPageSpring}).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
           Row() {
             Button({ type: ButtonType.Normal }) {
               Text((this.regularTabs.length) > 99 ? ':D' :
                 String(this.regularTabs.length)).fontWeight(FontWeight.Bold).fontSize(11)
-                .textAlign(TextAlign.Center).fontColor($r('app.color.phone_ink'))
-                .border({ width: 2, radius: 4, color: $r('app.color.phone_ink') }).width(18).height(18)
+                .textAlign(TextAlign.Center).fontColor(this.colors.ink)
+                .border({ width: 2, radius: 4, color: this.colors.ink }).width(18).height(18)
             }.width(40).height(40).padding(0).borderRadius(12)
               .backgroundColor(Color.Transparent)
               .id('phoneRegularPane').accessibilityText('普通标签页').onClick(() => this.focusPane(false))
@@ -3807,18 +4056,18 @@ struct PhoneBrowser {
               .backgroundColor(Color.Transparent)
               .id('phoneGroupPane').accessibilityText('标签页组').onClick(() => this.focusPane(false, true))
           }
-        }.height(48).padding(4).borderRadius(16).backgroundColor($r('app.color.phone_hub_switch'))
+        }.height(48).padding(4).borderRadius(16).backgroundColor(this.colors.hubSwitch)
           .gesture(PanGesture({direction:PanDirection.Horizontal, distance:12})
             .onActionEnd((e: GestureEvent) => this.swipeHubHeader(e.offsetX)))
       }
       }.height(56 + this.topInset).width('100%').padding({top:this.topInset})
-        .backgroundColor($r('app.color.phone_toolbar'))
+        .backgroundColor(this.colors.toolbar)
         .opacity(this.hubFlying && this.flightTab ? this.hubOpacity : 1)
       Column() {
         if (!this.choosingTabs && !this.groupsPane) {
           TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
-            .placeholderColor($r('app.color.phone_subtle')).fontColor($r('app.color.phone_ink')).height(40)
-            .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.phone_field'))
+            .placeholderColor(this.colors.subtle).fontColor(this.colors.ink).height(40)
+            .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor(this.colors.field)
             .onChange((query: string) => { this.tabQuery = query; })
             .margin({ top: 8, bottom: 8 })
             .width('calc(100% - 32vp)')
@@ -3828,7 +4077,7 @@ struct PhoneBrowser {
             this.hubList()
           }
         }.width('100%').layoutWeight(1).clip(true)
-      }.layoutWeight(1).width('100%').backgroundColor($r('app.color.phone_toolbar'))
+      }.layoutWeight(1).width('100%').backgroundColor(this.colors.toolbar)
     }.height('100%').width('100%')
       .opacity(this.largeScreen || this.hubFlying && this.flightTab ? 1 : this.hubOpacity)
       .translate({y: this.largeScreen ? (1 - this.hubOpacity) * this.windowHeight : 0})
@@ -3843,13 +4092,13 @@ struct PhoneBrowser {
               ListItem() {
                 Row({ space: 16 }) {
                   Stack() { this.icon(() => $r('app.media.phone_hub_groups'), 28) }.width(48).height(48)
-                    .borderRadius(12).backgroundColor($r('app.color.phone_field'))
+                    .borderRadius(12).backgroundColor(this.colors.field)
                   Column({ space: 3 }) {
-                    Text(tab.groupName || '标签页组').width('100%').fontSize(16).fontColor($r('app.color.phone_ink'))
+                    Text(tab.groupName || '标签页组').width('100%').fontSize(16).fontColor(this.colors.ink)
                     Text(this.hubTabs().filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页').width('100%')
-                      .fontSize(14).fontColor($r('app.color.phone_subtle'))
+                      .fontSize(14).fontColor(this.colors.subtle)
                   }.layoutWeight(1)
-                }.width('100%').padding(12).borderRadius(16).backgroundColor($r('app.color.phone_module'))
+                }.width('100%').padding(12).borderRadius(16).backgroundColor(this.colors.module)
                   .onClick(() => { this.groupId = tab.group || ''; })
               }
             }, (tab: PhoneTab) => tab.group || '')
@@ -3857,7 +4106,7 @@ struct PhoneBrowser {
               ListItem() {
                 Column({ space: 16 }) {
                   this.icon(() => $r('app.media.phone_hub_groups'), 48)
-                  Text('暂无标签页组').fontSize(18).fontColor($r('app.color.phone_ink'))
+                  Text('暂无标签页组').fontSize(18).fontColor(this.colors.ink)
                 }.width('100%').padding({ top: 96 })
               }
             }
@@ -3869,9 +4118,9 @@ struct PhoneBrowser {
           Column() {
             Image($r('app.media.phone_empty_tabs')).width(130).height(130).accessibilityLevel('no')
             Text($r('app.string.phone_hub_empty_title')).fontSize(20).textAlign(TextAlign.Center)
-              .fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink')).margin({top:16})
+              .fontWeight(FontWeight.Medium).fontColor(this.colors.ink).margin({top:16})
             Text($r('app.string.phone_hub_empty_detail')).fontSize(14).textAlign(TextAlign.Center)
-              .fontColor($r('app.color.phone_subtle')).margin({top:8})
+              .fontColor(this.colors.subtle).margin({top:8})
           }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
             .padding({left:16,right:16,bottom:this.bottomInset + 56})
         }
@@ -3931,7 +4180,8 @@ struct PhoneBrowser {
     clearTimeout(this.snackbarTimer);
     const current = this.snackbars[0];
     if (!current || held) { return; }
-    const duration = accessibility.isOpenAccessibilitySync() ? 30000 : current.action ? 10000 : 3000;
+    const duration = accessibility.isOpenAccessibilitySync() ? 30000 :
+      current.source === 'fullscreen' ? 3800 : current.action ? 10000 : 3000;
     this.snackbarTimer = setTimeout(() => this.dismissSnackbar(current.id, false), duration);
   }
 
@@ -4007,11 +4257,11 @@ struct PhoneBrowser {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         if (label === '设为默认浏览器') { Image(source).width(24).height(24) }
-        else { Image(source).width(24).height(24).fillColor($r('app.color.phone_menu_icon')).focusable(false) }
-        Text(this.menuItemLabel(label)).fontSize(16).fontWeight(FontWeight.Normal).fontColor($r('app.color.phone_ink'))
+        else { Image(source).width(24).height(24).fillColor(this.colors.menuIcon).focusable(false) }
+        Text(this.menuItemLabel(label)).fontSize(16).fontWeight(FontWeight.Normal).fontColor(this.colors.ink)
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (label === '桌面版网站') {
-          Checkbox().select(this.desktopSite).width(18).height(18).hitTestBehavior(HitTestMode.None)
+          Checkbox().selectedColor(this.colors.accent).select(this.desktopSite).width(18).height(18).hitTestBehavior(HitTestMode.None)
         }
       }.width('100%')
     }.width('100%').height(48).borderRadius(0).padding({ left: 16, right: 16 })
@@ -4022,7 +4272,7 @@ struct PhoneBrowser {
 
   @Builder
   menuDivider() {
-    Divider().strokeWidth(1).color($r('app.color.phone_menu_rule'))
+    Divider().strokeWidth(1).color(this.colors.menuRule)
       .width('calc(100% - 32vp)').margin({ top: 5, bottom: 5 })
   }
 
@@ -4117,7 +4367,7 @@ struct PhoneBrowser {
         // the page height for the menu limit and the safe edge for its anchor.
         .constraintSize({ maxWidth: 'calc(100% - 32vp)',
           maxHeight: 'calc(100% + ' + this.bottomInset + 'vp - ' + ((this.tabSheet ? this.topInset : this.toolbarTop()) + 16) + 'vp)' })
-        .borderRadius(24).clip(true).backgroundColor($r('app.color.phone_menu'))
+        .borderRadius(24).clip(true).backgroundColor(this.colors.menu)
         .shadow({ radius: 6, color: '#30000000', offsetY: 2 }).margin({ top: (this.tabSheet ? this.topInset : this.toolbarTop()) + 6, right: 6, bottom: (!this.tabSheet && this.toolbarAtBottom()) ? 6 : 0 })
         .transition(menuTransition(!this.tabSheet && this.toolbarAtBottom()))
     }.width('100%').height('100%').transition(TransitionEffect.IDENTITY)
@@ -4156,8 +4406,8 @@ struct PhoneBrowser {
   @Builder
   settingToggle(label: string, on: () => boolean, enabled: () => boolean, change: (selected: boolean) => void) {
     Row({space: 12}) {
-      Text(label).fontSize(16).fontColor($r('app.color.phone_ink')).layoutWeight(1)
-      Toggle({type: ToggleType.Switch, isOn: on()}).enabled(enabled()).onChange(change)
+      Text(label).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+      Toggle({type: ToggleType.Switch, isOn: on()}).selectedColor(this.colors.accent).enabled(enabled()).onChange(change)
     }.width('100%').height(56).padding({left: 20, right: 20})
   }
 
@@ -4201,19 +4451,19 @@ struct PhoneBrowser {
     if (old) { this.backgroundName = ''; this.removeHomeBackground(old); }
   }
 
-  private ntpSurface(): Resource {
-    return PALETTES.find((palette: Palette) => palette.name === this.colorName)?.surface || $r('app.color.phone_ntp');
+  private ntpSurface(): ResourceColor {
+    return PALETTES.find((palette: Palette) => palette.name === this.colorName)?.surface || this.colors.ntp;
   }
 
   // Android keeps search and action pills light over a wallpaper, even in dark mode.
   private homeSearchInk(subtle: boolean = false): ResourceColor {
     if (this.backgroundName || this.homeTheme.url) { return subtle ? '#444746' : '#1F1F1F'; }
-    return subtle ? $r('app.color.phone_subtle') : $r('app.color.phone_ink');
+    return subtle ? this.colors.subtle : this.colors.ink;
   }
 
   private ntpAccent(): ResourceColor {
     if (this.backgroundName || this.homeTheme.url) { return Color.White; }
-    return PALETTES.find((palette: Palette) => palette.name === this.colorName)?.accent || $r('app.color.phone_search');
+    return PALETTES.find((palette: Palette) => palette.name === this.colorName)?.accent || this.colors.search;
   }
 
   private applyPalette(name: string, daily: boolean): void {
@@ -4224,6 +4474,7 @@ struct PhoneBrowser {
     this.clearBackdrop();
     this.clearLocalImage();
     this.colorName = name;
+    this.requestPresetColors();
     this.nextColor = daily ? Date.now() + 86400000 : 0;
   }
 
@@ -4242,6 +4493,7 @@ struct PhoneBrowser {
   }
 
   private clearBackdrop(): void {
+    this.resetWallpaperColors();
     ++this.backdropRequest;
     this.pendingDaily = false;
     this.homeTheme = {};
@@ -4312,8 +4564,8 @@ struct PhoneBrowser {
     Row({space: 16}) {
       this.icon(() => icon, 24)
       Column({space: 2}) {
-        Text(title()).fontSize(16).fontColor($r('app.color.phone_ink'))
-        if (detail()) { Text(detail()).fontSize(14).fontColor($r('app.color.phone_subtle')) }
+        Text(title()).fontSize(16).fontColor(this.colors.ink)
+        if (detail()) { Text(detail()).fontSize(14).fontColor(this.colors.subtle) }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       this.icon(() => $r('app.media.phone_theme_chevron'), 20)
     }.width('100%').constraintSize({minHeight: 56}).padding({left:20,right:20})
@@ -4323,7 +4575,7 @@ struct PhoneBrowser {
   @Builder
   siteControls() {
     PhoneSheetPages({route:this.sitePane ? 'site/' + this.sitePane : 'site', page:this.sitePaneContent.bind(this),
-      surface:$r('app.color.phone_module')})
+      surface:this.colors.module})
   }
 
   @Builder
@@ -4333,7 +4585,7 @@ struct PhoneBrowser {
         if (pane !== 'site') { PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回', activate: () => { this.sitePane = ''; } }) }
         Text((pane !== 'site' ? pane : '') || (this.showSiteUrl ? this.currentUrl : this.siteOrigin.replace(/^https?:\/\//, '').replace(/\/$/, '')))
           .layoutWeight(1).fontSize(this.showSiteUrl && pane === 'site' ? 16 : 22).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.phone_ink')).maxLines(this.showSiteUrl ? 4 : 1)
+          .fontColor(this.colors.ink).maxLines(this.showSiteUrl ? 4 : 1)
           .textOverflow({overflow: TextOverflow.Ellipsis}).onClick(() => { this.showSiteUrl = !this.showSiteUrl; })
         PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭网站控件', activate: () => { this.siteSheet = false; } })
       }.width('100%').constraintSize({minHeight:56}).padding({left:pane !== 'site' ? 4 : 20,right:4})
@@ -4355,17 +4607,17 @@ struct PhoneBrowser {
         this.settingToggle('允许第三方 Cookie', () => !!this.siteDetails.thirdPartyCookies, () => !!this.siteDetails.canEditCookies, (on: boolean) => this.send('pageSettings', JSON.stringify({origin: this.siteOrigin, thirdPartyCookies: on})))
         if (this.siteDetails.allowedSites !== undefined) {
           Text('允许的网站：' + this.siteDetails.allowedSites + '　已屏蔽的网站：' + (this.siteDetails.blockedSites || 0))
-            .width('100%').padding(20).fontSize(14).fontColor($r('app.color.phone_subtle'))
+            .width('100%').padding(20).fontSize(14).fontColor(this.colors.subtle)
         }
       } else if (pane === '连接信息') {
         Text(this.siteDetails.secureConnection ? '与此网站的连接是安全的' : '与此网站的连接不安全')
-          .fontColor($r('app.color.phone_ink')).width('100%').padding(20)
+          .fontColor(this.colors.ink).width('100%').padding(20)
       } else if (this.siteDetails.pageInfoOrigin) {
         this.siteInfoRow($r('app.media.phone_history_info'), () => this.siteDetails.secureConnection ? '连接是安全的' : '连接不安全', () => '', '连接信息')
         this.siteInfoRow($r('app.media.phone_tune'), () => 'Cookie 和网站数据', () => this.siteDetails.thirdPartyCookies ? '允许第三方 Cookie' : '已屏蔽第三方 Cookie', 'Cookie 和网站数据')
         this.siteInfoRow($r('app.media.phone_menu_settings'), () => '权限', () => '', '权限')
       }
-    }.width('100%').padding({bottom:16}).backgroundColor($r('app.color.phone_module'))
+    }.width('100%').padding({bottom:16}).backgroundColor(this.colors.module)
   }
 
   @Builder
@@ -4382,14 +4634,14 @@ struct PhoneBrowser {
       Stack() {
         PhoneSiteIcon({url:this.savedBookmark.url || '',diameter:32,icons:this.icons,
           fetch:(url: string) => this.send('favicon',url)})
-      }.width(75).height(75).borderRadius(12).backgroundColor($r('app.color.phone_tile'))
+      }.width(75).height(75).borderRadius(12).backgroundColor(this.colors.tile)
       Column({space:3}) {
         Text(this.savedTitle).fontSize(16).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-          .fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink'))
+          .fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
         Text(this.savedLocation).fontSize(14).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-          .fontColor($r('app.color.phone_subtle'))
+          .fontColor(this.colors.subtle)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Image($r('app.media.phone_theme_chevron')).width(24).height(24).fillColor($r('app.color.phone_subtle'))
+      Image($r('app.media.phone_theme_chevron')).width(24).height(24).fillColor(this.colors.subtle)
     }.id('phoneSavedBookmarkCard').width('100%').padding({left:16,right:16,top:18,bottom:16})
       .accessibilityGroup(true).accessibilityText(this.savedTitle + '，' + this.savedLocation + '，编辑书签')
       .onClick(() => this.editSavedBookmark(this.savedBookmark))
@@ -4399,23 +4651,23 @@ struct PhoneBrowser {
   pageActionCard() {
     Row({space:12}) {
       Image(this.downloadId ? $r('app.media.phone_download_done') : $r('app.media.phone_download'))
-        .width(24).height(24).fillColor($r('app.color.phone_accent'))
+        .width(24).height(24).fillColor(this.colors.accent)
       Column({space:2}) {
-        Text(this.pageActionMessage).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink'))
+        Text(this.pageActionMessage).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
         if (this.downloadDetail) {
-          Text(this.downloadDetail).fontSize(14).fontColor($r('app.color.phone_subtle')).maxLines(2)
+          Text(this.downloadDetail).fontSize(14).fontColor(this.colors.subtle).maxLines(2)
             .textOverflow({overflow:TextOverflow.Ellipsis})
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Button(this.pageActionButton).id('phoneDownloadBannerAction').height(40).fontSize(14)
-        .fontColor($r('app.color.phone_accent')).backgroundColor(Color.Transparent).onClick(() => {
+        .fontColor(this.colors.accent).backgroundColor(Color.Transparent).onClick(() => {
           const id = this.downloadId;
           this.dismissPageAction();
           if (id) { this.send('downloadOpen', id); }
           else { this.openManager('chrome://downloads/'); }
         })
     }.id('phoneDownloadBanner').width('100%').constraintSize({minHeight:72}).padding({left:16,right:8,top:8,bottom:8})
-      .borderRadius(16).backgroundColor($r('app.color.phone_module')).shadow(ShadowStyle.OUTER_DEFAULT_XS)
+      .borderRadius(16).backgroundColor(this.colors.module).shadow(ShadowStyle.OUTER_DEFAULT_XS)
   }
 
   // Android's message_banner_view.xml uses the same 380 dp cap in both
@@ -4451,10 +4703,10 @@ struct PhoneBrowser {
       Column({space:2}) {
         Text(this.translationPhase === 'error' ? '无法翻译此网页' : this.translationPhase === 'loading' ? '正在翻译…' :
           this.translationPhase === 'done' ? '网页已翻译' : this.translationPhase === 'original' ? '已显示原文' : '要翻译此网页吗？')
-          .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink'))
+          .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
         if (this.translationTo) {
           Text(this.translationFrom ? this.translationFrom + ' → ' + this.translationTo : this.translationTo)
-            .fontSize(13).fontColor($r('app.color.phone_subtle')).maxLines(2)
+            .fontSize(13).fontColor(this.colors.subtle).maxLines(2)
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (this.translationPhase !== 'loading') {
@@ -4465,21 +4717,21 @@ struct PhoneBrowser {
         this.send('translationLanguages'); this.translationPicker = true;
       } })
     }.width('100%').constraintSize({minHeight:64}).padding({left:14,right:2,top:4,bottom:4})
-      .borderRadius(16).backgroundColor($r('app.color.phone_module')).shadow(ShadowStyle.OUTER_DEFAULT_XS)
+      .borderRadius(16).backgroundColor(this.colors.module).shadow(ShadowStyle.OUTER_DEFAULT_XS)
   }
 
   @Builder
   translationOptions() {
     Column() {
       Row() {
-        Text('翻译成其他语言').layoutWeight(1).fontSize(22).fontColor($r('app.color.phone_ink'))
+        Text('翻译成其他语言').layoutWeight(1).fontSize(22).fontColor(this.colors.ink)
         PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭翻译选项', activate: () => { this.translationPicker = false; } })
       }.width('100%').padding({left:20,right:4}).height(56)
       PhoneEdgeStretch({ scroller: this.translationScroller }) {
         List({ scroller: this.translationScroller }) {
           ForEach(this.languages, (language: SearchEngine) => {
             ListItem() {
-              Text(language.title).fontSize(16).fontColor($r('app.color.phone_ink')).width('100%').height(48).padding({left:20})
+              Text(language.title).fontSize(16).fontColor(this.colors.ink).width('100%').height(48).padding({left:20})
                 .onClick(() => { this.translationPicker = false; this.action('translate', language.id); })
             }
           }, (language: SearchEngine) => language.id)
@@ -4491,7 +4743,7 @@ struct PhoneBrowser {
   @Builder
   settingsGroup(label: string) {
     Text(label).width('100%').fontSize(14).fontWeight(FontWeight.Medium)
-      .padding({ left: 32, right: 16, top: 16, bottom: 8 }).fontColor($r('app.color.phone_subtle'))
+      .padding({ left: 32, right: 16, top: 16, bottom: 8 }).fontColor(this.colors.subtle)
   }
 
   private selectedSigninAccount(): PhoneSigninAccount {
@@ -4642,7 +4894,7 @@ struct PhoneBrowser {
       if (!this.canOfferNotifications()) { return; }
       if (enabled) { this.notificationPromptHandled = true; return; }
       this.notificationDialog = new CustomDialogController({
-        builder: PhoneNotificationDialog({mode:this.themeMode(), answer:(allow:boolean) => this.finishNotificationPrompt(allow)}),
+        builder: PhoneNotificationDialog({mode:this.themeMode(), colors:this.colors, answer:(allow:boolean) => this.finishNotificationPrompt(allow)}),
         autoCancel:true, alignment:DialogAlignment.Center, customStyle:true,
         cancel:() => this.finishNotificationPrompt(false)
       });
@@ -4715,7 +4967,7 @@ struct PhoneBrowser {
       Row({ space: 16 }) {
         if (service) {
           Stack() {
-            Circle().width(40).height(40).fill($r('app.color.phone_tile'))
+            Circle().width(40).height(40).fill(this.colors.tile)
             this.icon(() => $r('app.media.phone_google_services'), 48)
           }.width(48).height(48)
         } else {
@@ -4723,16 +4975,16 @@ struct PhoneBrowser {
         }
         Column({ space: 3 }) {
           Text(service ? 'Google 服务' : (this.account.name || this.account.email || '登录 Chromium'))
-            .width('100%').fontSize(16).fontColor($r('app.color.phone_ink')).maxLines(1)
+            .width('100%').fontSize(16).fontColor(this.colors.ink).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (!service) {
             Text(this.account.email || (this.account.allowed ? '在您的所有设备上使用书签、密码等数据' : '浏览器登录不可用'))
-              .width('100%').fontSize(14).fontColor($r('app.color.phone_subtle')).maxLines(2)
+              .width('100%').fontSize(14).fontColor(this.colors.subtle).maxLines(2)
           }
         }.layoutWeight(1)
       }.width('100%')
     }.width('calc(100% - 32vp)').height(service ? 68 : 80).padding({ left: 16, right: 16 })
-      .backgroundColor($r('app.color.phone_module')).margin({ top: 1, bottom: 1 })
+      .backgroundColor(this.colors.module).margin({ top: 1, bottom: 1 })
       .borderRadius({ topLeft: service ? 4 : 16, topRight: service ? 4 : 16,
         bottomLeft: service ? 16 : 4, bottomRight: service ? 16 : 4 })
       .onClick(() => {
@@ -4768,9 +5020,9 @@ struct PhoneBrowser {
       Column() {
         this.accountAvatar(64)
         Text(this.account.name || this.account.email).fontSize(20).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.phone_ink')).margin({ top: 8 }).maxLines(2).textAlign(TextAlign.Center)
+          .fontColor(this.colors.ink).margin({ top: 8 }).maxLines(2).textAlign(TextAlign.Center)
         if (this.account.name) {
-          Text(this.account.email).fontSize(14).fontColor($r('app.color.phone_subtle')).margin({ top: 2 })
+          Text(this.account.email).fontSize(14).fontColor(this.colors.subtle).margin({ top: 2 })
         }
         if (this.account.status !== 'active' || this.account.offerSync) {
           PreferenceRow({ label: syncStatus.get(this.account.status) || '同步', summary: this.account.status === 'reauth' ?
@@ -4841,10 +5093,10 @@ struct PhoneBrowser {
       Column({ space: 12 }) {
         Text(this.account.canDecrypt ? '输入同步密码短语' : (this.account.encryptionKnown ?
           (this.account.passphrase ? '已使用您的同步密码短语加密' : '通过 Google 账号加密同步数据') : '等待同步服务连接'))
-          .width('100%').fontSize(18).fontColor($r('app.color.phone_ink'))
+          .width('100%').fontSize(18).fontColor(this.colors.ink)
         if (this.account.canDecrypt || this.creatingPhrase) {
           Text(this.creatingPhrase ? '请记住此密码短语。在其他设备上读取同步数据时需要输入它，Google 无法帮您找回。' :
-            '输入您为同步数据设置的密码短语。').width('100%').fontSize(14).fontColor($r('app.color.phone_subtle'))
+            '输入您为同步数据设置的密码短语。').width('100%').fontSize(14).fontColor(this.colors.subtle)
           TextInput({ text: this.phrase, placeholder: '同步密码短语' }).type(InputType.Password)
             .enableAutoFill(false).onChange((v: string) => { this.phrase = v; this.phraseError = ''; })
           if (this.creatingPhrase) {
@@ -4852,12 +5104,12 @@ struct PhoneBrowser {
               .enableAutoFill(false).onChange((v: string) => { this.confirmPhrase = v; this.phraseError = ''; })
           }
           Button(this.creatingPhrase ? '使用此密码短语加密' : '解锁同步数据').enabled(!!this.phrase)
-            .backgroundColor($r('app.color.phone_accent')).onClick(() => this.submitPhrase())
+            .fontColor(this.colors.onSelected).backgroundColor(this.colors.accent).onClick(() => this.submitPhrase())
         } else if (this.account.canEncrypt) {
           PreferenceRow({ label: '使用您自己的同步密码短语',
             open: () => { this.creatingPhrase = true; this.phraseError = ''; } })
         }
-        if (this.phraseError) { Text(this.phraseError).fontSize(14).width('100%').fontColor($r('app.color.phone_ink')) }
+        if (this.phraseError) { Text(this.phraseError).fontSize(14).width('100%').fontColor(this.colors.ink) }
       }.padding(20).width('100%')
     }
   }
@@ -4982,7 +5234,7 @@ struct PhoneBrowser {
 
   @Builder
   settingsNote(text: string) {
-    Text(text).width('100%').fontSize(14).lineHeight(20).fontColor($r('app.color.phone_subtle'))
+    Text(text).width('100%').fontSize(14).lineHeight(20).fontColor(this.colors.subtle)
       .padding({left:32,right:24,top:12,bottom:12})
   }
 
@@ -4996,14 +5248,14 @@ struct PhoneBrowser {
           PhoneSiteIcon({url:item.site || '',diameter:24,icons:this.icons,fetch:(url: string) => this.send('favicon', url)})
         }
         Column({space:3}) {
-          Text(item.title).fontSize(16).width('100%').fontColor($r('app.color.phone_ink'))
-          if (item.keyword) { Text(item.keyword).fontSize(14).width('100%').fontColor($r('app.color.phone_subtle')) }
+          Text(item.title).fontSize(16).width('100%').fontColor(this.colors.ink)
+          if (item.keyword) { Text(item.keyword).fontSize(14).width('100%').fontColor(this.colors.subtle) }
         }.layoutWeight(1)
         Radio({value:item.id,group:'engine'}).checked(item.id === this.selectedEngineId)
-          .radioStyle({checkedBackgroundColor:$r('app.color.phone_accent')})
+          .radioStyle({checkedBackgroundColor:this.colors.accent})
           .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
       }.width('calc(100% - 32vp)').constraintSize({minHeight:64}).padding({top:12,bottom:12,left:16,right:16})
-        .margin({top:1,bottom:1}).backgroundColor($r('app.color.phone_module'))
+        .margin({top:1,bottom:1}).backgroundColor(this.colors.module)
         .borderRadius({topLeft:index === 0 ? 16 : 4,topRight:index === 0 ? 16 : 4,
           bottomLeft:index === items().length - 1 ? 16 : 4,bottomRight:index === items().length - 1 ? 16 : 4})
         .accessibilityGroup(true).focusable(true).accessibilityRole(AccessibilityRoleType.RADIO)
@@ -5038,6 +5290,7 @@ struct PhoneBrowser {
         choose: () => { this.useCustomHome = false; this.homeInvalid = false; } })
       Row({space:16}) {
         Radio({value:'custom',group:'homepage'}).checked(this.useCustomHome).accessibilityText('自定义网址')
+          .radioStyle({checkedBackgroundColor:this.colors.accent})
           .onChange((on: boolean) => { if (on) { this.useCustomHome = true; } })
         TextInput({text:this.homeDraft,placeholder:'输入自定义网址'}).id('phoneCustomHomeUrl')
           .type(InputType.URL).enterKeyType(EnterKeyType.Done).layoutWeight(1)
@@ -5059,27 +5312,27 @@ struct PhoneBrowser {
     Column({space:8}) {
       if (this.zoomOrigin) {
         Row({space:12}) {
-          Text(this.siteZoom + '%').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink'))
-          Divider().vertical(true).height(20).color($r('app.color.phone_outline'))
-          Button('重置').fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.phone_accent'))
+          Text(this.siteZoom + '%').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
+          Divider().vertical(true).height(20).color(this.colors.outline)
+          Button('重置').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.colors.accent)
             .padding({left:0,right:8}).onClick(() => this.applySiteZoom(0))
-        }.padding({left:20,right:8}).borderRadius(24).backgroundColor($r('app.color.phone_field'))
+        }.padding({left:20,right:8}).borderRadius(24).backgroundColor(this.colors.field)
         Row() {
           Button('−').accessibilityText('缩小').fontSize(24).backgroundColor(Color.Transparent)
-            .fontColor($r('app.color.phone_ink')).enabled(this.siteZoom > 50)
+            .fontColor(this.colors.ink).enabled(this.siteZoom > 50)
             .onClick(() => this.applySiteZoom(Math.max(50,this.siteZoom - 10)))
           Slider({value:this.siteZoom,min:50,max:300,step:5}).layoutWeight(1)
-            .accessibilityText('缩放').selectedColor($r('app.color.phone_accent'))
+            .accessibilityText('缩放').selectedColor(this.colors.accent)
             .onChange((value:number,mode:SliderChangeMode) => {
               this.siteZoom = Math.round(value);
               if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) { this.applySiteZoom(this.siteZoom); }
             })
           Button('+').accessibilityText('放大').fontSize(24).backgroundColor(Color.Transparent)
-            .fontColor($r('app.color.phone_ink')).enabled(this.siteZoom < 300)
+            .fontColor(this.colors.ink).enabled(this.siteZoom < 300)
             .onClick(() => this.applySiteZoom(Math.min(300,this.siteZoom + 10)))
         }.width('100%').constraintSize({maxWidth:WIDE_CONTENT_WIDTH})
       } else {
-        LoadingProgress().width(32).height(32).color($r('app.color.phone_accent'))
+        LoadingProgress().width(32).height(32).color(this.colors.accent)
       }
     }.width('100%').padding({top:12,bottom:12 + this.bottomInset,left:12,right:12})
   }
@@ -5089,25 +5342,25 @@ struct PhoneBrowser {
     this.settingsGroup('默认缩放设置')
     this.settingsNote('在您访问的所有网站上放大或缩小文字和图片')
     Row({space:8}) {
-      Text('−').fontSize(20).accessibilityLevel('no').fontColor($r('app.color.phone_subtle'))
+      Text('−').fontSize(20).accessibilityLevel('no').fontColor(this.colors.subtle)
       Slider({value:this.zoom,min:50,max:200,step:5}).layoutWeight(1)
-        .accessibilityText('默认缩放设置').selectedColor($r('app.color.phone_accent'))
+        .accessibilityText('默认缩放设置').selectedColor(this.colors.accent)
         .onChange((value: number, mode: SliderChangeMode) => {
           this.zoom = Math.round(value);
           if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
             this.send('phonePreferences', JSON.stringify({zoom:this.zoom}));
           }
         })
-      Text(this.zoom + '%').fontSize(14).fontColor($r('app.color.phone_ink'))
+      Text(this.zoom + '%').fontSize(14).fontColor(this.colors.ink)
     }.width('100%').padding({left:32,right:32}).height(56)
     this.settingsGroup('预览')
     Column({space:6}) {
-      Text('绿野仙踪').width('100%').fontSize(18 * this.zoom / 100).fontColor($r('app.color.phone_ink')).fontWeight(FontWeight.Medium)
-      Text('第 11 章：奥兹国神奇的翡翠城').width('100%').fontSize(16 * this.zoom / 100).fontColor($r('app.color.phone_ink'))
+      Text('绿野仙踪').width('100%').fontSize(18 * this.zoom / 100).fontColor(this.colors.ink).fontWeight(FontWeight.Medium)
+      Text('第 11 章：奥兹国神奇的翡翠城').width('100%').fontSize(16 * this.zoom / 100).fontColor(this.colors.ink)
       Text('尽管有绿色眼镜保护着眼睛，桃乐丝和她的朋友们在刚看到这座奇妙的城市时，还是被它耀眼的光芒照得眼花缭乱')
-        .width('100%').fontSize(14 * this.zoom / 100).fontColor($r('app.color.phone_ink'))
+        .width('100%').fontSize(14 * this.zoom / 100).fontColor(this.colors.ink)
     }.width('calc(100% - 32vp)').padding(16)
-      .backgroundColor($r('app.color.phone_module')).borderRadius(16)
+      .backgroundColor(this.colors.module).borderRadius(16)
   }
 
   private isLanguagePicker(name: string): boolean {
@@ -5151,9 +5404,9 @@ struct PhoneBrowser {
   @Builder
   languageText(title: string, subtitle: string) {
     Column({space: 2}) {
-      Text(title).width('100%').fontSize(16).fontColor($r('app.color.phone_ink'))
+      Text(title).width('100%').fontSize(16).fontColor(this.colors.ink)
       if (subtitle && subtitle !== title) {
-        Text(subtitle).width('100%').fontSize(14).fontColor($r('app.color.phone_subtle'))
+        Text(subtitle).width('100%').fontSize(14).fontColor(this.colors.subtle)
       }
     }.layoutWeight(1).alignItems(HorizontalAlign.Start)
   }
@@ -5178,8 +5431,8 @@ struct PhoneBrowser {
     Row() {
       if (mode === 'preferred' && this.preferredLanguages.length > 1 && item.editable) {
         Column({space: 3}) {
-          Divider().width(18).strokeWidth(2).color($r('app.color.phone_subtle'))
-          Divider().width(18).strokeWidth(2).color($r('app.color.phone_subtle'))
+          Divider().width(18).strokeWidth(2).color(this.colors.subtle)
+          Divider().width(18).strokeWidth(2).color(this.colors.subtle)
         }.width(36).height(48).justifyContent(FlexAlign.Center).margin({right:20})
           .accessibilityText('拖动以重新排序')
           .priorityGesture(PanGesture({direction:PanDirection.Vertical, distance:4})
@@ -5196,15 +5449,15 @@ struct PhoneBrowser {
           .padding(0).width(48).height(48).backgroundColor(Color.Transparent).accessibilityText(item.title + '的选项')
           .bindMenu(this.languageMenu(item, index, mode))
       }
-    }.width('100%').height(64).padding({left:16,right:8}).backgroundColor($r('app.color.phone_module'))
+    }.width('100%').height(64).padding({left:16,right:8}).backgroundColor(this.colors.module)
       .translate({y:this.languageDrag === item.id ? this.languageOffset : 0}).zIndex(this.languageDrag === item.id ? 1 : 0)
   }
 
   @Builder
   addLanguageRow(mode: string) {
     Row({space:24}) {
-      Image($r('app.media.phone_add')).width(24).height(24).fillColor($r('app.color.phone_accent')).accessibilityLevel('no')
-      Text('添加语言').fontSize(16).fontColor($r('app.color.phone_ink'))
+      Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.accent).accessibilityLevel('no')
+      Text('添加语言').fontSize(16).fontColor(this.colors.ink)
     }.width('100%').height(56).padding({left:24}).accessibilityGroup(true)
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(() => this.openLanguagePicker(mode))
   }
@@ -5218,10 +5471,10 @@ struct PhoneBrowser {
     Column() {
       ForEach(this.preferredLanguages, (item: PhoneLanguage, index: number) => {
         this.languageRow(item, index, 'preferred')
-        Divider().strokeWidth(0.5).color($r('app.color.phone_menu_rule'))
+        Divider().strokeWidth(0.5).color(this.colors.menuRule)
       }, (item: PhoneLanguage, index: number) => item.id + ':' + index)
       if (this.languageEditable) { this.addLanguageRow('add') }
-    }.width('calc(100% - 32vp)').borderRadius(16).clip(true).backgroundColor($r('app.color.phone_module'))
+    }.width('calc(100% - 32vp)').borderRadius(16).clip(true).backgroundColor(this.colors.module)
     this.settingsGroup('翻译设置')
     this.nativeSwitch('translate', '询问是否要在其他语言的网页上显示 Google 翻译')
     if (this.translateTarget && this.preferences.some((pref: SiteSetting) => pref.key === 'translate' && pref.enabled)) {
@@ -5240,10 +5493,10 @@ struct PhoneBrowser {
     Column() {
       ForEach(mode === 'always' ? this.translateAlways : this.translateNever, (item: PhoneLanguage, index: number) => {
         this.languageRow(item, index, mode)
-        Divider().strokeWidth(0.5).color($r('app.color.phone_menu_rule'))
+        Divider().strokeWidth(0.5).color(this.colors.menuRule)
       }, (item: PhoneLanguage) => item.id)
       this.addLanguageRow(mode)
-    }.width('100%').backgroundColor($r('app.color.phone_module'))
+    }.width('100%').backgroundColor(this.colors.module)
   }
 
   @Builder
@@ -5260,7 +5513,7 @@ struct PhoneBrowser {
               })
           }
         }, (item: PhoneLanguage) => item.id)
-      }.edgeEffect(EdgeEffect.None).width('100%').layoutWeight(1).backgroundColor($r('app.color.phone_module'))
+      }.edgeEffect(EdgeEffect.None).width('100%').layoutWeight(1).backgroundColor(this.colors.module)
         .contentEndOffset(this.bottomInset)
     }
   }
@@ -5438,7 +5691,7 @@ struct PhoneBrowser {
             PhoneHelp({bottomInset:this.bottomInset, close:() => this.navigateBack(), link:(url: string) => this.googleLink(url)})
           } else { this.deletion(true) }
         }.width('100%').height('100%').padding({top:this.topInset})
-          .backgroundColor(name === '帮助和反馈' ? $r('app.color.phone_module') : $r('app.color.phone_bookmark_surface'))
+          .backgroundColor(name === '帮助和反馈' ? this.colors.module : this.colors.bookmarkSurface)
       } else { this.settingsPage(name) }
     }.hideTitleBar(true)
       .onBackPressed(() => {
@@ -5465,7 +5718,7 @@ struct PhoneBrowser {
       }
         .mode(NavigationMode.Stack).hideTitleBar(true).hideToolBar(true)
         .navDestination(this.settingsDestination).layoutWeight(1).height('100%')
-        .backgroundColor($r('app.color.phone_ntp'))
+        .backgroundColor(this.colors.ntp)
     }.width('100%').height('100%')
   }
 
@@ -5502,7 +5755,7 @@ struct PhoneBrowser {
 
         } else {
           Text(this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
-            .fontColor($r('app.color.phone_ink')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontColor(this.colors.ink).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.isLanguagePicker(name)) {
             PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索语言', activate: () => { this.searchingLanguage = true; } })
           }
@@ -5511,10 +5764,10 @@ struct PhoneBrowser {
         if (!this.isLanguagePicker(name) && (name || !splitSettings(this.windowWidth))) {
           PhoneActionButton({ source: $r('app.media.phone_menu_help'), label: '帮助和反馈', activate: () => this.openExtra('帮助和反馈') })
         }
-      }.width('100%').height(56 + this.topInset).padding({top:this.topInset}).backgroundColor($r('app.color.phone_toolbar'))
+      }.width('100%').height(56 + this.topInset).padding({top:this.topInset}).backgroundColor(this.colors.toolbar)
       Column() { this.settingsBody(name) }.layoutWeight(1).width('100%')
         .constraintSize({maxWidth: WIDE_CONTENT_WIDTH}).clip(true)
-    }.width('100%').height('100%').backgroundColor($r('app.color.phone_ntp'))
+    }.width('100%').height('100%').backgroundColor(this.colors.ntp)
   }
 
   @Builder
@@ -5572,7 +5825,7 @@ struct PhoneBrowser {
             if (this.searchingSettings) {
               this.preferencesList(() => this.settingsMatches(), true)
               if (!this.settingsMatches().length) {
-                Text('找不到相关设置').fontSize(16).padding(24).fontColor($r('app.color.phone_subtle'))
+                Text('找不到相关设置').fontSize(16).padding(24).fontColor(this.colors.subtle)
               }
             } else {
             this.settingsGroup('我与 Google')
@@ -5622,7 +5875,7 @@ struct PhoneBrowser {
           if (tabId < 0) {
             Row() {
               PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回', activate: () => this.exitSecondary() })
-              Text('最近打开的标签页').fontSize(22).fontColor($r('app.color.phone_ink')).layoutWeight(1)
+              Text('最近打开的标签页').fontSize(22).fontColor(this.colors.ink).layoutWeight(1)
             }.width('100%').height(56).padding({left: 4})
           }
           PhoneRecentTabs({ rows: this.recent, loading: this.recentPending, bottomInset: this.bottomInset,
@@ -5632,21 +5885,21 @@ struct PhoneBrowser {
             account: () => this.openAccount(), restore: (row: LibraryRow) => {
               this.library = ''; this.action(row.group ? 'restoreForeignTab' : 'restoreTab', row.id);
             } })
-        }.width('100%').height('100%').backgroundColor($r('app.color.phone_module'))
+        }.width('100%').height('100%').backgroundColor(this.colors.module)
       } else if (scene === 'privateHistory') {
         // HistoryManager.getIncognitoHistoryPlaceholderView never constructs a history list.
         Column() {
-          Text('历史记录').fontSize(22).fontColor($r('app.color.phone_ink')).width('100%').padding({left:16, right:16})
+          Text('历史记录').fontSize(22).fontColor(this.colors.ink).width('100%').padding({left:16, right:16})
           Scroll() {
             Column({space:16}) {
               Image($r('app.media.phone_incognito_history')).width(164).height(88).accessibilityLevel('no')
               Text('在无痕模式下，系统不会保存您访问过的网站').fontSize(22).lineHeight(28)
-                .fontColor($r('app.color.phone_ink')).textAlign(TextAlign.Center)
+                .fontColor(this.colors.ink).textAlign(TextAlign.Center)
               Text('若要删除您设备中的无痕浏览记录，请关闭所有无痕式标签页。').fontSize(14).lineHeight(20)
-                .fontColor($r('app.color.phone_ink')).textAlign(TextAlign.Center)
+                .fontColor(this.colors.ink).textAlign(TextAlign.Center)
             }.width('100%').padding({left:24,right:24,bottom:this.bottomInset})
           }.width('100%').layoutWeight(1).align(Alignment.Top)
-        }.width('100%').height('100%').backgroundColor($r('app.color.phone_page'))
+        }.width('100%').height('100%').backgroundColor(this.colors.page)
       } else if (scene === '帮助和反馈') {
         PhoneHelp({ bottomInset: this.bottomInset, close: () => this.exitSecondary(), link: (url: string) => this.googleLink(url) })
 
@@ -5699,7 +5952,7 @@ struct PhoneBrowser {
       }.width('100%').layoutWeight(1)
         .padding({left:nativePageInset(this.windowWidth, scene === '最近打开的标签页'),
           right:nativePageInset(this.windowWidth, scene === '最近打开的标签页')})
-        .backgroundColor(scene === 'downloads' || scene === 'privateHistory' ? $r('app.color.phone_page') : this.secondarySurface(scene))
+        .backgroundColor(scene === 'downloads' || scene === 'privateHistory' ? this.colors.page : this.secondarySurface(scene))
     }.id('phoneNativePage' + tab.id).width('100%').height('100%')
       .padding({top:this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
         bottom:this.toolbarAtBottom() ? 56 + this.bottomInset : 0})
@@ -5768,6 +6021,16 @@ struct PhoneBrowser {
             if (event) { this.privatePages.get(id)?.observeNavigation(event.data); }
             return false;
           })
+          .onFullScreenEnter((event) => {
+            if (!this.privateMode || this.activePrivate !== id || this.tabSheet || this.library) {
+              event.handler.exitFullScreen();
+              return;
+            }
+            this.privateFullscreenTab = id;
+            this.privateFullscreenHandler = event.handler;
+            this.setPageFullscreen(true);
+          })
+          .onFullScreenExit(() => { this.endPrivateFullscreen(id); })
           .onPageBegin((event) => { if (event) { this.privateLocation(id, event.url); } })
           .onPageEnd((event) => {
             if (this.privateRefreshId === id) { this.privateRefreshId = -1; }
@@ -5792,17 +6055,18 @@ struct PhoneBrowser {
               if (this.privateMode && this.activePrivate === id) { this.loadProgress = page.progress; this.loading = page.progress >= 0; }
             }
           })
-        }.width('100%').layoutWeight(1).onRefreshing(() => {
+        }.width('100%').layoutWeight(1).pullToRefresh(!this.pageFullscreen).onRefreshing(() => {
           const page = this.privatePages.get(id);
           if (page?.attached && this.privateMode && this.activePrivate === id && !this.showStartPage) {
             this.privateRefreshId = id; page.controller.refresh();
           }
         })
-      }.padding({ top: this.toolbarAtBottom() ? 0 : 56,
+      }.padding({ top: this.pageFullscreen || this.toolbarAtBottom() ? 0 : 56,
         bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0 }).width('100%').height('100%')
         .onAppear(() => { this.mountedPrivatePages.add(id); })
         .onDisAppear(() => {
           if (this.privateRefreshId === id) { this.privateRefreshId = -1; }
+          this.endPrivateFullscreen(id);
           this.mountedPrivatePages.delete(id);
           this.finishPrivateSession();
         })
@@ -5829,10 +6093,10 @@ struct PhoneBrowser {
           if (this.privateMode) { this.privateStartPage() } else { this.startPage() }
         } else if (this.restoringWebPage && !this.privateMode && !this.signinStage) {
           Column() {
-            LoadingProgress().width(32).height(32).color($r('app.color.phone_accent'))
+            LoadingProgress().width(32).height(32).color(this.colors.accent)
               .accessibilityText('正在恢复标签页')
           }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-            .backgroundColor($r('app.color.phone_toolbar')).hitTestBehavior(HitTestMode.None)
+            .backgroundColor(this.colors.toolbar).hitTestBehavior(HitTestMode.None)
         }
       }.id('phoneTabSurface').width('100%').height('100%')
         .translate({ x: this.toolbarDragX * 0.72, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
@@ -5841,10 +6105,10 @@ struct PhoneBrowser {
       if (this.pullDistance > 0 && this.currentUrl && !this.privateMode && !this.editing && !this.tabSheet) {
         Row() {
           Image($r('app.media.phone_refresh')).width(24).height(24)
-            .fillColor(this.pullDistance >= 64 ? $r('app.color.phone_accent') : $r('app.color.phone_subtle'))
+            .fillColor(this.pullDistance >= 64 ? this.colors.accent : this.colors.subtle)
             .rotate({angle: this.pullDistance * 2.5})
         }.id('phonePullRefresh').height(44).width(44).justifyContent(FlexAlign.Center).borderRadius(22)
-          .backgroundColor($r('app.color.phone_module')).shadow(ShadowStyle.OUTER_DEFAULT_XS)
+          .backgroundColor(this.colors.module).shadow(ShadowStyle.OUTER_DEFAULT_XS)
           .margin({top:this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56) + Math.min(48, this.pullDistance * 0.55)})
           .opacity(Math.min(1,this.pullDistance / 18)).hitTestBehavior(HitTestMode.None)
           .transition(barTransition(-12)).accessibilityText(this.pullDistance >= 64 ? '松开刷新' : '下拉刷新')
@@ -5854,45 +6118,48 @@ struct PhoneBrowser {
           .width('100%').height('100%').padding({top:this.toolbarTop() + 64,bottom:64 + this.bottomInset})
           .accessibilityLevel('no-hide-descendants').hitTestBehavior(HitTestMode.None)
       }
-      if (this.signinStage === 'web' || this.signinStage === 'terms') {
-        Column() {
-          Row({space:12}) {
-            PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭', activate: () => this.cancelSignin() })
-            Text(this.currentUrl.startsWith('https://') ? this.host(this.currentUrl) : '')
-              .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontSize(16).fontColor($r('app.color.phone_ink'))
-          }.width('100%').height(56).padding({left:4,right:16})
-        }.id('phoneSigninWebToolbar').width('100%').padding({top:this.topInset}).backgroundColor($r('app.color.phone_module'))
-      } else if (this.editing) {
-        this.focusedAddress()
-      } else if (this.finding) {
-        Column() { this.findToolbar() }.width('100%').padding({top:this.toolbarTop()})
-          .backgroundColor($r('app.color.phone_toolbar')).transition(barTransition(-8))
-      } else {
-        // Keep the system inset and toolbar on one surface when a narrow window hides the tab strip.
-        Column() { this.browserToolbar() }.width('100%')
-          .padding({ top: this.toolbarAtBottom() ? 0 : this.toolbarTop(), bottom: this.toolbarAtBottom() ? this.bottomInset : 0 })
-          .backgroundColor(this.toolbarSurface())
-          .position(this.toolbarAtBottom() ? { left: 0, bottom: 0 } : { left: 0, top: 0 })
-      }
-      if (this.stripHeight() > 0) {
-        Column() {
-          PhoneTabStrip({ tabs: $tabs, selected: this.activeId,
-            selectedIndex: this.tabs.findIndex((tab: PhoneTab) => tab.id === this.activeId),
-            incognito: this.privateMode, hasPrivateTabs: this.privateIds.length > 0,
-            icons: this.icons, fetchIcon: (url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
-            activate: (id: number) => this.action('select', String(id)),
-            close: (id: number) => this.closeStripTab(id),
-            moveTab: (from: number, to: number) => this.moveStripTab(from, to),
-            addTab: () => this.switchMode(this.privateMode), toggleModel: () => this.changeModel(!this.privateMode, 'page') })
-        }.width('100%').padding({top: this.topInset}).backgroundColor($r('app.color.phone_field'))
-      }
-      if (this.translationPhase && !this.pageActionMessage && this.currentUrl && !this.privateMode && !this.editing && !this.finding) { this.translationMessage() }
-      if (this.loadProgress >= 0 && !this.showStartPage && !this.editing && !this.tabSheet && !this.finding) {
-        Progress({ value: this.loadProgress * 100, total: 100, type: ProgressType.Linear })
-          .id('phoneLoadProgress').width('100%').height(2)
-          .position({ x: 0, y: this.toolbarAtBottom() ? '100%' : this.toolbarTop() + 56 }).translate({ y: this.toolbarAtBottom() ? -(58 + this.bottomInset) : 0 })
-          .style({ strokeWidth: 2 }).color($r('app.color.phone_accent')).backgroundColor(Color.Transparent)
-          .hitTestBehavior(HitTestMode.None).accessibilityText('网页加载进度')
+      if (!this.pageFullscreen) {
+        if (this.signinStage === 'web' || this.signinStage === 'terms') {
+          Column() {
+            Row({space:12}) {
+              PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭', activate: () => this.cancelSignin() })
+              Text(this.currentUrl.startsWith('https://') ? this.host(this.currentUrl) : '')
+                .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontSize(16).fontColor(this.colors.ink)
+            }.width('100%').height(56).padding({left:4,right:16})
+          }.id('phoneSigninWebToolbar').width('100%').padding({top:this.topInset}).backgroundColor(this.colors.module)
+        } else if (this.editing) {
+          this.focusedAddress()
+        } else if (this.finding) {
+          Column() { this.findToolbar() }.width('100%').padding({top:this.toolbarTop()})
+            .backgroundColor(this.colors.toolbar).transition(barTransition(-8))
+        } else {
+          // Keep the system inset and toolbar on one surface when a narrow window hides the tab strip.
+          Column() { this.browserToolbar() }.width('100%')
+            .padding({ top: this.toolbarAtBottom() ? 0 : this.toolbarTop(), bottom: this.toolbarAtBottom() ? this.bottomInset : 0 })
+            .backgroundColor(this.toolbarSurface())
+            .position(this.toolbarAtBottom() ? { left: 0, bottom: 0 } : { left: 0, top: 0 })
+        }
+        if (this.stripHeight() > 0) {
+          Column() {
+            PhoneTabStrip({ tabs: $tabs, selected: this.activeId,
+              selectedIndex: this.tabs.findIndex((tab: PhoneTab) => tab.id === this.activeId),
+              incognito: this.privateMode, hasPrivateTabs: this.privateIds.length > 0,
+              icons: this.icons, fetchIcon: (url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
+              activate: (id: number) => this.action('select', String(id)),
+              close: (id: number) => this.closeStripTab(id),
+              moveTab: (from: number, to: number) => this.moveStripTab(from, to),
+              addTab: () => this.switchMode(this.privateMode), toggleModel: () => this.changeModel(!this.privateMode, 'page') })
+          }.width('100%').padding({top: this.topInset})
+            .backgroundColor(this.colors.field)
+        }
+        if (this.translationPhase && !this.passwordNotice && !this.pageActionMessage && this.currentUrl && !this.privateMode && !this.editing && !this.finding) { this.translationMessage() }
+        if (this.loadProgress >= 0 && !this.showStartPage && !this.editing && !this.tabSheet && !this.finding) {
+          Progress({ value: this.loadProgress * 100, total: 100, type: ProgressType.Linear })
+            .id('phoneLoadProgress').width('100%').height(2)
+            .position({ x: 0, y: this.toolbarAtBottom() ? '100%' : this.toolbarTop() + 56 }).translate({ y: this.toolbarAtBottom() ? -(58 + this.bottomInset) : 0 })
+            .style({ strokeWidth: 2 }).color(this.colors.accent).backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None).accessibilityText('网页加载进度')
+        }
       }
       }.width('100%').height('100%').backgroundColor(this.browserSurface()).enabled(this.navigationReady() || this.awaitingRestore && this.showStartPage)
         .hitTestBehavior(this.library || this.tabSheet ? HitTestMode.None : HitTestMode.Default)
@@ -5913,7 +6180,7 @@ struct PhoneBrowser {
                 this.hubImageUrl === (this.isStart(this.flightTab.url) ? '' : this.flightTab.url)) { this.tabMotionImage() }
             else { this.previewPlaceholder(this.flightTab) }
           }.width(this.flightPage.width).height(this.flightPage.height)
-            .backgroundColor(this.isStart(this.flightTab.url) ? $r('app.color.phone_ntp') : $r('app.color.phone_page'))
+            .backgroundColor(this.isStart(this.flightTab.url) ? this.colors.ntp : this.colors.page)
             .constraintSize({minWidth:this.flightPage.width, minHeight:this.flightPage.height})
             .position({x:0, y:0})
             .scale({x:this.hubBounds.width / this.flightPage.width, y:this.hubBounds.width / this.flightPage.width,
@@ -5932,7 +6199,7 @@ struct PhoneBrowser {
     if (!this.surfaceBounds) { return false; }
     const ui = this.getUIContext();
     const spaceAbove = ui.px2vp(this.surfaceBounds.height) * (model.anchorTop ?? 50) / 100;
-    const toolbar = this.toolbarAtBottom() ? 0 : 56;
+    const toolbar = this.pageFullscreen || this.toolbarAtBottom() ? 0 : 56;
     const menuHeight = ui.px2vp(ui.fp2px(selectionButtonHeight)) + 2 * selectionMenuPadding;
     return spaceAbove < toolbar + menuHeight + selectionMenuGap;
   }
@@ -6041,6 +6308,107 @@ struct PhoneBrowser {
       .id('phonePrivateLocked')
   }
 
+  private editPendingPassword(model: SiteDialogModel): void {
+    if (this.passwordNotice?.id !== model.id || this.activeId !== model.tab) { return; }
+    this.passwordNotice = undefined;
+    this.siteDialogQueue.push(model);
+    this.showNextSiteDialog();
+  }
+
+  @Builder
+  passwordBanner(model: SiteDialogModel) {
+    Column() {
+      PhoneMessageBanner({ messageKey: 'password-' + model.id, timeoutMs: this.topMessageTimeout(20000),
+        dismiss: () => this.finishSiteDialog(model.id, 'dismiss') }) {
+        Row() {
+          Image($r('app.media.phone_password_key')).width(24).height(24).margin({left:12,right:12})
+            .fillColor(this.colors.accent).accessibilityLevel('no')
+          Column({space:2}) {
+            Text(model.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
+            Text((model.body || '').replace('{ACCOUNT}', this.account.email || 'Google 账号'))
+              .fontSize(14).lineHeight(18).fontColor(this.colors.subtle).maxLines(2)
+              .textOverflow({overflow:TextOverflow.Ellipsis})
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({top:10,bottom:10})
+          if (!model.multiple) {
+            if (model.update) {
+              Button({type:ButtonType.Circle}) {
+                Image($r('app.media.phone_settings')).width(22).height(22).fillColor(this.colors.subtle)
+              }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('修改密码')
+                .onClick(() => this.editPendingPassword(model))
+            } else {
+              Button({type:ButtonType.Circle}) {
+                Image($r('app.media.phone_settings')).width(22).height(22).fillColor(this.colors.subtle)
+              }.id('phonePasswordOptions').width(44).height(44).backgroundColor(Color.Transparent)
+                .accessibilityText('密码选项').bindMenu([
+                  { value:'一律不保存', action:() => this.finishSiteDialog(model.id, 'never') },
+                  { value:'修改密码', action:() => this.editPendingPassword(model) }
+                ])
+            }
+            Divider().vertical(true).height(24).color(this.colors.outline)
+          }
+          Button(model.multiple ? '继续' : model.positive, { type:ButtonType.Normal })
+            .id('phonePasswordConfirm').height(48).constraintSize({minWidth:64})
+            .fontColor(this.colors.accent).fontSize(14).padding({left:10,right:10})
+            .backgroundColor(Color.Transparent).onClick(() => {
+              if (model.multiple) { this.editPendingPassword(model); }
+              else { this.finishSiteDialog(model.id, 'allow'); }
+            })
+        }.id('phonePasswordNotice').width('100%').constraintSize({minHeight:72}).borderRadius(12)
+          .backgroundColor(this.colors.module).shadow(ShadowStyle.OUTER_DEFAULT_XS)
+      }
+    }.topMessageBounds()
+      .transition(TransitionEffect.asymmetric(barTransition(-18), TransitionEffect.IDENTITY))
+  }
+
+  @Builder
+  passwordAccessory(model: SiteDialogModel) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Row({ space: 4 }) {
+        Scroll() {
+          Row({ space: 8 }) {
+            ForEach(model.accounts ?? [], (name: string, index: number) => {
+              Button({type:ButtonType.Capsule}) {
+                Row({space:8}) {
+                  Image($r('app.media.phone_password_key')).width(20).height(20).fillColor(this.colors.accent)
+                  Column() {
+                    Text(name).fontSize(14).lineHeight(18).fontColor(this.colors.ink).maxLines(1)
+                      .constraintSize({maxWidth:170}).textOverflow({overflow:TextOverflow.Ellipsis})
+                    Text('••••••••').fontSize(12).lineHeight(16).fontColor(this.colors.subtle)
+                  }.alignItems(HorizontalAlign.Start)
+                }
+              }.id('phoneSavedLogin' + index).height(48).padding({left:14,right:16})
+                .border({width:1,color:this.colors.outline}).backgroundColor(this.colors.page)
+                .focusable(false).focusOnTouch(false)
+                .onClick(() => this.finishSiteDialog(model.id, String(index)))
+            }, (_name: string, index: number) => model.id + ':' + index)
+          }.padding({ left: 12, right: 4 })
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
+        if (deviceInfo.sdkApiVersion >= 26) {
+          if (model.accounts?.length) {
+            Button({type:ButtonType.Circle}) {
+              Image($r('app.media.phone_password_key')).width(24).height(24).fillColor(this.colors.subtle)
+            }.id('phoneSystemVault').accessibilityText('从密码保险箱填充').width(48).height(48)
+              .backgroundColor(Color.Transparent).focusable(false).focusOnTouch(false)
+              .onClick(() => this.finishSiteDialog(model.id, 'vault'))
+          } else {
+            Button('密码保险箱', { type: ButtonType.Capsule })
+              .id('phoneSystemVault').height(44).fontSize(14)
+              .fontColor(this.colors.accent).backgroundColor(this.colors.field)
+              .focusable(false).focusOnTouch(false)
+              .onClick(() => this.finishSiteDialog(model.id, 'vault'))
+          }
+        }
+        Button('×', { type: ButtonType.Circle }).width(44).height(44).fontSize(21)
+          .id('phonePasswordDismiss').accessibilityText('关闭密码建议').fontColor(this.colors.subtle).backgroundColor(Color.Transparent)
+          .focusable(false).focusOnTouch(false)
+          .onClick(() => this.finishSiteDialog(model.id, 'dismiss'))
+      }.id('phonePasswordBar').width('100%').height(64).backgroundColor(this.colors.page)
+        .shadow(ShadowStyle.OUTER_DEFAULT_XS)
+        .margin({ bottom: Math.max(this.getUIContext().px2vp(this.keyboardHeight),
+          this.bottomInset + (this.toolbarAtBottom() ? 56 : 0)) })
+    }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   browserContent() {
     Stack({ alignContent: Alignment.Top }) {
@@ -6048,7 +6416,12 @@ struct PhoneBrowser {
       Navigation(this.menuNav) { this.browserScene() }
         .mode(NavigationMode.Stack).hideTitleBar(true).hideToolBar(true)
         .navDestination(this.menuDestination).width('100%').height('100%')
-      if (this.pageActionMessage && !this.library && !this.tabSheet && !this.editing && !this.menuOpen) {
+      if (this.passwordNotice && this.passwordNotice.tab === this.activeId && !this.privateMode &&
+          !this.library && !this.tabSheet && !this.editing && !this.menuOpen && !this.pageFullscreen) {
+        ForEach([this.passwordNotice], (offer: SiteDialogModel) => {
+          this.passwordBanner(offer)
+        }, (offer: SiteDialogModel) => String(offer.id))
+      } else if (this.pageActionMessage && !this.library && !this.tabSheet && !this.editing && !this.menuOpen) {
         Column() {
           PhoneMessageBanner({messageKey:String(this.feedbackSequence), timeoutMs:this.topMessageTimeout(6000),
             dismiss:() => this.dismissPageAction()}) { this.pageActionCard() }
@@ -6087,20 +6460,20 @@ struct PhoneBrowser {
       }
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.bookmarkSheet, this.savedBookmarkSheet(), {
         mode: SheetMode.EMBEDDED, height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false,
-        enableOutsideInteractive: true, backgroundColor: $r('app.color.phone_bookmark_surface')
+        enableOutsideInteractive: true, backgroundColor: this.colors.bookmarkSurface
       })
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.zoomPanel, this.zoomControls(), {
-        height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false, backgroundColor: $r('app.color.phone_module')
+        height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false, backgroundColor: this.colors.module
       })
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.siteSheet, this.siteControls(), {
-        height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: $r('app.color.phone_module'),
+        height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.colors.module,
         onWillDismiss: (event: DismissSheetAction) => {
           if (event.reason === DismissReason.PRESS_BACK && this.sitePane) { this.sitePane = ''; }
           else { event.dismiss(); }
         }
       })
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.translationPicker, this.translationOptions(), {
-        height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: $r('app.color.phone_module')
+        height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.colors.module
       })
       }.width('100%').height('100%')
         .hitTestBehavior(this.lockCoversTabs() || this.signinCoversBrowser() || this.customizingHome ? HitTestMode.None : HitTestMode.Default)
@@ -6118,10 +6491,18 @@ struct PhoneBrowser {
             else { this.beginSignin(this.selectedSigninAccount().key); }
           }, secondary:() => this.endSignin(), terms:() => this.beginSignin('', true)})
       }
+      if (this.keyboardHeight > 0 && this.passwordBar && this.canOfferPasswords(this.passwordBar)) {
+        // ArkUI can retain the old event closures when a fresh offer replaces
+        // the previous one in the same frame. Key buttons to the native request.
+        ForEach([this.passwordBar], (offer: SiteDialogModel) => {
+          this.passwordAccessory(offer)
+        }, (offer: SiteDialogModel) => String(offer.id))
+      }
       // The page extends below the navigation indicator. Keep the same
       // clearance as the old safe-area-sized container, including with the IME.
       ForEach(this.snackbars.slice(0, 1), (bar: PhoneSnackbarItem) => {
-        if (bar.source === 'notice' || (bar.source === 'downloads' &&
+        if (bar.source === 'notice' || (bar.source === 'fullscreen' && this.pageFullscreen) ||
+            (bar.source === 'downloads' &&
             (this.library === 'downloads' || !this.library && !this.tabSheet && this.nativeScene() === 'downloads')) ||
             (bar.source === 'tabs' && !this.library && !this.editing &&
               !(this.tabSheet ? this.hubPrivate : this.privateMode))) {
@@ -6155,7 +6536,7 @@ struct PhoneBrowser {
       .onAppear(() => this.observeInsets())
       .onAreaChange(() => this.observeInsets())
       .bindSheet($$this.signinSheet, this.signinPicker(), {
-        height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: $r('app.color.phone_module'),
+        height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.colors.module,
         onWillDismiss:(event:DismissSheetAction) => {
           if (event.reason === DismissReason.PRESS_BACK && this.choosingAccount && this.signinOrigin !== 'welcome') {
             this.choosingAccount = false;
@@ -6165,7 +6546,7 @@ struct PhoneBrowser {
   }
 
   build() {
-    WithTheme({ colorMode: this.themeMode() }) {
+    WithTheme({ colorMode: this.themeMode(), theme: this.colors.arkTheme }) {
       this.browserContent()
     }
   }

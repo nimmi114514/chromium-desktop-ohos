@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { audio } from '@kit.AudioKit';
@@ -80,6 +81,7 @@ export async function allowVoiceSearch(context: common.UIAbilityContext): Promis
 // backgrounding the ability releases the microphone even during startup.
 @Component
 export struct PhoneVoiceSearch {
+  @Consume('phoneColors') colors: PhoneColors;
   submit: (text: string) => void = () => {};
   cancel: () => void = () => {};
   private engine?: speechRecognizer.SpeechRecognitionEngine;
@@ -206,15 +208,15 @@ export struct PhoneVoiceSearch {
         .onClick(() => { this.close(); this.cancel(); })
       Column({ space: 18 }) {
         Text(this.error || this.transcript || (this.listening ? '请说话' : '正在识别…'))
-          .fontSize(20).fontColor($r('app.color.phone_ink')).maxLines(4)
+          .fontSize(20).fontColor(this.colors.ink).maxLines(4)
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.phone_permission_microphone')).width(32).height(32).fillColor(Color.White)
         }.width(64).height(64).backgroundColor('#1A73E8').enabled(this.listening)
           .accessibilityText('结束语音输入').onClick(() => this.finish())
         Button(this.error ? '关闭' : '取消').backgroundColor(Color.Transparent)
-          .fontColor($r('app.color.phone_accent')).onClick(() => { this.close(); this.cancel(); })
+          .fontColor(this.colors.accent).onClick(() => { this.close(); this.cancel(); })
       }.width('88%').constraintSize({ maxWidth: 400 }).padding(24).borderRadius(28)
-        .backgroundColor($r('app.color.phone_module'))
+        .backgroundColor(this.colors.module)
     }.width('100%').height('100%')
   }
 }

@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HomeProvider, ImageSourceKind } from './PhoneHomeSearch';
 import { OmniboxBounds, omniboxBounds } from './PhoneLayout';
@@ -23,6 +24,7 @@ export interface FrequentSite {
 // Only its frame and the size of the suggestion viewport should change.
 @Component
 export struct PhoneOmnibox {
+  @Consume('phoneColors') colors: PhoneColors;
   @Link query: string;
   @Link suggestions: SearchSuggestion[];
   @Prop tablet: boolean;
@@ -140,7 +142,7 @@ export struct PhoneOmnibox {
   leadingIcon() {
     Stack() {
       if (this.privateMode) {
-        Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor($r('app.color.phone_ink'))
+        Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.ink)
       } else if (this.provider.google) {
         Image($r('app.media.phone_google_g')).width(24).height(24)
       } else {
@@ -157,14 +159,14 @@ export struct PhoneOmnibox {
       if (this.preview) {
         Stack({alignContent: Alignment.TopEnd}) {
           Image('data:image/jpeg;base64,' + this.preview).width(36).height(36).objectFit(ImageFit.Cover).borderRadius(8)
-          Image($r('app.media.phone_omnibox_clear')).width(16).height(16).fillColor($r('app.color.phone_ink'))
-            .backgroundColor($r('app.color.phone_page')).borderRadius(8)
+          Image($r('app.media.phone_omnibox_clear')).width(16).height(16).fillColor(this.colors.ink)
+            .backgroundColor(this.colors.page).borderRadius(8)
         }.margin({right:8}).accessibilityText('移除图片').onClick(() => { this.dropImage(); this.focusInput(); })
       }
       TextInput({ text: this.query, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
         .id('phoneOmnibox').layoutWeight(1).height(48).padding(0).borderRadius(0)
-        .backgroundColor(Color.Transparent).fontColor($r('app.color.phone_ink')).fontSize(16)
-        .placeholderColor($r('app.color.phone_subtle')).caretColor($r('app.color.phone_accent'))
+        .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
+        .placeholderColor(this.colors.subtle).caretColor(this.colors.accent)
         .enableAutoFill(false).enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
         .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
         .onChange((value: string) => this.change(value, false))
@@ -181,7 +183,7 @@ export struct PhoneOmnibox {
         }
         if (this.provider.images) {
           Button({type:ButtonType.Circle}) {
-            Image($r('app.media.phone_omnibox_lens')).width(24).height(24).fillColor($r('app.color.phone_ink'))
+            Image($r('app.media.phone_omnibox_lens')).width(24).height(24).fillColor(this.colors.ink)
           }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('以图搜图')
             .bindMenu([
               {value:'相机', icon:$r('app.media.phone_permission_camera'), action:() => this.selectImage('camera')},
@@ -191,7 +193,7 @@ export struct PhoneOmnibox {
         }
       }
     }.width('100%').height(48).borderRadius(this.tablet ? 16 : 24).padding({left:4,right:4})
-      .backgroundColor($r('app.color.phone_module')).transition(this.focusTransition())
+      .backgroundColor(this.colors.module).transition(this.focusTransition())
   }
 
   @Builder
@@ -199,15 +201,15 @@ export struct PhoneOmnibox {
     Row() {
       Stack() {
         if (this.privateMode) {
-          Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor($r('app.color.phone_subtle'))
+          Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.subtle)
         } else {
           PhoneSiteIcon({url:this.currentUrl, diameter:32, icons:this.icons, fetch:this.fetchIcon})
         }
       }.width(56)
       Column({space:2}) {
-        Text(this.currentTitle || this.currentUrl).fontSize(16).maxLines(1).fontColor($r('app.color.phone_ink'))
+        Text(this.currentTitle || this.currentUrl).fontSize(16).maxLines(1).fontColor(this.colors.ink)
           .textOverflow({overflow:TextOverflow.Ellipsis})
-        Text(this.currentUrl.replace(/^https?:\/\//i, '')).fontSize(14).maxLines(1).fontColor($r('app.color.phone_accent'))
+        Text(this.currentUrl.replace(/^https?:\/\//i, '')).fontSize(14).maxLines(1).fontColor(this.colors.accent)
           .textOverflow({overflow:TextOverflow.Ellipsis})
       }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => this.change(this.currentUrl, true))
       PhoneActionButton({source:$r('app.media.phone_share'), label:'分享链接', activate:this.share})
@@ -224,7 +226,7 @@ export struct PhoneOmnibox {
           Column({space:6}) {
             PhoneSiteIcon({url:site.url, diameter:48, tile:true, icons:this.icons, fetch:this.fetchIcon})
             Text(site.title).fontSize(12).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-              .fontColor($r('app.color.phone_subtle'))
+              .fontColor(this.colors.subtle)
           }.width(64).onClick(() => this.open(site.url))
         }, (site: FrequentSite) => site.url)
       }.padding({left:12,right:12})
@@ -238,18 +240,18 @@ export struct PhoneOmnibox {
         Stack() {
           if (item.search) {
             Image(item.history ? $r('app.media.phone_history') : $r('app.media.phone_search'))
-              .width(24).height(24).fillColor($r('app.color.phone_subtle'))
+              .width(24).height(24).fillColor(this.colors.subtle)
           } else {
             PhoneSiteIcon({ url:item.url, diameter:32, icons:this.icons, fetch:this.fetchIcon })
           }
         }.width(56)
         Column({space:2}) {
           Text(item.search ? item.title || item.fill || item.url : item.detail || item.title || item.url).fontSize(16)
-            .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.phone_ink'))
+            .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(this.colors.ink)
           if (item.search ? !!item.detail : !!item.detail || !item.title) {
             Text(item.search ? item.detail : item.title || item.url).fontSize(14).maxLines(1)
               .textOverflow({overflow:TextOverflow.Ellipsis})
-              .fontColor(item.search ? $r('app.color.phone_subtle') : $r('app.color.phone_accent'))
+              .fontColor(item.search ? this.colors.subtle : this.colors.accent)
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.layoutWeight(1).height(56)
@@ -279,7 +281,7 @@ export struct PhoneOmnibox {
             ListItem() { this.matchRow(item) }
           }, (item: SearchSuggestion, index: number) => JSON.stringify([index,item]))
         }.width('100%').height(this.listHeight()).margin({top:this.listHeight() > 0 ? 8 : 0})
-          .id('phoneOmniboxSuggestions').backgroundColor($r('app.color.phone_module')).borderRadius(16).clip(true)
+          .id('phoneOmniboxSuggestions').backgroundColor(this.colors.module).borderRadius(16).clip(true)
           .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
           .transition(TransitionEffect.translate({y:-12}).combine(TransitionEffect.OPACITY)
             .animation({duration:225, curve:Curve.FastOutSlowIn}))
@@ -287,7 +289,7 @@ export struct PhoneOmnibox {
         .padding({top:this.tablet ? 8 : 4,left:8,right:8,bottom:8})
         .position({x:this.frame().left,y:this.tablet ? -4 : 0})
         .borderRadius(this.tablet ? 24 : 0)
-        .backgroundColor($r('app.color.phone_tile'))
+        .backgroundColor(this.colors.tile)
         .shadow({radius:this.tablet ? 18 : 0, offsetY:4, color:this.tablet ? '#33000000' : Color.Transparent})
     }.width('100%').height('100%')
   }

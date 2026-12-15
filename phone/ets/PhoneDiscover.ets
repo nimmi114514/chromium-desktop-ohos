@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 
 export interface DiscoverCard {
@@ -11,6 +12,7 @@ export interface DiscoverCard {
 
 @Component
 struct DiscoverStory {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop card: DiscoverCard;
   @Prop compact: boolean = false;
   @Prop separator: boolean = false;
@@ -40,20 +42,20 @@ struct DiscoverStory {
         PhoneSiteIcon({ url: this.card.url, diameter: 18, icons: this.icons, fetch: this.fetchIcon })
         Text(this.card.publisher || this.card.source.replace(/^www\./i, ''))
           .fontSize(12).lineHeight(18).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontColor($r('app.color.phone_subtle')).flexShrink(1)
+          .fontColor(this.colors.subtle).flexShrink(1)
         if (this.card.published) {
           Text('· ' + this.card.published).fontSize(12).lineHeight(18).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '50%' })
-            .fontColor($r('app.color.phone_subtle'))
+            .fontColor(this.colors.subtle)
         }
       }.height('100%').layoutWeight(1).padding({ left: 16 }).accessibilityGroup(true)
         .onClick(() => this.open(this.card.url, false))
       Button({ type: ButtonType.Circle }) {
-        Image($r('app.media.phone_share')).width(18).height(18).fillColor($r('app.color.phone_subtle'))
+        Image($r('app.media.phone_share')).width(18).height(18).fillColor(this.colors.subtle)
       }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText($r('app.string.ntp_discover_share')).onClick(() => this.share(this.card))
       Button({ type: ButtonType.Circle }) {
-        Image($r('app.media.phone_more')).width(18).height(18).fillColor($r('app.color.phone_subtle'))
+        Image($r('app.media.phone_more')).width(18).height(18).fillColor(this.colors.subtle)
       }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText($r('app.string.ntp_discover_more')).bindMenu(this.storyMenu())
     }.width('100%').height(48).margin({ top: 10, bottom: 14 })
@@ -63,19 +65,19 @@ struct DiscoverStory {
     Column() {
       Column() {
         if (this.separator && (!this.card.photo || this.failedPhoto)) {
-          Divider().width('100%').color($r('app.color.phone_field'))
+          Divider().width('100%').color(this.colors.field)
         }
         if (!this.compact && this.card.photo && !this.failedPhoto) {
           Image(this.card.photo).width('100%').aspectRatio(16 / 9).objectFit(ImageFit.Cover)
-            .backgroundColor($r('app.color.phone_tile')).accessibilityLevel('no')
+            .backgroundColor(this.colors.tile).accessibilityLevel('no')
             .onError(() => { this.failedPhoto = true; })
         }
         Row({ space: 16 }) {
           Text(this.card.title).layoutWeight(1).fontSize(20).lineHeight(24).fontWeight(FontWeight.Normal)
-            .fontColor($r('app.color.phone_ink')).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontColor(this.colors.ink).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.compact && this.card.photo && !this.failedPhoto) {
             Image(this.card.photo).width(72).height(72).objectFit(ImageFit.Cover)
-              .borderRadius(12).backgroundColor($r('app.color.phone_tile')).accessibilityLevel('no')
+              .borderRadius(12).backgroundColor(this.colors.tile).accessibilityLevel('no')
               .onError(() => { this.failedPhoto = true; })
           }
         }.alignItems(VerticalAlign.Top).width('100%').padding({ left: 16, right: 16, top: this.compact ? 20 : 16 })
@@ -88,6 +90,7 @@ struct DiscoverStory {
 
 @Component
 export struct PhoneDiscover {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop cards: DiscoverCard[] = [];
   @Prop twoColumns: boolean = false;
   @Prop status: string = '';
@@ -143,7 +146,7 @@ export struct PhoneDiscover {
         }
       } else if (this.loading) {
         Row() {
-          LoadingProgress().width(24).height(24).color($r('app.color.phone_accent'))
+          LoadingProgress().width(24).height(24).color(this.colors.accent)
             .accessibilityText($r('app.string.ntp_discover_loading'))
         }.width('100%').height(48).justifyContent(FlexAlign.Center)
       } else {
@@ -151,12 +154,12 @@ export struct PhoneDiscover {
         Column({ space: 8 }) {
           Text(this.status === 'empty' ? $r('app.string.ntp_discover_empty') :
             $r('app.string.ntp_discover_failed')).width('100%').fontSize(16).lineHeight(24)
-            .fontColor($r('app.color.phone_ink'))
+            .fontColor(this.colors.ink)
           Text(this.statusHint()).width('100%').fontSize(14).lineHeight(20)
-            .fontColor($r('app.color.phone_subtle'))
+            .fontColor(this.colors.subtle)
         }.width('100%').padding(16).accessibilityGroup(true).bindMenu(this.emptyMenu())
       }
     }.id('phoneDiscover').width('100%').margin({ top: 16 }).borderRadius(24).clip(true)
-      .backgroundColor($r('app.color.phone_module'))
+      .backgroundColor(this.colors.module)
   }
 }

@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 import { STRIP_HEIGHT, StripSlot, showTabClose, stripMotion, stripScrollTarget, stripTabWidth } from './PhoneLayout';
 import { PhoneMotionFrame, settingsPageSpring } from './PhoneMotion';
@@ -15,6 +16,7 @@ export interface PhoneTab {
 // Retain closing cells only for drawing. All commands target live model ids.
 @Component
 export struct PhoneTabStrip {
+  @Consume('phoneColors') colors: PhoneColors;
   @Link @Watch('tabsChanged') tabs: PhoneTab[];
   @Prop @Watch('selectionChanged') selected: number;
   @Prop @Watch('selectionChanged') selectedIndex: number;
@@ -155,17 +157,17 @@ export struct PhoneTabStrip {
       if (this.selected === id) {
         Stack() {
           // Some ArkUI versions outline closed paths unless the stroke is explicitly disabled.
-          Path().commands(this.shoulder()).fill($r('app.color.phone_toolbar'))
+          Path().commands(this.shoulder()).fill(this.colors.toolbar)
             .stroke(Color.Transparent).strokeWidth(0).width(14).height(14)
             .position({left:-14, bottom:0})
-          Path().commands(this.shoulder()).fill($r('app.color.phone_toolbar'))
+          Path().commands(this.shoulder()).fill(this.colors.toolbar)
             .stroke(Color.Transparent).strokeWidth(0).width(14).height(14)
             .scale({x:-1,y:1}).position({right:-14, bottom:0})
         }.width('100%').height(STRIP_HEIGHT - 2).position({x:0,y:2})
-          .backgroundColor($r('app.color.phone_toolbar')).borderRadius({topLeft:12,topRight:12})
+          .backgroundColor(this.colors.toolbar).borderRadius({topLeft:12,topRight:12})
           .hitTestBehavior(HitTestMode.None)
       } else if (this.tabs[0]?.id !== id && this.tabs[this.selectedIndex + 1]?.id !== id) {
-        Divider().vertical(true).height(18).color($r('app.color.phone_subtle')).opacity(0.4)
+        Divider().vertical(true).height(18).color(this.colors.subtle).opacity(0.4)
       }
       Row() {
         Button({ type: ButtonType.Normal }) {
@@ -173,12 +175,12 @@ export struct PhoneTabStrip {
             if (this.isHome(this.model(id)) || this.incognito) {
               Image(this.incognito ? $r('app.media.phone_menu_incognito') : $r('app.media.phone_chromium'))
                 .width(16).height(16).objectFit(ImageFit.Contain)
-                .fillColor(this.incognito ? $r('app.color.phone_ink') : undefined)
+                .fillColor(this.incognito ? this.colors.ink : undefined)
             } else {
               PhoneSiteIcon({ url: this.model(id).url, diameter: 16, strip: true, icons: this.icons, fetch: this.fetchIcon })
             }
             Text(this.title(this.model(id))).layoutWeight(1).maxLines(1).fontSize(13)
-              .fontColor($r('app.color.phone_ink')).textOverflow({overflow:TextOverflow.Ellipsis})
+              .fontColor(this.colors.ink).textOverflow({overflow:TextOverflow.Ellipsis})
           }.width('100%')
         }.height(38).layoutWeight(1).padding({left:12,right:2}).borderRadius(12)
           .id('phoneStripTab' + id).backgroundColor(Color.Transparent)
@@ -186,14 +188,14 @@ export struct PhoneTabStrip {
           .accessibilitySelected(this.selected === id).onClick(() => this.activate(id))
         if (showTabClose(this.pitch(), this.selected === id)) {
           Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.phone_strip_close')).width(24).height(24).fillColor($r('app.color.phone_ink'))
+            Image($r('app.media.phone_strip_close')).width(24).height(24).fillColor(this.colors.ink)
           }.width(32).height(32).padding(0).backgroundColor(Color.Transparent)
             .id('phoneStripClose' + id).accessibilityText('关闭标签页，' + this.title(this.model(id)))
             .onClick(() => this.close(id))
         }
       }.width('100%').height(38).padding({right:4}).margin({top:2}).clip(true)
       if (this.model(id).group) {
-        Divider().width('100%').strokeWidth(2).color($r('app.color.phone_accent'))
+        Divider().width('100%').strokeWidth(2).color(this.colors.accent)
           .position({x:0, y:STRIP_HEIGHT - 2}).hitTestBehavior(HitTestMode.None)
       }
     }.width('100%').height(STRIP_HEIGHT).opacity(this.span(id) > 0 ? 1 : 0)
@@ -213,7 +215,7 @@ export struct PhoneTabStrip {
         .contentStartOffset(14).contentEndOffset(14)
         .width(this.listWidth()).height(STRIP_HEIGHT)
       Button({ type: ButtonType.Circle }) {
-        Image($r('app.media.phone_add')).width(24).height(24).fillColor($r('app.color.phone_ink'))
+        Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.ink)
       }.width(40).height(40).margin({left:2}).padding(0).backgroundColor(Color.Transparent)
         .id('phoneStripNewTab').accessibilityText(this.incognito ? '打开新的无痕式标签页' : '打开新的标签页')
         .onClick(() => this.addTab())
@@ -221,7 +223,7 @@ export struct PhoneTabStrip {
         Blank().layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
           Image(this.incognito ? $r('app.media.phone_tabs') : $r('app.media.phone_menu_incognito'))
-            .width(24).height(24).fillColor($r('app.color.phone_ink'))
+            .width(24).height(24).fillColor(this.colors.ink)
         }.width(40).height(40).padding(0).backgroundColor(Color.Transparent)
           .id('phoneStripSwitchModel').accessibilityText(this.incognito ? '切换到普通标签页' : '切换到无痕标签页')
           .onClick(() => this.toggleModel())

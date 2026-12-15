@@ -1,3 +1,4 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, settingsPageSpring } from './PhoneMotion';
 // Phone counterpart of chrome/browser/ntp_customization's Android bottom sheets.
 export interface ThemeTile { id: string; title: string; preview: string }
@@ -25,6 +26,7 @@ export function themeParent(page: ThemePane): ThemePane {
 
 @Component
 export struct PhoneCustomization {
+  @Consume('phoneColors') colors: PhoneColors;
   @Link pane: ThemePane;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
@@ -126,7 +128,7 @@ export struct PhoneCustomization {
   @Builder
   headerButton(icon: Resource, label: string, click: () => void) {
     Button({type: ButtonType.Circle}) {
-      Image(icon).width(24).height(24).fillColor($r('app.color.phone_ink'))
+      Image(icon).width(24).height(24).fillColor(this.colors.ink)
     }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText(label).onClick(click)
   }
 
@@ -140,36 +142,36 @@ export struct PhoneCustomization {
         Image(icon).width(48).height(48).objectFit(ImageFit.Contain)
       }
       Column({space: 3}) {
-        Text(title).fontSize(16).fontColor($r('app.color.phone_ink'))
-        if (subtitle()) { Text(subtitle()).fontSize(14).fontColor($r('app.color.phone_subtle')) }
+        Text(title).fontSize(16).fontColor(this.colors.ink)
+        if (subtitle()) { Text(subtitle()).fontSize(14).fontColor(this.colors.subtle) }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (checked()) {
-        Text('✓').fontSize(22).fontColor($r('app.color.phone_accent')).accessibilityText('已选择')
+        Text('✓').fontSize(22).fontColor(this.colors.accent).accessibilityText('已选择')
       } else {
-        Image($r('app.media.phone_theme_chevron')).width(24).height(24).fillColor($r('app.color.phone_subtle'))
+        Image($r('app.media.phone_theme_chevron')).width(24).height(24).fillColor(this.colors.subtle)
       }
     }.width('100%').constraintSize({minHeight: icon || preview() ? 64 : 52})
       .padding({left:16,right:16,top:icon || preview() ? 8 : 14,bottom:icon || preview() ? 8 : 14})
-      .backgroundColor($r('app.color.phone_module')).borderRadius(5).onClick(click)
+      .backgroundColor(this.colors.module).borderRadius(5).onClick(click)
   }
 
   @Builder
   switchRow(title: () => ResourceStr, value: () => boolean, onChange: (enabled: boolean) => void, enabled: boolean = true) {
     Row({space:12}) {
-      Text(title()).fontSize(16).fontColor($r('app.color.phone_ink')).layoutWeight(1)
-      Toggle({type:ToggleType.Switch,isOn:value()}).enabled(enabled).onChange(onChange)
+      Text(title()).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+      Toggle({type:ToggleType.Switch,isOn:value()}).selectedColor(this.colors.accent).enabled(enabled).onChange(onChange)
     }.width('100%').padding({left:16,right:16}).height(64)
-      .backgroundColor($r('app.color.phone_module')).borderRadius(16)
+      .backgroundColor(this.colors.module).borderRadius(16)
   }
 
   @Builder
   mainPage() {
     Column() {
       Stack() {
-        Image($r('app.media.phone_menu_customize')).width(24).height(24).fillColor($r('app.color.phone_accent'))
-      }.width(40).height(40).borderRadius(20).backgroundColor($r('app.color.phone_field')).margin({top:16})
-      Text($r('app.string.ntp_custom_heading')).fontSize(24).fontColor($r('app.color.phone_ink')).margin({top:16})
-      Text($r('app.string.ntp_custom_intro')).fontSize(14).fontColor($r('app.color.phone_subtle')).margin({top:4,bottom:24})
+        Image($r('app.media.phone_menu_customize')).width(24).height(24).fillColor(this.colors.accent)
+      }.width(40).height(40).borderRadius(20).backgroundColor(this.colors.field).margin({top:16})
+      Text($r('app.string.ntp_custom_heading')).fontSize(24).fontColor(this.colors.ink).margin({top:16})
+      Text($r('app.string.ntp_custom_intro')).fontSize(14).fontColor(this.colors.subtle).margin({top:4,bottom:24})
       Column({space:2}) {
         this.entry($r('app.string.ntp_custom_shortcuts'), () => this.shortcuts ? '开启' : '关闭', () => this.enter('shortcuts'))
         this.entry($r('app.string.ntp_custom_cards'), () => '', () => this.enter('cards'))
@@ -195,8 +197,8 @@ export struct PhoneCustomization {
   feedPage() {
     this.switchRow(() => this.discover ? '开启' : '关闭', () => this.discover,
       (on: boolean) => { this.discover = on; })
-    Text($r('app.string.ntp_discover_description')).width('100%').fontSize(14).fontColor($r('app.color.phone_subtle')).margin({top:8})
-    Text($r('app.string.ntp_custom_manage_feed')).width('100%').fontSize(16).fontColor($r('app.color.phone_ink')).margin({top:20,bottom:10})
+    Text($r('app.string.ntp_discover_description')).width('100%').fontSize(14).fontColor(this.colors.subtle).margin({top:8})
+    Text($r('app.string.ntp_custom_manage_feed')).width('100%').fontSize(16).fontColor(this.colors.ink).margin({top:20,bottom:10})
     Column({space:2}) {
       this.entry($r('app.string.ntp_custom_activity'), () => $r('app.string.ntp_custom_activity_description'), () => this.close('https://myactivity.google.com/myactivity?product=50'))
       this.entry($r('app.string.ntp_custom_following'), () => $r('app.string.ntp_custom_following_description'), () => this.close('https://www.google.com/preferences/interests/yourinterests?sh=n'))
@@ -219,7 +221,7 @@ export struct PhoneCustomization {
                 Row().width('50%').height('100%').backgroundColor(palette.accent)
               }.width('100%').height('50%')
             }.width(50).height(50).borderRadius(25).clip(true)
-            if (this.colorName === palette.name) { Text('✓').fontSize(22).fontColor($r('app.color.phone_ink')) }
+            if (this.colorName === palette.name) { Text('✓').fontSize(22).fontColor(this.colors.ink) }
           }
         }.width('25%').padding(8).accessibilityText(palette.title)
           .onClick(() => this.setColor(palette.name, this.nextColor > 0))
@@ -236,7 +238,7 @@ export struct PhoneCustomization {
       LoadingProgress().width(32).height(32).margin(20).accessibilityText('正在加载')
     }
     if (!this.busy && (pane === 'catalog' ? !this.collections.length : !this.images.length)) {
-      Text('暂时无法加载主题').fontColor($r('app.color.phone_subtle')).margin(12)
+      Text('暂时无法加载主题').fontColor(this.colors.subtle).margin(12)
       Button('重试').onClick(() => this.enter(pane))
     } else if (!this.busy) {
       Column() {
@@ -247,9 +249,9 @@ export struct PhoneCustomization {
                 Column({space:8}) {
                   Image(item.preview).width('100%').height(84).objectFit(ImageFit.Cover).borderRadius(12)
                     .border({width:(pane === 'catalog' ? this.theme.collection === item.id : this.theme.url === item.id) ? 3 : 0,
-                      color:$r('app.color.phone_accent'),radius:12})
+                      color:this.colors.accent,radius:12})
                   if (pane === 'catalog') {
-                    Text(item.title).fontSize(13).fontColor($r('app.color.phone_ink')).textAlign(TextAlign.Center).maxLines(2)
+                    Text(item.title).fontSize(13).fontColor(this.colors.ink).textAlign(TextAlign.Center).maxLines(2)
                       .textOverflow({overflow:TextOverflow.Ellipsis})
                   }
                 }.width('100%').accessibilityText(item.title || '背景图片').onClick(() => {
@@ -271,7 +273,7 @@ export struct PhoneCustomization {
     } else {
       Row() {
         this.headerButton($r('app.media.phone_back'), '返回', () => { this.pane = themeParent(pane); })
-        Text(this.name(pane)).fontSize(22).fontColor($r('app.color.phone_ink')).layoutWeight(1).maxLines(2)
+        Text(this.name(pane)).fontSize(22).fontColor(this.colors.ink).layoutWeight(1).maxLines(2)
         if (pane === 'appearance' || pane === 'feed') {
           this.headerButton($r('app.media.phone_menu_help'), '了解详情', () => this.close(pane === 'feed' ?
             'https://support.google.com/websearch/answer/2819496' : 'https://support.google.com/chrome/?p=new_tab'))
@@ -282,7 +284,7 @@ export struct PhoneCustomization {
       } else if (pane === 'cards') {
         this.switchRow(() => this.cards ? '开启' : '关闭', () => this.cards, (on: boolean) => { this.cards = on; })
         if (this.cards) {
-          Text($r('app.string.ntp_custom_manage_cards')).width('100%').fontColor($r('app.color.phone_ink')).margin({top:18,bottom:10})
+          Text($r('app.string.ntp_custom_manage_cards')).width('100%').fontColor(this.colors.ink).margin({top:18,bottom:10})
           this.switchRow(() => $r('app.string.ntp_custom_resume'), () => this.resume, (on: boolean) => { this.resume = on; })
         }
       } else if (pane === 'appearance') { this.appearancePage() }
@@ -303,7 +305,7 @@ export struct PhoneCustomization {
         Column() {
           Column() {
             Row() {
-              Row().width(32).height(4).borderRadius(2).backgroundColor($r('app.color.phone_subtle')).opacity(0.6)
+              Row().width(32).height(4).borderRadius(2).backgroundColor(this.colors.subtle).opacity(0.6)
             }.width('100%').height(24).justifyContent(FlexAlign.Center).accessibilityLevel('no')
               .gesture(PanGesture({ direction: PanDirection.Vertical })
                 .onActionStart(() => { this.dragging = true; })
@@ -326,7 +328,7 @@ export struct PhoneCustomization {
           }.width('100%').padding({ left: 18, right: 18, bottom: this.bottomInset + 24 })
             .onSizeChange((_old: SizeOptions, size: SizeOptions) => this.resize(Number(size.height)))
         }.id('phoneNtpCustomizationSheet').width('100%').constraintSize({ maxWidth: 640 }).height('100%')
-          .backgroundColor($r('app.color.phone_ntp')).borderRadius({ topLeft: 28, topRight: 28 }).clip(true)
+          .backgroundColor(this.colors.ntp).borderRadius({ topLeft: 28, topRight: 28 }).clip(true)
           .translate({ y: this.viewport - this.sheetHeight }).hitTestBehavior(HitTestMode.Default)
       }
     }.id('phoneNtpCustomizationOverlay').width('100%').height(LayoutPolicy.matchParent).clip(true)

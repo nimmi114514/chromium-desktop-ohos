@@ -1,9 +1,11 @@
+import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, settingsPageSpring } from './PhoneMotion';
 import { LibraryRow } from './PhoneLibrary';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 
 @Component
 export struct PhoneRecentTabs {
+  @Consume('phoneColors') colors: PhoneColors;
   icons: SiteIcons = new SiteIcons();
   @Prop rows: LibraryRow[] = [];
   @Prop loading: boolean = false;
@@ -35,15 +37,15 @@ export struct PhoneRecentTabs {
   @Builder
   group(key: string, name: string, icon: Resource) {
     Row({ space: 16 }) {
-      Image(icon).width(24).height(24).fillColor($r('app.color.phone_subtle'))
+      Image(icon).width(24).height(24).fillColor(this.colors.subtle)
       Column({ space: 2 }) {
-        Text(name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.phone_ink'))
+        Text(name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
         if (key && key !== '@other' && this.deviceTime(key)) {
-          Text(this.deviceTime(key)).fontSize(14).fontColor($r('app.color.phone_subtle'))
+          Text(this.deviceTime(key)).fontSize(14).fontColor(this.colors.subtle)
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Image(this.collapsed.includes(key) ? $r('app.media.phone_down') : $r('app.media.phone_up')).width(24).height(24)
-        .fillColor($r('app.color.phone_subtle'))
+        .fillColor(this.colors.subtle)
     }.width('100%').height(56).padding({ left: 16, right: 16 }).accessibilityGroup(true)
       .accessibilityDescription(this.collapsed.includes(key) ? '已收起' : '已展开')
       .onClick(() => this.getUIContext().animateTo({curve:settingsPageSpring}, () => {
@@ -55,14 +57,14 @@ export struct PhoneRecentTabs {
     ForEach(this.rows.filter((row: LibraryRow) => this.groupKey(row) === key), (row: LibraryRow) => {
       Row({ space: 16 }) {
         if (row.count) {
-          Image($r('app.media.phone_hub_groups')).width(24).height(24).fillColor($r('app.color.phone_accent'))
+          Image($r('app.media.phone_hub_groups')).width(24).height(24).fillColor(this.colors.accent)
         } else {
           PhoneSiteIcon({ url: row.url || '', diameter: 24, icons: this.icons, fetch: this.fetch })
         }
         Column() {
-          Text(row.title || (row.count ? row.count + ' 个标签页' : this.host(row.url || ''))).fontSize(16).lineHeight(22).fontColor($r('app.color.phone_ink'))
+          Text(row.title || (row.count ? row.count + ' 个标签页' : this.host(row.url || ''))).fontSize(16).lineHeight(22).fontColor(this.colors.ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (row.url || row.domain) { Text(row.url ? this.host(row.url) : row.domain || '').fontSize(14).lineHeight(20).fontColor($r('app.color.phone_subtle')).maxLines(1) }
+          if (row.url || row.domain) { Text(row.url ? this.host(row.url) : row.domain || '').fontSize(14).lineHeight(20).fontColor(this.colors.subtle).maxLines(1) }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%').height(56).padding({ left: 32, right: 16 }).accessibilityGroup(true).onClick(() => this.restore(row))
     }, (row: LibraryRow) => row.id || row.url || '')
@@ -74,8 +76,8 @@ export struct PhoneRecentTabs {
         if (!this.collapsed.includes('')) {
           this.tabs('')
           Row({ space: 16 }) {
-            Image($r('app.media.phone_history')).width(24).height(24).fillColor($r('app.color.phone_subtle'))
-            Text('显示完整历史记录').fontSize(16).fontColor($r('app.color.phone_ink'))
+            Image($r('app.media.phone_history')).width(24).height(24).fillColor(this.colors.subtle)
+            Text('显示完整历史记录').fontSize(16).fontColor(this.colors.ink)
           }.height(48).width('100%').padding({ left: 32, right: 16 }).onClick(this.history)
         }
         ForEach(this.groups(), (key: string) => {
@@ -88,10 +90,10 @@ export struct PhoneRecentTabs {
           this.group('@other', '其他设备上的标签页', $r('app.media.phone_menu_desktop'))
           if (!this.collapsed.includes('@other')) {
             Text(this.syncing ? '其他设备上没有打开的标签页' : '开启同步，即可在此处查看其他设备上打开的标签页。')
-              .fontSize(14).fontColor($r('app.color.phone_subtle')).width('100%').padding({ left: 56, right: 16, top: 4, bottom: 12 })
+              .fontSize(14).fontColor(this.colors.subtle).width('100%').padding({ left: 56, right: 16, top: 4, bottom: 12 })
             if (!this.syncing) {
               Button('管理同步设置').fontSize(14).height(40).margin({ left: 56 }).alignSelf(ItemAlign.Start)
-                .fontColor($r('app.color.phone_accent')).backgroundColor(Color.Transparent).onClick(this.account)
+                .fontColor(this.colors.accent).backgroundColor(Color.Transparent).onClick(this.account)
             }
           }
         }
