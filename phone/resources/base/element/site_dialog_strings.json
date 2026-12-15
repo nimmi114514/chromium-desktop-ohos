@@ -95,6 +95,30 @@
     {
       "name": "phone_new_tab_closed",
       "value": "Closed New tab"
+    },
+    {
+      "name": "phone_repost_title",
+      "value": "Confirm Form Resubmission"
+    },
+    {
+      "name": "phone_repost_message",
+      "value": "The page that you're looking for used information that you entered. Returning to that page might cause any action you took to be repeated. Do you want to continue?"
+    },
+    {
+      "name": "phone_repost_continue",
+      "value": "Continue"
+    },
+    {
+      "name": "phone_repost_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "phone_passkey",
+      "value": "Passkey"
+    },
+    {
+      "name": "phone_passkey_another_device",
+      "value": "Use a passkey from another device"
     }
   ]
 }

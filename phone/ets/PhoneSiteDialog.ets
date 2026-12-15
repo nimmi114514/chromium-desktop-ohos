@@ -21,11 +21,41 @@ export interface PhoneFieldBounds {
   height: number;
 }
 
+export interface PhoneAutofillRow {
+  kind: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface PhoneDeviceList {
+  names: string[];
+  revision: number;
+  unavailable: boolean;
+  readOnly: boolean;
+  allowEmpty: boolean;
+  rescan?: string;
+  status: string;
+}
+
 export interface SiteDialogModel {
+  devices?: PhoneDeviceList;
+  help?: string;
+  updateDevices?: (devices: PhoneDeviceList) => void;
+  defaultText?: string;
+  userLabel?: string;
+  passwordLabel?: string;
+  savedUser?: string;
+  updateSavedUser?: (username: string) => void;
+  allowDisabled?: boolean;
+  denyDisabled?: boolean;
+  denyPrimary?: boolean;
+  rows?: PhoneAutofillRow[];
   selectedText?: string;
   anchorWidth?: number;
   hasLoginForm?: boolean;
   accounts?: string[];
+  passkeys?: string[];
+  privateRepost?: DataResubmissionHandler;
   username?: string;
   update?: boolean;
   multiple?: boolean;
@@ -70,16 +100,82 @@ export struct PhoneSiteDialog {
   @State precise: boolean = false;
   @State private editedUsername: string = '';
   @State private replacement: string = '';
+  @State private inputText: string = '';
+  @State private savedUser: string = '';
+  @State private deviceList: PhoneDeviceList | undefined = undefined;
+  @State private picked: number[] = [];
   private shown: number = 0;
 
   aboutToAppear(): void {
     this.precise = this.model.precise === true;
     this.editedUsername = this.model.username ?? '';
+    this.inputText = this.model.defaultText ?? '';
+    if (this.model.kind === 'httpAuth') {
+      this.savedUser = this.model.savedUser ?? '';
+      this.model.updateSavedUser = (username: string) => { this.savedUser = username; };
+    }
+    if (this.model.devices) {
+      this.deviceList = this.model.devices;
+      this.model.updateDevices = (devices: PhoneDeviceList) => this.refreshDevices(devices);
+    }
     this.shown = Date.now();
   }
 
+  aboutToDisappear(): void {
+    this.model.updateSavedUser = undefined;
+    this.model.updateDevices = undefined;
+    this.replacement = '';
+    this.inputText = '';
+  }
+
+  private refreshDevices(devices: PhoneDeviceList): void {
+    if (devices.revision !== this.deviceList?.revision || devices.unavailable) {
+      this.picked = [];
+    }
+    this.deviceList = devices;
+  }
+
+  private pickDevice(index: number): void {
+    const list = this.deviceList;
+    if (!list || list.readOnly || list.unavailable || index < 0 || index >= list.names.length) { return; }
+    if (!this.model.multiple) {
+      this.picked = [index];
+    } else if (this.picked.includes(index)) {
+      this.picked = this.picked.filter((i: number) => i !== index);
+    } else {
+      this.picked = this.picked.concat([index]).sort((a: number, b: number) => a - b);
+    }
+  }
+
+  private canSubmitDevices(): boolean {
+    const list = this.deviceList;
+    return !!list && !list.unavailable && (list.allowEmpty || this.picked.length > 0);
+  }
+
   private choose(decision: string): void {
-    if (Date.now() - this.shown < 500) { return; }
+    if (Date.now() - this.shown < 500 || (decision === 'allow' && this.model.allowDisabled) ||
+        (decision === 'deny' && this.model.denyDisabled)) { return; }
+    if (decision === 'allow' && this.model.kind === 'devices') {
+      if (this.canSubmitDevices() && this.deviceList) {
+        this.answer(JSON.stringify({ revision: this.deviceList.revision, indices: this.picked }));
+      }
+      return;
+    }
+    if (decision === 'allow' && this.model.kind === 'prompt') {
+      this.answer('input:' + this.inputText);
+      return;
+    }
+    if (this.model.kind === 'httpAuth') {
+      if (decision === 'saved' && this.savedUser) {
+        this.answer(JSON.stringify({ saved: this.savedUser }));
+      } else if (decision === 'allow') {
+        this.answer(JSON.stringify({ user: this.editedUsername, password: this.replacement }));
+      } else {
+        this.answer('dismiss');
+      }
+      this.replacement = '';
+      return;
+    }
     this.answer(this.model.precise !== undefined && this.precise ? decision + ':precise' : decision);
   }
 
@@ -119,11 +215,13 @@ export struct PhoneSiteDialog {
     }.width(full ? '100%' : 'auto').constraintSize({minHeight:44,maxWidth:'100%'})
       .padding({left:16,right:16,top:8,bottom:8})
       .backgroundColor(filled ? this.colors.accent : full ? this.colors.field : Color.Transparent)
+      .enabled(decision === 'allow' && this.model.kind === 'devices' ? this.canSubmitDevices() :
+        !(decision === 'allow' ? this.model.allowDisabled : this.model.denyDisabled))
       .onClick(() => this.choose(decision))
   }
 
   @Builder
-  httpButton(label: string, decision: string, primary: boolean) {
+  httpButton(label: ResourceStr, decision: string, primary: boolean) {
     Button({ type: ButtonType.Capsule }) {
       Text(label).fontSize(14).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
         .fontColor(primary ? this.colors.onSelected : this.colors.accent)
@@ -131,17 +229,23 @@ export struct PhoneSiteDialog {
       .padding({ left: 16, right: 16, top: 8, bottom: 8 })
       .backgroundColor(primary ? this.colors.accent : Color.Transparent)
       .border({ width: primary ? 0 : 1, color: this.colors.outline, radius: 24 })
-      .id(primary ? 'httpWarningBack' : 'httpWarningContinue')
+      .id(this.model.kind === 'repost' ? (primary ? 'phoneRepostContinue' : 'phoneRepostCancel') :
+        (primary ? 'httpWarningBack' : 'httpWarningContinue'))
       .onClick(() => this.choose(decision))
   }
 
   @Builder
-  httpWarning() {
+  navigationWarning() {
     Flex({ direction: FlexDirection.Column }) {
       Scroll() {
         Column({ space: 12 }) {
-          Text(this.model.title).width('100%').fontSize(22).lineHeight(28)
+          Text(this.model.kind === 'repost' ? $r('app.string.phone_repost_title') : this.model.title)
+            .width('100%').fontSize(22).lineHeight(28)
             .fontColor(this.colors.ink).wordBreak(WordBreak.BREAK_WORD)
+          if (this.model.kind === 'repost') {
+            Text($r('app.string.phone_repost_message')).width('100%').fontSize(14).lineHeight(20)
+              .fontColor(this.colors.subtle).wordBreak(WordBreak.BREAK_WORD)
+          }
           ForEach(this.model.paragraphs || [], (paragraph: HttpWarningParagraph) => {
             Text() {
               Span(paragraph.before)
@@ -158,12 +262,17 @@ export struct PhoneSiteDialog {
       }.width('100%').scrollBar(BarState.Auto).flexShrink(1)
       Flex({ direction: FlexDirection.RowReverse, wrap: FlexWrap.Wrap,
         justifyContent: FlexAlign.Start, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-        this.httpButton(this.model.positive, 'back', true)
-        this.httpButton(this.model.negative || '', 'continueHttp', false)
+        if (this.model.kind === 'repost') {
+          this.httpButton($r('app.string.phone_repost_continue'), 'resend', true)
+          this.httpButton($r('app.string.phone_repost_cancel'), 'dismiss', false)
+        } else {
+          this.httpButton(this.model.positive, 'back', true)
+          this.httpButton(this.model.negative || '', 'continueHttp', false)
+        }
       }.width('100%').flexShrink(0).padding({ left: 24, right: 24, top: 12, bottom: 24 })
     }.width('calc(100% - 32vp)').height('auto')
       .constraintSize({ maxWidth: 480, maxHeight: '90%' }).borderRadius(28)
-      .clip(true).backgroundColor(this.colors.module).id('httpWarningDialog')
+      .clip(true).backgroundColor(this.colors.module).id(this.model.kind === 'repost' ? 'phoneRepostDialog' : 'httpWarningDialog')
   }
 
   @Builder
@@ -199,6 +308,116 @@ export struct PhoneSiteDialog {
   }
 
   @Builder
+  inputFields() {
+    if (this.model.kind === 'prompt') {
+      TextInput({ text: this.inputText }).id('phoneSitePromptInput')
+        .defaultFocus(true).enableAutoFill(false).fontSize(16).fontColor(this.colors.ink)
+        .backgroundColor(this.colors.field).width('100%')
+        .onChange((value: string) => { this.inputText = value; })
+        .onSubmit(() => this.choose('allow'))
+    } else if (this.model.kind === 'httpAuth') {
+      TextInput({ text: this.editedUsername, placeholder: this.model.userLabel || '' })
+        .id('phoneHttpUsername').enableAutoFill(false).fontColor(this.colors.ink)
+        .backgroundColor(this.colors.field).width('100%')
+        .onChange((value: string) => { this.editedUsername = value; })
+      TextInput({ text: this.replacement, placeholder: this.model.passwordLabel || '' })
+        .id('phoneHttpPassword').type(InputType.Password).enableAutoFill(false).fontColor(this.colors.ink)
+        .backgroundColor(this.colors.field).width('100%')
+        .onChange((value: string) => { this.replacement = value; })
+        .onSubmit(() => this.choose('allow'))
+      if (this.savedUser && !this.editedUsername && !this.replacement) {
+        Button({ type: ButtonType.Capsule }) {
+          Row({space: 8}) {
+            Image($r('app.media.phone_password_key')).width(20).height(20).fillColor(this.colors.accent)
+            Text(this.model.positive + ' · ' + this.savedUser).layoutWeight(1)
+              .fontSize(14).fontColor(this.colors.ink).wordBreak(WordBreak.BREAK_ALL)
+          }.width('100%')
+        }.width('100%').constraintSize({minHeight: 48}).backgroundColor(this.colors.field)
+          .onClick(() => this.choose('saved'))
+      }
+    } else if (this.model.kind === 'devices') {
+      if (this.deviceList?.status) {
+        Text(this.deviceList.status).width('100%').fontSize(14).fontColor(this.colors.subtle)
+          .wordBreak(WordBreak.BREAK_WORD)
+      }
+      ForEach(this.deviceList?.names ?? [], (name: string, index: number) => {
+        Button({type:ButtonType.Normal}) {
+          Row({space:10}) {
+            Text(name).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+              .wordBreak(WordBreak.BREAK_ALL)
+            if (this.picked.includes(index)) {
+              Text('✓').fontSize(18).fontColor(this.colors.accent)
+            }
+          }.width('100%').padding(12)
+        }.constraintSize({minHeight:48}).width('100%').borderRadius(16)
+          .backgroundColor(this.picked.includes(index) ? this.colors.field : Color.Transparent)
+          .accessibilitySelected(this.picked.includes(index))
+          .enabled(!this.deviceList?.readOnly && !this.deviceList?.unavailable)
+          .onClick(() => this.pickDevice(index))
+      }, (name: string, index: number) => String(this.deviceList?.revision) + ':' + index + ':' + name)
+      if (this.model.help || this.deviceList?.rescan) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          if (this.model.help) { this.actionButton(this.model.help, 'help', false, false) }
+          if (this.deviceList?.rescan) { this.actionButton(this.deviceList.rescan, 'rescan', false, false) }
+        }.width('100%')
+      }
+    } else if (this.model.kind === 'chooseAccount') {
+      ForEach(this.model.rows || [], (row: PhoneAutofillRow, index: number) => {
+        Button({ type: ButtonType.Normal }) {
+          Row({space: 12}) {
+            Image($r('app.media.phone_password_key')).width(24).height(24).fillColor(this.colors.accent)
+            Column({space: 2}) {
+              Text(row.title || this.model.positive).fontSize(16).fontColor(this.colors.ink)
+                .wordBreak(WordBreak.BREAK_ALL)
+              if (row.subtitle) {
+                Text(row.subtitle).fontSize(14).fontColor(this.colors.subtle).wordBreak(WordBreak.BREAK_ALL)
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').padding(12)
+        }.width('100%').constraintSize({minHeight:52}).borderRadius(16)
+          .backgroundColor(this.colors.field).onClick(() => this.choose(String(index)))
+      })
+    }
+  }
+
+  // Keep actions reachable when the IME, a long site message or a small
+  // split-screen window leaves only a few lines for the body.
+  @Builder
+  confirmation() {
+    Flex({direction:FlexDirection.Column}) {
+      Scroll() {
+        Column({space:12}) {
+          if (this.model.kind === 'progress') {
+            LoadingProgress().width(28).height(28).color(this.colors.accent)
+          } else if (this.model.kind === 'completed') {
+            Text('✓').fontSize(24).fontColor(this.colors.accent).accessibilityLevel('no')
+          }
+          if (this.model.title) {
+            Text(this.model.title).width('100%').fontSize(22).lineHeight(28)
+              .fontColor(this.colors.ink).wordBreak(WordBreak.BREAK_WORD)
+          }
+          if (this.model.body) {
+            Text(this.model.body).width('100%').fontSize(14).lineHeight(20)
+              .fontColor(this.colors.subtle).wordBreak(WordBreak.BREAK_WORD)
+          }
+          this.inputFields()
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left:24, right:24, top:24, bottom:8 })
+      }.width('100%').scrollBar(BarState.Auto).flexShrink(1)
+      Flex({direction:FlexDirection.RowReverse,wrap:FlexWrap.Wrap,justifyContent:FlexAlign.Start,
+        space:{main:LengthMetrics.vp(8),cross:LengthMetrics.vp(8)}}) {
+        if (this.model.kind !== 'chooseAccount' && this.model.kind !== 'completed') {
+          this.actionButton(this.model.positive, 'allow', false, !this.model.denyPrimary)
+        }
+        if (this.model.negative) {
+          this.actionButton(this.model.negative, 'deny', false, this.model.denyPrimary === true)
+        }
+      }.width('100%').flexShrink(0).padding({ left:24, right:24, top:12, bottom:24 })
+    }.width('calc(100% - 32vp)').height('auto').constraintSize({maxWidth:440,maxHeight:'90%'})
+      .borderRadius(28).clip(true).backgroundColor(this.colors.module).id('phoneConfirmation')
+  }
+
+  @Builder
   passwordEditor() {
     Scroll() {
       Column({ space: 12 }) {
@@ -231,10 +450,16 @@ export struct PhoneSiteDialog {
     WithTheme({colorMode:this.mode,theme:this.colors.arkTheme}) {
       if (this.model.kind === 'passwordSave') {
         this.passwordEditor()
+      } else if (this.model.kind === 'prompt' || this.model.kind === 'notice' ||
+          this.model.kind === 'confirmation' || this.model.kind === 'httpAuth' ||
+          this.model.kind === 'progress' || this.model.kind === 'completed' ||
+          this.model.kind === 'chooseAccount' || this.model.kind === 'saveAddress' ||
+          this.model.kind === 'saveCard' || this.model.kind === 'saveIban' || this.model.kind === 'devices') {
+        this.confirmation()
       } else if (this.model.kind === 'pageContext') {
         this.pageContext()
-      } else if (this.model.kind === 'httpWarning') {
-        this.httpWarning()
+      } else if (this.model.kind === 'httpWarning' || this.model.kind === 'repost') {
+        this.navigationWarning()
       } else {
         Scroll() {
           Column({space:12}) {

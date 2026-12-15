@@ -34,10 +34,12 @@
    if (param.type == CommandType::kGetWidget) {
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2181,11 +2181,15 @@
+@@ -2181,11 +2181,17 @@
      sources += [
        "ui/ohos/browser_exit_monitor_ohos.cc",
        "ui/ohos/execute_command_singleton.cc",
++      "ui/ohos/phone_autofill_view.cc",
++      "ui/ohos/phone_autofill_view.h",
 +      "ui/ohos/phone_passwords.cc",
 +      "ui/ohos/phone_passwords.h",
        "ui/ohos/browser_list_observer_ohos.cc",
@@ -199,7 +201,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,223 @@
+@@ -2,17 +2,228 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -308,6 +310,10 @@
 +#include "chrome/browser/phone_pref_names.h"
 +#include "content/public/browser/render_process_host.h"
 +#include "chrome/common/pref_names.h"
++#include "chrome/common/webui_url_constants.h"
++#include "content/public/browser/internal_webui_config.h"
++#include "content/public/browser/webui_config_map.h"
++#include "content/public/common/url_constants.h"
 +#include "chrome/browser/themes/theme_service.h"
 +#include "chrome/browser/themes/theme_service_factory.h"
 +#include "components/prefs/pref_change_registrar.h"
@@ -397,6 +403,7 @@
 +#include "ui/gfx/codec/jpeg_codec.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/ui/ohos/phone_autofill_view.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
 +#include "chrome/browser/ui/ohos/phone_theme_colors.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -423,7 +430,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +233,22 @@
+@@ -27,10 +238,22 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -446,12 +453,10 @@
  
  using namespace ohos::adapter;
  
-@@ -53,6 +271,3970 @@
-   StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
-       command_line, current_directory, startup_profile_path_info);
+@@ -55,6 +278,4096 @@
  }
-+}
-+
+ }
+
 +namespace {
 +void PublishLibraryRows(int widget, int request, base::ListValue rows,
 +                        std::string next = {}) {
@@ -1054,6 +1059,36 @@
 +  base::CancelableTaskTracker tracker_;
 +};
 +
++// Use Chromium's own address-bar catalogue and per-profile registrations.
++// A registered WebUI alone can also be a dialog or an embedded toolbar.
++bool PhoneWebUIAvailable(Profile* profile, const GURL& url) {
++  if (!url.is_valid() || !url.SchemeIs(content::kChromeUIScheme) ||
++      url.has_username() || url.has_password() || url.has_port()) {
++    return false;
++  }
++  const auto host = url.host();
++  if (host.ends_with(".top-chrome")) {
++    return false;
++  }
++  // chrome://chrome-urls also lists these URL data sources without configs.
++  if (host == content::kChromeUIBlobInternalsHost ||
++      host == content::kChromeUIDinoHost ||
++      host == chrome::kChromeUIProfileInternalsHost ||
++      host == chrome::kChromeUIPrefsInternalsHost ||
++      host == chrome::kChromeUIExtensionsInternalsHost) {
++    return true;
++  }
++  return (std::ranges::any_of(chrome::ChromeURLHosts(), [host](auto name) {
++            return host == std::string_view(name);
++          }) || content::IsInternalWebUI(url)) &&
++         content::WebUIConfigMap::GetInstance().GetConfig(profile, url);
++}
++
++bool PhoneInternalInput(std::string_view text) {
++  return base::StartsWith(text, "chrome:", base::CompareCase::INSENSITIVE_ASCII) ||
++         base::StartsWith(text, "about:", base::CompareCase::INSENSITIVE_ASCII);
++}
++
 +class PhoneOmnibox final : public base::SupportsUserData::Data,
 +                           public AutocompleteController::Observer {
 + public:
@@ -1115,7 +1150,9 @@
 +      return;
 +    base::ListValue rows;
 +    for (const auto& match : controller->result()) {
-+      if (!match.destination_url.SchemeIsHTTPOrHTTPS())
++      if (!match.destination_url.SchemeIsHTTPOrHTTPS() &&
++          !(PhoneInternalInput(query_) &&
++            PhoneWebUIAvailable(profile_, match.destination_url)))
 +        continue;
 +      base::DictValue row;
 +      row.Set("url", match.destination_url.spec());
@@ -2058,6 +2095,9 @@
 +    widget_ = widget;
 +    model.Set("id", id);
 +    model.Set("tab", tab);
++    const auto* kind = model.FindString("kind");
++    if (kind && *kind == "repost")
++      repost_id_ = id;
 +    answers_.emplace(id, std::move(answer));
 +    SendPhoneMessage(widget_, base::DictValue().Set("siteDialog", std::move(model)));
 +    return id;
@@ -2065,10 +2105,18 @@
 +  void Finish(int id, const std::string& result, bool notify_delegate) {
 +    auto it = answers_.find(id);
 +    if (it == answers_.end()) return;
++    if (id == repost_id_)
++      repost_id_ = 0;
 +    auto answer = std::move(it->second);
 +    answers_.erase(it);
 +    SendPhoneMessage(widget_, base::DictValue().Set("siteDialogClosed", id));
 +    if (notify_delegate) std::move(answer).Run(result);
++  }
++  void BeforeFormRepostWarningShow() override {
++    // Chromium notifies us before arming a new pending reload. Resolve the
++    // previous request now so a late click cannot approve the new POST.
++    if (repost_id_)
++      Finish(repost_id_, "dismiss", true);
 +  }
 +  void PrimaryPageChanged(content::Page&) override { CancelAll(); }
 +  void OnVisibilityChanged(content::Visibility visibility) override {
@@ -2077,6 +2125,9 @@
 +  void WebContentsDestroyed() override { CancelAll(); }
 + private:
 +  void CancelAll() {
++    // Do not post a delayed cancellation against a future pending reload.
++    if (repost_id_)
++      Finish(repost_id_, "dismiss", true);
 +    auto pending = std::exchange(answers_, {});
 +    for (auto& [id, callback] : pending) {
 +      SendPhoneMessage(widget_, base::DictValue().Set("siteDialogClosed", id));
@@ -2085,6 +2136,7 @@
 +    }
 +  }
 +  int widget_ = 0;
++  int repost_id_ = 0;
 +  std::map<int, base::OnceCallback<void(const std::string&)>> answers_;
 +};
 +
@@ -3342,6 +3394,54 @@
 +  return true;
 +}
 +
++void OpenPhoneInternalAddress(BrowserWindowInterface* browser,
++                              content::WebContents* contents,
++                              const std::string& input,
++                              bool typed) {
++  auto* profile = browser->GetProfile();
++  GURL url = url_formatter::FixupURL(input, {});
++  if (url.SchemeIs(content::kChromeUIScheme) &&
++      url.host() == chrome::kChromeUIAboutHost) {
++    GURL::Replacements alias;
++    alias.SetHostStr(chrome::kChromeUIChromeURLsHost);
++    url = url.ReplaceComponents(alias);
++  }
++  if (PhoneWebUIAvailable(profile, url) || url == GURL("about:blank")) {
++    contents->RemoveUserData(&kEmptyPhoneHubSlot);
++    content::NavigationController::LoadURLParams params(url);
++    params.transition_type = typed ? ui::PAGE_TRANSITION_TYPED
++                                   : ui::PAGE_TRANSITION_AUTO_BOOKMARK;
++    params.override_user_agent = content::NavigationController::UA_OVERRIDE_FALSE;
++    contents->GetController().LoadURLWithParams(params);
++    return;
++  }
++
++  // Only a bare name typed into the omnibox may become a search. Never send
++  // internal paths, credentials, queries or fragments to the search provider.
++  std::string_view name(input);
++  name.remove_prefix(name.find(':') + 1);
++  if (name.starts_with("//"))
++    name.remove_prefix(2);
++  if (name.ends_with('/'))
++    name.remove_suffix(1);
++  if (typed && !name.empty() && name.size() <= 63 &&
++      std::ranges::all_of(name, [](char ch) {
++        return base::IsAsciiAlphaNumeric(ch) || ch == '-';
++      })) {
++    if (auto* service = TemplateURLServiceFactory::GetForProfile(profile)) {
++      const GURL search = service->GenerateSearchURLForDefaultSearchProvider(
++          base::UTF8ToUTF16(input));
++      if (search.SchemeIsHTTPOrHTTPS()) {
++        contents->GetController().LoadURL(search, content::Referrer(),
++                                           ui::PAGE_TRANSITION_GENERATED, {});
++        return;
++      }
++    }
++  }
++  SendPhoneMessage(PhoneWidget(browser),
++                   base::DictValue().Set("addressUnavailable", true));
++}
++
 +void RunPhoneAction(BrowserWindowInterface* browser, const std::string& action,
 +                    const std::string& value) {
 +  auto* tabs = browser->GetTabStripModel();
@@ -3349,10 +3449,15 @@
 +  if (!contents)
 +    return;
 +  auto& navigation = contents->GetController();
-+  if (action == "siteDialogReply") {
++  if (action == "siteDialogReply" || action == "autofillEvent") {
 +    auto reply = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
 +    auto id = reply ? reply->FindInt("id") : std::nullopt;
 +    const auto* decision = reply ? reply->FindString("decision") : nullptr;
++    if (action == "autofillEvent") {
++      if (id && decision)
++        autofill::HandlePhoneAutofillEvent(contents, *id, *decision);
++      return;
++    }
 +    auto* dialogs = static_cast<PhoneSiteDialogs*>(contents->GetUserData(&PhoneSiteDialogs::kKey));
 +    if (dialogs && id && decision) dialogs->Finish(*id, *decision, true);
 +    return;
@@ -3708,13 +3813,20 @@
 +    }
 +    if (url.SchemeIsHTTPOrHTTPS())
 +      navigation.LoadURL(url, content::Referrer(), ui::PAGE_TRANSITION_GENERATED, {});
++  } else if ((action == "submit" || action == "internalLink") &&
++             PhoneInternalInput(value)) {
++    OpenPhoneInternalAddress(browser, contents, value, action == "submit");
 +  } else if (action == "submit") {
 +    auto* classifier = AutocompleteClassifierFactory::GetForProfile(browser->GetProfile());
 +    AutocompleteMatch match;
 +    classifier->Classify(base::UTF8ToUTF16(value), false, false,
 +                         metrics::OmniboxEventProto::OTHER, &match, nullptr);
-+    if (match.destination_url.SchemeIsHTTPOrHTTPS())
++    if (match.destination_url.SchemeIsHTTPOrHTTPS()) {
 +      navigation.LoadURL(match.destination_url, content::Referrer(), match.transition, {});
++    } else {
++      SendPhoneMessage(PhoneWidget(browser),
++                       base::DictValue().Set("addressUnavailable", true));
++    }
 +  } else if (action == "engines" || action == "setEngine" || action == "searchSelection") {
 +    auto* service = TemplateURLServiceFactory::GetForProfile(browser->GetProfile());
 +    if (!service)
@@ -4064,11 +4176,15 @@
 +      item->OpenDownload();
 +  } else if (action == "open") {
 +    GURL url(value);
++    if (PhoneStartPage(url))
++      url = GURL("about:blank#newtab");
 +    if (url.is_valid() && (url.SchemeIsHTTPOrHTTPS() || ResolvePhoneNativePage(url) ||
-+        url == GURL("about:blank#newtab") || url == GURL("chrome://settings/") ||
-+        url == GURL("chrome://version/"))) {
++                           PhoneStartPage(url))) {
 +      contents->RemoveUserData(&kEmptyPhoneHubSlot);
 +      navigation.LoadURL(url, content::Referrer(), ui::PAGE_TRANSITION_TYPED, {});
++    } else {
++      SendPhoneMessage(PhoneWidget(browser),
++                       base::DictValue().Set("addressUnavailable", true));
 +    }
 +  } else if (action == "new") {
 +    GURL target(value);
@@ -4310,6 +4426,11 @@
 +  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
 +  const int widget = tab && tab->IsActivated() ? PhoneWidget(tab->GetBrowserWindowInterface()) : 0;
 +  if (!widget || contents->GetVisibility() == content::Visibility::HIDDEN) {
++    const auto* kind = model.FindString("kind");
++    if (kind && *kind == "repost") {
++      contents->GetController().CancelPendingReload();
++      return 0;
++    }
 +    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 +        FROM_HERE, base::BindOnce(std::move(answer), std::string("dismiss")));
 +    return 0;
@@ -4321,6 +4442,15 @@
 +    contents->SetUserData(&PhoneSiteDialogs::kKey, std::move(owner));
 +  }
 +  return dialogs->Add(std::move(model), std::move(answer), widget, tab->GetHandle().raw_value());
++}
++
++void UpdatePhoneSiteDialog(content::WebContents* contents, int id,
++                           base::DictValue update) {
++  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  if (tab && tab->IsActivated() && id) {
++    update.Set("siteDialogUpdate", id);
++    SendPhoneMessage(PhoneWidget(tab->GetBrowserWindowInterface()), std::move(update));
++  }
 +}
 +
 +void ClosePhoneSiteDialog(content::WebContents* contents, int id) {
@@ -4389,7 +4519,8 @@
 +  SetPhoneNavigationState(active, state);
 +  state.Set("privateProfile", browser->GetProfile()->IsOffTheRecord());
 +  state.Set("regularModelReady", browser->GetProfile()->GetUserData(&kPhoneRegularModelReady) != nullptr);
-+  state.Set("desktopSite", active->GetController().GetLastCommittedEntry() &&
++  state.Set("desktopSite", active->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++      active->GetController().GetLastCommittedEntry() &&
 +      active->GetController().GetLastCommittedEntry()->GetIsOverridingUserAgent() &&
 +      active->GetUserAgentOverride().ua_metadata_override.has_value() &&
 +      !active->GetUserAgentOverride().ua_metadata_override->mobile);
@@ -4414,10 +4545,12 @@
 +  state.Set("forward", active->GetController().CanGoForward());
 +  if (auto json = base::WriteJson(state))
 +    ohos::adapter::PublishPhoneBrowserState(widget, std::move(*json));
- }
- 
++}
++
  // static
-@@ -103,12 +4285,31 @@
+ ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
+   static base::NoDestructor<ExecuteCommandSingleton> factory;
+@@ -103,12 +4416,31 @@
  
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -4553,6 +4686,554 @@
    // If the window goes out of glass mode, these changes won't hurt anything.
    if (in_glass_mode()) {
      gfx::RoundedCornersF content_corners;
+--- a/components/webui/version/resources/BUILD.gn
++++ b/components/webui/version/resources/BUILD.gn
+@@ -12,7 +12,7 @@
+     "about_version.html",
+   ]
+
+-  if (is_android || is_ios) {
++  if (is_android || is_ios || is_ohos) {
+     static_files += [ "about_version_mobile.css" ]
+   }
+
+--- a/components/webui/version/resources/about_version.html
++++ b/components/webui/version/resources/about_version.html
+@@ -15,11 +15,11 @@
+         href="chrome://theme/current-channel-logo">
+ </if>
+     <link rel="stylesheet" href="chrome://resources/css/text_defaults.css">
+-<if expr="is_android or is_ios">
++<if expr="is_android or is_ios or is_ohos">
+     <meta name="viewport" content="width=device-width">
+ </if>
+     <link rel="stylesheet" href="chrome://version/about_version.css">
+-<if expr="is_android or is_ios">
++<if expr="is_android or is_ios or is_ohos">
+     <link rel="stylesheet" href="about_version_mobile.css">
+ </if>
+
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -5,6 +5,11 @@
+ #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
+
+ #include "base/check_deref.h"
++#if BUILDFLAG(IS_OHOS)
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#endif
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/notimplemented.h"
+@@ -969,6 +974,26 @@
+
+ void BrowserWebContentsDelegate::ShowRepostFormWarningDialog(
+     content::WebContents* source) {
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    chrome::ShowPhoneSiteDialog(
++        source, base::DictValue().Set("kind", "repost"),
++        base::BindOnce(
++            [](base::WeakPtr<content::WebContents> tab,
++               const std::string& choice) {
++              if (!tab || tab->IsBeingDestroyed())
++                return;
++              if (choice == "resend" &&
++                  tab->GetVisibility() == content::Visibility::VISIBLE) {
++                tab->GetController().ContinuePendingReload();
++              } else {
++                tab->GetController().CancelPendingReload();
++              }
++            },
++            source->GetWeakPtr()));
++    return;
++  }
++#endif
+   TabModalConfirmDialog::Create(
+       std::make_unique<RepostFormWarningController>(source), source);
+ }
+--- a/chrome/browser/ui/autofill/autofill_popup_controller_impl.cc
++++ b/chrome/browser/ui/autofill/autofill_popup_controller_impl.cc
+@@ -31,6 +31,9 @@
+ #include "chrome/browser/ui/autofill/autofill_suggestion_controller_utils.h"
+ #include "chrome/browser/ui/autofill/next_idle_barrier.h"
+ #include "chrome/browser/ui/autofill/popup_controller_common.h"
++#if BUILDFLAG(IS_OHOS)
++#include "chrome/browser/ui/ohos/phone_autofill_view.h"
++#endif
+ #include "components/autofill/content/browser/content_autofill_client.h"
+ #include "components/autofill/content/browser/renderer_forms_from_browser_form.h"
+ #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+@@ -286,6 +289,15 @@
+   if (self_deletion_weak_ptr_factory_.HasWeakPtrs()) {
+     self_deletion_weak_ptr_factory_.InvalidateWeakPtrs();
+   }
++#if BUILDFLAG(IS_OHOS)
++  // The phone view is bound to one document and field. Reusing it for a
++  // different input would apply a tap to the old selection.
++  if (view_ && controller_common_.field_id != controller_common.field_id &&
++      HasPhoneAutofillView(web_contents_.get())) {
++    view_->Hide();
++    view_ = nullptr;
++  }
++#endif
+   controller_common_ = std::move(controller_common);
+   form_control_ax_id_ = form_control_ax_id;
+   ClearState();
+@@ -386,28 +398,45 @@
+     barrier_for_accepting_.reset();
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  const bool phone_accessory =
++      IsRootPopup() && UsePhoneAutofillView(GetSuggestions());
++  if (view_ && IsRootPopup() &&
++      phone_accessory != HasPhoneAutofillView(web_contents_.get())) {
++    view_->Hide();
++    view_ = nullptr;
++  }
++#endif
+   if (view_) {
+     OnSuggestionsChanged();
+   } else {
+-    bool has_parent = parent_controller_ && parent_controller_->get();
+-    is_tabbed_popup_ = controller_common_.show_tabbed_popup;
+-    auto tabbed_pane_config =
+-        controller_common_.show_tabbed_popup
+-            ? std::make_optional<AutofillPopupView::TabbedPaneConfig>(
+-                  std::vector<AutofillPopupView::TabbedPaneConfig::Tab>{
+-                      {TabbedPaneTabType::kPayNow,
+-                       l10n_util::GetStringUTF16(IDS_AUTOFILL_PAY_NOW)},
+-                      {TabbedPaneTabType::kPayLater,
+-                       l10n_util::GetStringUTF16(IDS_AUTOFILL_PAY_LATER)}})
+-            : std::nullopt;
+-    view_ =
+-        has_parent
+-            ? parent_controller_->get()->CreateSubPopupView(GetWeakPtr())
+-            : AutofillPopupView::Create(
+-                  GetWeakPtr(),
+-                  GetSearchBarConfig(trigger_source, search_bar_initial_value),
+-                  std::move(tabbed_pane_config),
+-                  GetSubPopupConfig(trigger_source));
++#if BUILDFLAG(IS_OHOS)
++    if (phone_accessory) {
++      is_tabbed_popup_ = false;
++      view_ = CreatePhoneAutofillView(GetWeakPtr(), controller_common_.field_id);
++    } else
++#endif
++    {
++      bool has_parent = parent_controller_ && parent_controller_->get();
++      is_tabbed_popup_ = controller_common_.show_tabbed_popup;
++      auto tabbed_pane_config =
++          controller_common_.show_tabbed_popup
++              ? std::make_optional<AutofillPopupView::TabbedPaneConfig>(
++                    std::vector<AutofillPopupView::TabbedPaneConfig::Tab>{
++                        {TabbedPaneTabType::kPayNow,
++                         l10n_util::GetStringUTF16(IDS_AUTOFILL_PAY_NOW)},
++                        {TabbedPaneTabType::kPayLater,
++                         l10n_util::GetStringUTF16(IDS_AUTOFILL_PAY_LATER)}})
++              : std::nullopt;
++      view_ =
++          has_parent
++              ? parent_controller_->get()->CreateSubPopupView(GetWeakPtr())
++              : AutofillPopupView::Create(
++                    GetWeakPtr(),
++                    GetSearchBarConfig(trigger_source, search_bar_initial_value),
++                    std::move(tabbed_pane_config),
++                    GetSubPopupConfig(trigger_source));
++    }
+
+     // It is possible to fail to create the popup, in this case
+     // treat the popup as hiding right away.
+@@ -498,6 +527,14 @@
+ }
+
+ void AutofillPopupControllerImpl::Hide(SuggestionHidingReason reason) {
++#if BUILDFLAG(IS_OHOS)
++  // Like Android, keep keyboard suggestions through the IME viewport resize.
++  // They are anchored to the keyboard, not to a rectangle on the page.
++  if (reason == SuggestionHidingReason::kWidgetChanged &&
++      HasPhoneAutofillView(web_contents_.get())) {
++    return;
++  }
++#endif
+   const bool ignore_focus_loss =
+       *ignore_focus_loss_ || (view_ && view_->HasFocus());
+   // The end editing signal is sent when the currently focused field in the
+@@ -555,6 +592,13 @@
+     int index,
+     AutofillMetrics::SuggestionAcceptedMethod accept_method,
+     bool was_obscured) {
++#if BUILDFLAG(IS_OHOS)
++  if (HasPhoneAutofillView(web_contents_.get()) &&
++      (!delegate_ || delegate_->GetQueriedFieldId() != controller_common_.field_id)) {
++    Hide(SuggestionHidingReason::kStaleData);
++    return;
++  }
++#endif
+   CHECK_LT(base::checked_cast<size_t>(index), GetSuggestions().size());
+
+   // Ignore clicks immediately after the popup was shown. This is to prevent
+--- /dev/null
++++ b/chrome/browser/ui/ohos/phone_autofill_view.cc
+@@ -0,0 +1,298 @@
++#include "chrome/browser/ui/ohos/phone_autofill_view.h"
++
++#include <algorithm>
++#include <memory>
++#include <utility>
++#include <variant>
++
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/supports_user_data.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/values.h"
++#include "chrome/browser/autofill/personal_data_manager_factory.h"
++#include "chrome/browser/ui/autofill/autofill_popup_controller.h"
++#include "chrome/browser/ui/autofill/autofill_popup_view.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
++#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
++#include "components/autofill/core/browser/data_model/payments/credit_card.h"
++#include "components/autofill/core/browser/filling/filling_product.h"
++#include "components/autofill/core/browser/suggestions/suggestion.h"
++#include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
++#include "components/strings/grit/components_strings.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
++
++namespace autofill {
++namespace {
++
++// Only rows which actually fill a field belong in the keyboard accessory.
++// Keep desktop footers, submenus, promo actions and separators out of it.
++const char* RowKind(SuggestionType type) {
++  using enum SuggestionType;
++  switch (type) {
++    case kAddressEntry:
++    case kAddressEntryOnTyping:
++    case kAddressFieldByFieldFilling:
++      return "address";
++    case kCreditCardEntry:
++    case kVirtualCreditCardEntry:
++      return "card";
++    case kIbanEntry:
++      return "iban";
++    case kGeneratePasswordEntry:
++      return "generation";
++    case kAutocompleteEntry:
++    case kDatalistEntry:
++    case kIdentityCredential:
++    case kOneTimePasswordEntry:
++    case kGmailOneTimePasswordEntry:
++    case kLoyaltyCardEntry:
++    case kMerchantPromoCodeEntry:
++      return "text";
++    default:
++      return nullptr;
++  }
++}
++
++// Do not serialize a payment payload, a whole card number, a CVC, or the
++// contents of the field being filled. Resolve only the masked card label.
++std::u16string CardLabel(content::WebContents* tab, const Suggestion& item) {
++  const auto* guid = std::get_if<Suggestion::Guid>(&item.payload);
++  if (const auto* payment =
++          std::get_if<Suggestion::PaymentsPayload>(&item.payload)) {
++    guid = &payment->guid;
++  }
++  auto* data = PersonalDataManagerFactory::GetForBrowserContext(
++      tab->GetBrowserContext());
++  if (!guid || !data)
++    return {};
++  const CreditCard* card =
++      data->payments_data_manager().GetCreditCardByGUID(guid->value());
++  return card ? card->NetworkAndLastFourDigits() : std::u16string();
++}
++
++base::DictValue Row(content::WebContents* tab, const Suggestion& item) {
++  const char* kind = RowKind(item.type);
++  if (!kind || !item.IsAcceptable())
++    return {};
++  std::u16string title;
++  std::u16string subtitle;
++  if (item.type == SuggestionType::kCreditCardEntry ||
++      item.type == SuggestionType::kVirtualCreditCardEntry) {
++    title = CardLabel(tab, item);
++    if (item.type == SuggestionType::kVirtualCreditCardEntry) {
++      subtitle = l10n_util::GetStringUTF16(
++          IDS_AUTOFILL_VIRTUAL_CARD_SUGGESTION_OPTION_VALUE);
++    }
++  } else if (item.type == SuggestionType::kGeneratePasswordEntry) {
++    title = item.main_text.value;
++  } else {
++    title = item.main_text.value;
++    auto append = [&](const Suggestion::Text& text) {
++      if (text.value.empty() || text.value == title)
++        return;
++      if (!subtitle.empty())
++        subtitle += u"  ";
++      subtitle += text.value;
++    };
++    for (const auto& text : item.minor_texts)
++      append(text);
++    if (!item.labels.empty()) {
++      for (const auto& text : item.labels.front())
++        append(text);
++    }
++  }
++  if (title.empty())
++    return {};
++  return base::DictValue()
++      .Set("kind", kind)
++      .Set("title", title)
++      .Set("subtitle", subtitle);
++}
++
++// Retain the Chromium controller's session, focus checks, idle barrier and
++// acceptance path. ArkUI owns only the presentation and sends back a row.
++class PhoneAutofillView final : public AutofillPopupView,
++                                public base::SupportsUserData::Data {
++ public:
++  static constexpr char kKey = 0;
++
++  PhoneAutofillView(base::WeakPtr<AutofillPopupController> controller,
++                    content::WebContents* tab,
++                    FieldGlobalId field)
++      : controller_(std::move(controller)),
++        tab_(tab->GetWeakPtr()),
++        document_(tab->GetFocusedFrame()->GetWeakDocumentPtr()),
++        field_(field) {}
++
++  static PhoneAutofillView* From(content::WebContents* tab) {
++    return tab ? static_cast<PhoneAutofillView*>(tab->GetUserData(&kKey))
++               : nullptr;
++  }
++
++  bool Show(AutoselectFirstSuggestion) override {
++    Publish();
++    return id_ != 0;
++  }
++
++  void OnSuggestionsChanged(bool) override { Publish(); }
++
++  void Hide() override {
++    if (tab_ && From(tab_.get()) == this) {
++      CloseOffer();
++      tab_->RemoveUserData(&kKey);
++    }
++  }
++
++  void OnEvent(int id, const std::string& event) {
++    if (!controller_ || !id_ || id_ != id)
++      return;
++    if (!IsCurrent()) {
++      controller_->Hide(SuggestionHidingReason::kStaleData);
++      return;
++    }
++    if (event == "visible") {
++      painted_ = true;
++      controller_->OnPopupPainted();
++      return;
++    }
++    size_t index;
++    if (!painted_ || !base::StringToSizeT(event, &index) ||
++        index >= indices_.size())
++      return;
++    const int row = indices_[index];
++    if (row >= controller_->GetLineCount() ||
++        !controller_->GetSuggestionAt(row).IsAcceptable())
++      return;
++    // This may synchronously destroy the view.
++    controller_->AcceptSuggestion(
++        row, AutofillMetrics::SuggestionAcceptedMethod::kTap,
++        /*was_obscured=*/false);
++  }
++
++  bool HandleKeyPressEvent(const input::NativeWebKeyboardEvent&) override {
++    return false;
++  }
++  bool OverlapsWithPictureInPictureWindow() const override { return false; }
++  void AxAnnounce(const std::u16string&) override {}
++  std::optional<int32_t> GetAxUniqueId() override { return std::nullopt; }
++  base::WeakPtr<AutofillPopupView> CreateSubPopupView(
++      base::WeakPtr<AutofillPopupController>) override {
++    return {};
++  }
++  std::optional<size_t> GetIndexOfSubPopupAnchorSuggestion() const override {
++    return std::nullopt;
++  }
++  bool HasFocus() const override { return false; }
++  base::WeakPtr<AutofillPopupView> GetWeakPtr() override {
++    return weak_factory_.GetWeakPtr();
++  }
++
++ private:
++  bool IsCurrent() const {
++    auto* frame = document_.AsRenderFrameHostIfValid();
++    return tab_ && tab_->GetVisibility() == content::Visibility::VISIBLE &&
++           frame && frame->IsActive() && frame == tab_->GetFocusedFrame() &&
++           field_ && field_.frame_token.value() == frame->GetFrameToken().value() &&
++           frame->GetFocusedDOMNodeId() &&
++           field_.renderer_id ==
++               FieldRendererId(frame->GetFocusedDOMNodeId().value());
++  }
++
++  void CloseOffer() {
++    replies_.InvalidateWeakPtrs();
++    painted_ = false;
++    indices_.clear();
++    if (id_ && tab_)
++      chrome::ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++  }
++
++  void Publish() {
++    CloseOffer();
++    base::ListValue rows;
++    if (controller_ && IsCurrent()) {
++      for (int i = 0; i < controller_->GetLineCount(); ++i) {
++        auto row = Row(tab_.get(), controller_->GetSuggestionAt(i));
++        if (row.empty())
++          continue;
++        indices_.push_back(i);
++        rows.Append(std::move(row));
++      }
++    }
++    auto dismiss = base::BindOnce(
++        [](base::WeakPtr<PhoneAutofillView> view, const std::string&) {
++          if (view && view->controller_)
++            view->controller_->Hide(SuggestionHidingReason::kUserAborted);
++        },
++        replies_.GetWeakPtr());
++    if (rows.empty()) {
++      // Never destroy the controller inside its Show() or update call.
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(std::move(dismiss), std::string()));
++      return;
++    }
++    id_ = chrome::ShowPhoneSiteDialog(
++        tab_.get(), base::DictValue()
++                        .Set("kind", "autofillBar")
++                        .Set("rows", std::move(rows)),
++        std::move(dismiss));
++  }
++
++  base::WeakPtr<AutofillPopupController> controller_;
++  base::WeakPtr<content::WebContents> tab_;
++  content::WeakDocumentPtr document_;
++  FieldGlobalId field_;
++  std::vector<int> indices_;
++  int id_ = 0;
++  bool painted_ = false;
++  base::WeakPtrFactory<PhoneAutofillView> replies_{this};
++  base::WeakPtrFactory<PhoneAutofillView> weak_factory_{this};
++};
++
++}  // namespace
++
++bool UsePhoneAutofillView(const std::vector<Suggestion>& suggestions) {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++         std::ranges::any_of(suggestions, [](const Suggestion& s) {
++           const auto product = GetFillingProductFromSuggestionType(s.type);
++           return RowKind(s.type) || product == FillingProduct::kAddress ||
++                  product == FillingProduct::kCreditCard ||
++                  product == FillingProduct::kIban ||
++                  product == FillingProduct::kPasskey ||
++                  product == FillingProduct::kPassword ||
++                  product == FillingProduct::kOneTimePassword ||
++                  product == FillingProduct::kDataList ||
++                  product == FillingProduct::kAutocomplete ||
++                  product == FillingProduct::kLoyaltyCard;
++         });
++}
++
++bool HasPhoneAutofillView(content::WebContents* tab) {
++  return PhoneAutofillView::From(tab) != nullptr;
++}
++
++base::WeakPtr<AutofillPopupView> CreatePhoneAutofillView(
++    base::WeakPtr<AutofillPopupController> controller,
++    FieldGlobalId field) {
++  auto* tab = controller ? controller->GetWebContents() : nullptr;
++  if (!tab || !tab->GetFocusedFrame())
++    return {};
++  auto view = std::make_unique<PhoneAutofillView>(controller, tab, field);
++  auto result = view->GetWeakPtr();
++  tab->SetUserData(&PhoneAutofillView::kKey, std::move(view));
++  return result;
++}
++
++void HandlePhoneAutofillEvent(content::WebContents* tab,
++                              int request_id,
++                              const std::string& event) {
++  if (auto* view = PhoneAutofillView::From(tab))
++    view->OnEvent(request_id, event);
++}
++
++}  // namespace autofill
+--- /dev/null
++++ b/chrome/browser/ui/ohos/phone_autofill_view.h
+@@ -0,0 +1,28 @@
++#ifndef CHROME_BROWSER_UI_OHOS_PHONE_AUTOFILL_VIEW_H_
++#define CHROME_BROWSER_UI_OHOS_PHONE_AUTOFILL_VIEW_H_
++
++#include <string>
++#include <vector>
++
++#include "base/memory/weak_ptr.h"
++#include "components/autofill/core/common/unique_ids.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace autofill {
++class AutofillPopupController;
++class AutofillPopupView;
++struct Suggestion;
++
++bool UsePhoneAutofillView(const std::vector<Suggestion>& suggestions);
++bool HasPhoneAutofillView(content::WebContents* tab);
++base::WeakPtr<AutofillPopupView> CreatePhoneAutofillView(
++    base::WeakPtr<AutofillPopupController> controller,
++    FieldGlobalId field);
++void HandlePhoneAutofillEvent(content::WebContents* tab,
++                              int request_id,
++                              const std::string& event);
++}  // namespace autofill
++#endif
+--- a/components/autofill/content/renderer/autofill_agent.cc
++++ b/components/autofill/content/renderer/autofill_agent.cc
+@@ -20,6 +20,7 @@
+ #include <vector>
+
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
+ #include "base/containers/to_vector.h"
+@@ -646,6 +647,15 @@
+ void AutofillAgent::DidChangeScrollOffset(
+     blink::mojom::ScrollType scroll_type) {
+   if (config_.focus_requires_scroll) {
++#if BUILDFLAG(IS_OHOS)
++    // Bringing the focused input above the IME can scroll the viewport
++    // before ArkUI has painted its first suggestion. Keep normal dismissal
++    // for user scrolling, focus changes and invalid values.
++    if (scroll_type == blink::mojom::ScrollType::kProgrammatic &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      return;
++    }
++#endif
+     if (ShouldHidePopupOnScroll(scroll_type)) {
+       HidePopup();
+     }
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -213,6 +213,7 @@
@@ -4594,7 +5275,7 @@
  const blink::web_pref::WebPreferences WebContentsImpl::ComputeWebPreferences(
      RenderFrameHostImpl* main_frame) {
    OPTIONAL_TRACE_EVENT0("browser", "WebContentsImpl::ComputeWebPreferences");
-@@ -4114,6 +4139,26 @@
+@@ -4114,6 +4139,31 @@
  #endif
    }
 
@@ -4602,18 +5283,23 @@
 +  if (command_line.HasSwitch("ohos-phone-ui")) {
 +    prefs.viewport_enabled = true;
 +    const auto& metadata = renderer_preferences_.user_agent_override.ua_metadata_override;
-+    bool desktop = metadata && !metadata->mobile && GetController().GetVisibleEntry() &&
-+                   GetController().GetVisibleEntry()->GetIsOverridingUserAgent();
++    const bool web_ui = GetLastCommittedURL().SchemeIs(kChromeUIScheme);
++    const auto* entry = GetController().GetVisibleEntry();
++    const bool desktop = !web_ui && metadata && !metadata->mobile && entry &&
++                         entry->GetIsOverridingUserAgent();
 +    prefs.viewport_meta_enabled = !desktop;
 +    // Only phones below sw600dp need the 980 CSS pixel desktop fallback.
-+    // Keep shrink-to-fit for fixed-width pages on both displays.
 +    prefs.viewport_style = desktop ? OhosPhoneDesktopViewport(main_frame)
 +                                   : blink::mojom::ViewportStyle::kMobile;
++    // Use the window width for WebUI documents without a viewport tag.
++    // A wide diagnostics table should scroll without shrinking all the text.
++    if (web_ui)
++      prefs.viewport_style = blink::mojom::ViewportStyle::kDefault;
 +    if (desktop)
 +      prefs.text_size_adjust_enabled = true;
-+    prefs.default_minimum_page_scale_factor = 0.25f;
++    prefs.default_minimum_page_scale_factor = web_ui ? 1.f : 0.25f;
 +    prefs.default_maximum_page_scale_factor = 5.f;
-+    prefs.shrinks_viewport_contents_to_fit = true;
++    prefs.shrinks_viewport_contents_to_fit = !web_ui;
 +    prefs.auto_zoom_focused_editable_to_legible_scale = true;
 +    prefs.main_frame_resizes_are_orientation_changes = true;
 +  }
@@ -4621,7 +5307,7 @@
    prefs.spatial_navigation_enabled =
        command_line.HasSwitch(switches::kEnableSpatialNavigation);
 
-@@ -4262,6 +4307,13 @@
+@@ -4262,6 +4312,13 @@
    }
    updating_web_preferences_ = true;
    SetWebPreferences(ComputeWebPreferences(GetPrimaryMainFrame()));
@@ -4635,7 +5321,7 @@
 
  #if BUILDFLAG(IS_ANDROID)
    const bool force_enable_zoom_changed =
-@@ -4809,6 +4861,16 @@
+@@ -4809,6 +4866,16 @@
      return;
    }
 
@@ -4652,7 +5338,7 @@
    observers_.NotifyObservers(&WebContentsObserver::PrimaryMainFrameWasResized,
                               width_changed);
  }
-@@ -7507,7 +7569,7 @@
+@@ -7507,7 +7574,7 @@
    if (post_id >= 0) {
      params->set_method("POST");
    }
@@ -4661,9 +5347,24 @@
 
    if (!headers.empty()) {
      for (download::DownloadUrlParameters::RequestHeadersNameValuePair
+@@ -8259,6 +8326,14 @@
+     if (navigation_handle->IsInPrimaryMainFrame() &&
+         !navigation_handle->IsSameDocument()) {
+       was_ever_audible_ = false;
++#if BUILDFLAG(IS_OHOS)
++      // WebPreferences survive same-tab navigation, including Back/Forward.
++      if (navigation_handle->GetPreviousPrimaryMainFrameURL().SchemeIs(kChromeUIScheme) !=
++              GetLastCommittedURL().SchemeIs(kChromeUIScheme) &&
++          base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++        OnWebPreferencesChanged();
++      }
++#endif
+     }
+
+     if (navigation_handle->IsInPrimaryMainFrame()) {
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_browser.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +#ifndef CHROME_BROWSER_UI_OHOS_PHONE_BROWSER_H_
 +#define CHROME_BROWSER_UI_OHOS_PHONE_BROWSER_H_
 +
@@ -4680,6 +5381,8 @@
 +                        base::OnceCallback<void(const std::string&)> answer);
 +void DispatchPhoneContextLink(content::WebContents* contents, const GURL& url, bool in_private);
 +void ClosePhoneSiteDialog(content::WebContents* contents, int id);
++void UpdatePhoneSiteDialog(content::WebContents* contents, int id,
++                           base::DictValue update);
 +void PhoneTranslationLanguageReady(content::WebContents* contents);
 +bool PublishPhoneTranslation(content::WebContents* contents, const char* phase,
 +                             const std::string& source, const std::string& target);
@@ -6097,16 +6800,16 @@
    // be different (like having "view-source:" on the front).
 --- a/components/constrained_window/constrained_window_views.cc
 +++ b/components/constrained_window/constrained_window_views.cc
-@@ -3,6 +3,8 @@
- // found in the LICENSE file.
+@@ -4,6 +4,8 @@
  
  #include "components/constrained_window/constrained_window_views.h"
-+
+
 +#include "base/command_line.h"
- 
++
  #include <algorithm>
  #include <memory>
-@@ -111,6 +113,19 @@
+
+@@ -111,6 +113,20 @@
      return gfx::Rect();
    }
  
@@ -6117,7 +6820,8 @@
 +    auto fitted = size;
 +    fitted.SetToMin(bounds.size());
 +    if (fitted.width() > 0 && fitted.width() < size.width()) {
-+      fitted.set_height(std::min(bounds.height(), widget->GetRootView()->GetHeightForWidth(fitted.width())));
++      const int height = widget->GetRootView()->GetHeightForWidth(fitted.width());
++      fitted.set_height(std::min(bounds.height(), std::max(height, fitted.height())));
 +    }
 +    bounds.ClampToCenteredSize(fitted);
 +    return bounds;
@@ -6126,10 +6830,27 @@
    gfx::Point position = dialog_host->GetDialogPosition(size);
    // Align the first row of pixels inside the border. This is the apparent top
    // of the dialog.
+@@ -232,6 +248,13 @@
+   // outside the area specified by the dialog host by this amount later.
+   max_size.Enlarge(0,
+                    widget->non_client_view()->frame_view()->GetInsets().top());
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      max_size.width() > 0 && size.width() > max_size.width()) {
++    // If the tab already constrained the dialog, GetModalDialogBounds will
++    // see the reduced width and cannot tell that wrapped text needs reflow.
++    size.set_height(std::max(size.height(),
++        widget->GetRootView()->GetHeightForWidth(max_size.width())));
++  }
+   size.SetToMin(max_size);
+   UpdateModalDialogPosition(widget, dialog_host, size);
+ }
 --- a/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
 +++ b/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
-@@ -4,7 +4,9 @@
+@@ -2,9 +2,12 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
  
++#include "base/strings/utf_string_conversions.h"
  #include "chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.h"
  
 +#include "base/command_line.h"
@@ -6138,7 +6859,7 @@
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
-@@ -163,6 +165,31 @@
+@@ -163,6 +166,31 @@
  BEGIN_METADATA(JavaScriptTabModalDialogViewViews)
  END_METADATA
  
@@ -6170,12 +6891,11 @@
  // Creates a new JS dialog. Note the two callbacks; |dialog_callback| is for
  // user responses, while |dialog_force_closed_callback| is for when Views
  // forces the dialog closed without a user reply.
-@@ -175,6 +202,35 @@
+@@ -175,6 +203,42 @@
      const std::u16string& default_prompt_text,
      content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
      base::OnceClosure dialog_force_closed_callback) {
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
-+      dialog_type != content::JAVASCRIPT_DIALOG_TYPE_PROMPT) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
 +    auto view = std::make_unique<PhoneJavaScriptNotice>(web_contents_);
 +    auto weak = view->GetWeakPtr();
 +    view->reply_ = std::move(dialog_callback);
@@ -6183,23 +6903,31 @@
 +    auto* tab = tabs::TabInterface::GetFromContents(web_contents_);
 +    if (tab && tab->CanShowModalUI()) view->modal_ = tab->ShowModalUI();
 +    base::DictValue model;
-+    model.Set("kind", "notice");
++    const bool prompt = dialog_type == content::JAVASCRIPT_DIALOG_TYPE_PROMPT;
++    model.Set("kind", prompt ? "prompt" : "notice");
++    if (prompt)
++      model.Set("defaultText", default_prompt_text);
 +    model.Set("title", title);
 +    model.Set("body", message_text);
 +    model.Set("positive", l10n_util::GetStringUTF16(IDS_APP_OK));
 +    if (dialog_type != content::JAVASCRIPT_DIALOG_TYPE_ALERT)
 +      model.Set("negative", l10n_util::GetStringUTF16(IDS_APP_CANCEL));
 +    int id = chrome::ShowPhoneSiteDialog(web_contents_, std::move(model),
-+        base::BindOnce([](std::unique_ptr<PhoneJavaScriptNotice> owner,
++        base::BindOnce([](bool prompt, std::unique_ptr<PhoneJavaScriptNotice> owner,
 +                          const std::string& answer) {
 +          owner->id_ = 0;
 +          owner->modal_.reset();
 +          if (answer == "dismiss") {
 +            if (owner->forced_) std::move(owner->forced_).Run();
 +          } else if (owner->reply_) {
-+            std::move(owner->reply_).Run(answer == "allow", {});
++            // An accepted empty string is different from a cancelled prompt.
++            if (prompt && answer.starts_with("input:")) {
++              std::move(owner->reply_).Run(true, base::UTF8ToUTF16(answer.substr(6)));
++            } else {
++              std::move(owner->reply_).Run(!prompt && answer == "allow", {});
++            }
 +          }
-+        }, std::move(view)));
++        }, prompt, std::move(view)));
 +    weak->id_ = id;
 +    return weak;
 +  }
@@ -6445,15 +7173,7 @@
    // EnumerateDirectoryImpl) has been released.
 --- a/ui/shell_dialogs/select_file_dialog_ohos.h
 +++ b/ui/shell_dialogs/select_file_dialog_ohos.h
-@@ -38,6 +38,7 @@
- #include "base/task/sequenced_task_runner.h"
- #include <optional>
- #include "ui/aura/window.h"
-+#include <optional>
- #include "ui/shell_dialogs/select_file_dialog.h"
- #include "ui/shell_dialogs/select_file_policy.h"
- #include "ui/shell_dialogs/shell_dialogs_export.h"
-@@ -54,6 +55,10 @@
+@@ -54,6 +54,10 @@
                         std::unique_ptr<ui::SelectFilePolicy> policy);
  
    ~SelectFileDialogOHOS() override;
@@ -6464,7 +7184,7 @@
  
    // BaseShellDialog implementation.
    void ListenerDestroyed() override;
-@@ -104,6 +109,8 @@
+@@ -104,6 +108,8 @@
    // Removes the DialogInfo parent. Must be called on the UI task runner.
    void UnparentOnMainThread();
  
@@ -6499,15 +7219,15 @@
    JSBIND_PROPERTY(include_all_files);
 --- a/ui/shell_dialogs/select_file_dialog_ohos.cc
 +++ b/ui/shell_dialogs/select_file_dialog_ohos.cc
-@@ -34,6 +34,7 @@
- 
- #include "base/files/file_util.h"
- #include "base/logging.h"
-+#include "base/task/thread_pool.h"
+@@ -39,6 +39,7 @@
+ #include "base/memory/scoped_refptr.h"
  #include "base/notreached.h"
  #include "base/ohos/task_scheduler/task_runner_ohos.h"
++#include "base/task/thread_pool.h"
  #include "base/threading/thread_restrictions.h"
-@@ -62,6 +63,15 @@
+ #include "base/values.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -65,6 +66,15 @@
      } else {
        listener_->FileSelected(paths.front(), 1);
      }
@@ -6523,23 +7243,7 @@
    }
  }
  
-@@ -96,11 +106,11 @@
-     gfx::NativeWindow owning_window,
-     const GURL* caller) {
-   bool multi_files = (type == Type::SELECT_OPEN_MULTI_FILE) ? true : false;
--  auto callback = [this, multi_files](const std::string& path) {
--    std::vector<ui::SelectedFileInfo> paths = ConvertJSONToStringArray(path);
-+  auto callback = [self = base::WrapRefCounted(this), multi_files](const std::string& path) {
-+    auto paths = self->ConvertJSONToStringArray(path);
-     auto task = paths.size() ?
--                  base::BindOnce(&SelectFileDialogOHOS::CompleteOpen, this, paths, multi_files) :
--                  base::BindOnce(&SelectFileDialogOHOS::CancelOpen, this);
-+                  base::BindOnce(&SelectFileDialogOHOS::CompleteOpen, self, std::move(paths), multi_files) :
-+                  base::BindOnce(&SelectFileDialogOHOS::CancelOpen, self);
-     base::TaskRunnerOHOS::GetUIThreadTaskRunner()->PostTask(FROM_HERE, std::move(task));
-   };
-   std::vector<std::string> descriptions;
-@@ -119,6 +129,11 @@
+@@ -131,6 +141,11 @@
      case SELECT_OPEN_FILE:
      case SELECT_OPEN_MULTI_FILE: {
        SelectFileDialogParams select_params;
@@ -6548,10 +7252,10 @@
 +        select_params.capture = capture_;
 +        select_params.photo_types = *photo_types_;
 +      }
-       select_params.multi_files = (type == SELECT_OPEN_MULTI_FILE);
-       select_params.extensions = std::move(file_types->extensions);
+       select_params.multi_files = multi_files;
+       select_params.extensions = types.extensions;
        select_params.descriptions = std::move(descriptions);
-@@ -156,6 +171,12 @@
+@@ -168,6 +183,12 @@
    }
    std::vector<ui::SelectedFileInfo> selected_files;
    for (const auto& value : root) {
@@ -7291,12 +7995,19 @@
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
  #include "third_party/blink/public/mojom/frame/frame_replication_state.mojom-blink.h"
  #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
-@@ -1813,6 +1814,8 @@
+@@ -1813,6 +1814,15 @@
    settings->SetWebAppCustomManifestUrl(
        WebURL(KURL(prefs.web_app_custom_manifest_url)));
    settings->SetIsInitialProfile(prefs.is_initial_profile);
 +  if (prefs.viewport_enabled)
 +    web_view_impl->SetIgnoreViewportTagScaleLimits(blink::g_ohos_phone_force_zoom.load());
++#if BUILDFLAG(IS_OHOS)
++  // The visual viewport uses mobile scrollbars. Match nested scrollers
++  // without changing their CSS scroll chaining or hiding the root thumb.
++  if (prefs.viewport_enabled && web_view_impl->GetPage() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    web_view_impl->GetPage()->GetSettings().SetForceAndroidOverlayScrollbar(true);
++#endif
 
  #if BUILDFLAG(IS_ANDROID)
    settings->SetAllowCustomScrollbarInMainFrame(false);
@@ -7994,9 +8705,13 @@
        PasswordsClientUIDelegateFromWebContents(web_contents());
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
 +++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
-@@ -3,6 +3,10 @@
+@@ -2,7 +2,14 @@
+ // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "components/autofill/core/browser/ui/addresses/autofill_address_util.h"
  #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 +#if BUILDFLAG(IS_OHOS)
 +#include <algorithm>
@@ -8005,29 +8720,136 @@
 
  #include <utility>
 
-@@ -1503,6 +1507,29 @@
+@@ -258,6 +265,18 @@
+
+ namespace {
+
++#if BUILDFLAG(IS_OHOS)
++bool HasLoginSuggestions(const std::vector<Suggestion>& suggestions) {
++  return std::ranges::any_of(suggestions, [](const Suggestion& item) {
++    return item.type == SuggestionType::kPasswordEntry ||
++           item.type == SuggestionType::kAccountStoragePasswordEntry ||
++           item.type == SuggestionType::kWebauthnCredential ||
++           item.type == SuggestionType::kWebauthnPasskeyQrCode ||
++           item.type == SuggestionType::kWebauthnSignInWithAnotherDevice;
++  });
++}
++#endif
++
+ AutoselectFirstSuggestion ShouldAutofillPopupAutoselectFirstSuggestion(
+     AutofillSuggestionTriggerSource source) {
+   return AutoselectFirstSuggestion(
+@@ -864,6 +883,68 @@
+           : SaveUpdateAddressProfilePromptMode::kSaveNewProfile,
+       std::move(callback));
+ #else
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    const bool migrate =
++        save_address_bubble_type == SaveAddressBubbleType::kMigrateToAccount;
++    const bool merge =
++        save_address_bubble_type == SaveAddressBubbleType::kHomeWorkNameEmailMerge;
++    const bool update = original_profile && !migrate && !merge;
++    auto describe = [&](const AutofillProfile& record) {
++      auto text = GetEnvelopeStyleAddress(record, GetAppLocale(), true, true);
++      for (auto field : {EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER}) {
++        auto value = record.GetInfo(field, GetAppLocale());
++        if (!value.empty())
++          text += u"\n" + value;
++      }
++      return text;
++    };
++    std::u16string body = describe(profile);
++    if (original_profile && !migrate) {
++      body = l10n_util::GetStringUTF16(
++                 IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_NEW_VALUES_SECTION_LABEL) +
++             u"\n" + body + u"\n\n" +
++             l10n_util::GetStringUTF16(
++                 IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_OLD_VALUES_SECTION_LABEL) +
++             u"\n" + describe(*original_profile);
++    }
++    if (migrate || merge || profile.IsAccountProfile()) {
++      auto account = GetPrimaryAccountInfoFromBrowserContext(
++          web_contents()->GetBrowserContext());
++      if (!account) {
++        std::move(callback).Run(AddressPromptUserDecision::kIgnored, std::nullopt);
++        return;
++      }
++      body += u"\n\n" + l10n_util::GetStringFUTF16(
++          migrate ? IDS_AUTOFILL_LOCAL_PROFILE_MIGRATION_PROMPT_NOTICE
++                  : update ? IDS_AUTOFILL_UPDATE_PROMPT_ACCOUNT_ADDRESS_SOURCE_NOTICE
++                           : IDS_AUTOFILL_SAVE_IN_ACCOUNT_PROMPT_ADDRESS_SOURCE_NOTICE,
++          base::UTF8ToUTF16(account->GetEmail()));
++    }
++    base::DictValue model;
++    model.Set("kind", "saveAddress");
++    model.Set("title", l10n_util::GetStringUTF16(
++        migrate ? IDS_AUTOFILL_ACCOUNT_MIGRATE_ADDRESS_PROMPT_TITLE
++        : merge ? IDS_AUTOFILL_SAVE_ADDRESS_WITH_MORE_INFO_ADDRESS_PROMPT_TITLE
++        : update ? IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_TITLE
++                 : IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_TITLE));
++    model.Set("body", body);
++    model.Set("positive", l10n_util::GetStringUTF16(
++        migrate ? IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_MIGRATION_OK_BUTTON_LABEL
++        : update ? IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_OK_BUTTON_LABEL
++                 : IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_OK_BUTTON_LABEL));
++    model.Set("negative", l10n_util::GetStringUTF16(IDS_APP_CANCEL));
++    chrome::ShowPhoneSiteDialog(
++        web_contents(), std::move(model),
++        base::BindOnce([](AddressProfileSavePromptCallback reply,
++                          const std::string& result) {
++          using Decision = AddressPromptUserDecision;
++          std::move(reply).Run(result == "allow" ? Decision::kAccepted
++                               : result == "deny" ? Decision::kDeclined
++                                                  : Decision::kIgnored,
++                               std::nullopt);
++        }, std::move(callback)));
++    return;
++  }
+   AddressBubblesController::SetUpAndShowSaveOrUpdateAddressBubble(
+       web_contents(), profile, original_profile, save_address_bubble_type,
+       !GetPersonalDataManager().address_data_manager().GetProfiles().empty(),
+@@ -936,6 +1017,17 @@
      return;
    }
 
 +#if BUILDFLAG(IS_OHOS)
-+  if (delegate &&
-+      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
-+    // A previously submitted username can also produce a desktop form-history
-+    // popup. Replace it only for the login field served by the phone accessory.
++  // A delayed password-store result must not turn another popup into a
++  // desktop credential picker. Updates have no trustworthy field ID.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      HasLoginSuggestions(suggestions)) {
++    suggestion_controller_->Hide(SuggestionHidingReason::kStaleData);
++    chrome::RefreshPhonePasswordBar(web_contents());
++    return;
++  }
++#endif
++
+   // Calling show will reuse the existing view automatically.
+   suggestion_controller_->Show(
+       *session_id, suggestions, trigger_source,
+@@ -1503,6 +1595,30 @@
+     return;
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    // Conditional WebAuthn can be offered alone or together with passwords.
++    // Never create a Views popup for either, even before the form is parsed
++    // or while the software keyboard is hidden.
++    if (!delegate)
++      return;
++    if (HasLoginSuggestions(open_args.suggestions)) {
++      HideSuggestions(SuggestionHidingReason::kStaleData, std::nullopt);
++      chrome::ShowPhoneLoginSuggestions(web_contents(), open_args.field_id,
++                                        open_args.suggestions);
++      return;
++    }
++    // History or contact autofill can independently request suggestions for
++    // an email address used as the login. Keep the password accessory there.
 +    const auto product = delegate->GetMainFillingProduct();
-+    const bool login_popup = product == FillingProduct::kAutocomplete ||
-+        (product == FillingProduct::kPassword &&
-+         std::ranges::any_of(open_args.suggestions, [](const Suggestion& item) {
-+           return item.type == SuggestionType::kPasswordEntry ||
-+                  item.type == SuggestionType::kAccountStoragePasswordEntry;
-+         }));
-+    if (login_popup &&
-+        std::ranges::none_of(open_args.suggestions, [](const Suggestion& item) {
-+          return item.type == SuggestionType::kWebauthnCredential ||
-+                 item.type == SuggestionType::kWebauthnPasskeyQrCode ||
-+                 item.type == SuggestionType::kWebauthnSignInWithAnotherDevice;
-+        }) &&
++    if ((product == FillingProduct::kAutocomplete ||
++         product == FillingProduct::kAddress) &&
 +        chrome::RefreshPhonePasswordBar(web_contents())) {
++      HideSuggestions(SuggestionHidingReason::kStaleData, std::nullopt);
 +      return;
 +    }
 +  }
@@ -8037,11 +8859,18 @@
    const gfx::RectF element_bounds_in_screen_space =
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_passwords.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,25 @@
 +#ifndef CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
 +#define CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
 +
++#include <vector>
++
 +#include "base/functional/callback.h"
++#include "components/autofill/core/common/unique_ids.h"
++
++namespace autofill {
++struct Suggestion;
++}
 +
 +namespace content {
 +class WebContents;
@@ -8050,18 +8879,26 @@
 +base::OnceClosure GetPhoneVaultAction(content::WebContents* contents);
 +void PhonePasswordFocusChanged(content::WebContents* contents, bool focused);
 +bool RefreshPhonePasswordBar(content::WebContents* contents);
++void ShowPhoneLoginSuggestions(
++    content::WebContents* contents,
++    autofill::FieldGlobalId field,
++    const std::vector<autofill::Suggestion>& suggestions);
 +}  // namespace chrome
 +#endif
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_passwords.cc
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,472 @@
 +#include "chrome/browser/ui/ohos/phone_passwords.h"
 +
++#include <algorithm>
 +#include <optional>
++#include <variant>
 +#include <utility>
 +#include <vector>
 +
++#include "base/base64.h"
 +#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
 +#include "base/json/json_reader.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/utf_string_conversions.h"
@@ -8069,14 +8906,17 @@
 +#include "base/timer/timer.h"
 +#include "chrome/browser/password_manager/chrome_password_manager_client.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "components/autofill/core/browser/suggestions/suggestion.h"
 +#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 +#include "components/password_manager/content/browser/content_password_manager_driver.h"
++#include "components/password_manager/core/browser/passkey_credential.h"
 +#include "components/password_manager/core/browser/password_autofill_manager.h"
 +#include "components/password_manager/core/browser/password_form.h"
 +#include "components/password_manager/core/browser/password_form_cache.h"
 +#include "components/password_manager/core/browser/password_form_manager.h"
 +#include "components/password_manager/core/browser/password_manager_interface.h"
 +#include "components/password_manager/core/browser/password_store/stored_credential.h"
++#include "components/password_manager/core/browser/webauthn_credentials_delegate.h"
 +#include "content/public/browser/browser_context.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "content/public/browser/weak_document_ptr.h"
@@ -8096,20 +8936,28 @@
 +  gfx::RectF password_bounds;
 +};
 +
-+std::optional<PhoneLoginForm> GetPhoneLoginForm(
++content::RenderFrameHost* GetLoginFrame(
 +    content::WebContents* contents) {
 +  if (contents->GetVisibility() != content::Visibility::VISIBLE ||
 +      contents->GetBrowserContext()->IsOffTheRecord())
-+    return std::nullopt;
++    return nullptr;
 +  auto* frame = contents->GetFocusedFrame();
 +  if (!frame || !frame->IsActive() || !frame->GetFocusedDOMNodeId() ||
 +      !frame->GetLastCommittedOrigin().IsSameOriginWith(
 +          contents->GetPrimaryMainFrame()->GetLastCommittedOrigin()) ||
 +      !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
 +      !network::IsOriginPotentiallyTrustworthy(frame->GetLastCommittedOrigin()))
-+    return std::nullopt;
++    return nullptr;
 +  auto* client = ChromePasswordManagerClient::FromWebContents(contents);
 +  if (!client || !client->IsFillingEnabled(frame->GetLastCommittedOrigin()))
++    return nullptr;
++  return frame;
++}
++
++std::optional<PhoneLoginForm> GetPhoneLoginForm(
++    content::WebContents* contents) {
++  auto* frame = GetLoginFrame(contents);
++  if (!frame)
 +    return std::nullopt;
 +  auto* driver =
 +      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
@@ -8296,11 +9144,59 @@
 +      base::BindOnce(&FillAccount, tab, target, std::move(accounts[index])));
 +}
 +
++// Only a label and an opaque row index cross the ArkUI bridge. Keep the
++// credential ID in the browser and never copy the desktop QR payload.
++struct PasskeyAction {
++  std::string label;
++  std::string credential_id;  // Empty for the cross-device action.
++  bool operator==(const PasskeyAction&) const = default;
++};
++
++bool FocusedField(content::RenderFrameHost* frame,
++                  autofill::FieldGlobalId field) {
++  return frame && field &&
++         field.frame_token.value() == frame->GetFrameToken().value() &&
++         field.renderer_id ==
++             autofill::FieldRendererId(frame->GetFocusedDOMNodeId().value());
++}
++
++void AcceptPasskey(content::WebContents* tab, const PasskeyAction& action) {
++  auto* frame = GetLoginFrame(tab);
++  auto* client = ChromePasswordManagerClient::FromWebContents(tab);
++  if (!frame || !client)
++    return;
++  auto* driver =
++      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
++          frame);
++  if (!driver || !driver->CanShowAutofillUi())
++    return;
++  auto* delegate = client->GetWebAuthnCredentialsDelegateForDriver(driver);
++  if (!delegate || delegate->HasPendingPasskeySelection())
++    return;
++  // A conditional request can be aborted while the keyboard stays open.
++  const auto available = delegate->GetPasskeys();
++  if (!available.has_value())
++    return;
++  if (action.credential_id.empty()) {
++    if (delegate->IsSecurityKeyOrHybridFlowAvailable())
++      delegate->LaunchSecurityKeyOrHybridFlow();
++    return;
++  }
++  if (std::ranges::any_of(*available.value(), [&](const auto& key) {
++        return base::Base64Encode(key.credential_id()) == action.credential_id;
++      })) {
++    delegate->SelectPasskey(action.credential_id, base::DoNothing());
++  }
++}
++
 +struct PasswordBar : public base::SupportsUserData::Data {
 +  static constexpr char kKey = 0;
 +  int id = 0;
 +  std::optional<PhoneLoginForm> target;
 +  std::vector<Account> accounts;
++  content::WeakDocumentPtr document;
++  autofill::FieldGlobalId field;
++  std::vector<PasskeyAction> passkeys;
 +  base::OneShotTimer timer;
 +  base::WeakPtrFactory<PasswordBar> callbacks{this};
 +
@@ -8313,14 +9209,31 @@
 +  void Answer(base::WeakPtr<content::WebContents> tab, const std::string& choice) {
 +    id = 0;
 +    auto form = std::exchange(target, std::nullopt);
++    auto actions = std::move(passkeys);
++    constexpr std::string_view prefix = "passkey:";
++    if (choice.starts_with(prefix)) {
++      size_t index;
++      if (tab && base::StringToSizeT(std::string_view(choice).substr(prefix.size()),
++                                     &index) &&
++          index < actions.size() && MatchesField(tab.get())) {
++        AcceptPasskey(tab.get(), actions[index]);
++      }
++      return;
++    }
 +    if (form)
 +      AcceptOffer(tab, *form, std::move(accounts), choice);
++  }
++
++  bool MatchesField(content::WebContents* tab) const {
++    auto* frame = document.AsRenderFrameHostIfValid();
++    return frame && frame == GetLoginFrame(tab) && FocusedField(frame, field);
 +  }
 +
 +  void Close(content::WebContents* tab) {
 +    callbacks.InvalidateWeakPtrs();
 +    target.reset();
 +    accounts.clear();
++    passkeys.clear();
 +    timer.Stop();
 +    if (id)
 +      ClosePhoneSiteDialog(tab, std::exchange(id, 0));
@@ -8337,33 +9250,51 @@
 +                        std::vector<Account>(), std::string("vault"));
 +}
 +
-+bool RefreshPhonePasswordBar(content::WebContents* contents) {
++namespace {
++
++bool OfferCredentials(content::WebContents* contents,
++                      std::vector<PasskeyAction> actions) {
 +  auto target = GetPhoneLoginForm(contents);
-+  if (!target)
++  if (!target && actions.empty())
 +    return false;
 +  auto& bar = PasswordBar::For(contents);
 +  base::ListValue names;
 +  std::vector<Account> accounts;
-+  VisitAccounts(*target, [&](Account account, const auto&) {
-+    names.Append(account.username.empty()
-+                     ? "已保存的密码"
-+                     : base::UTF16ToUTF8(account.username));
-+    accounts.push_back(std::move(account));
-+    return false;
-+  });
-+  // Focus, store delivery and the desktop popup can report the same field.
-+  // Keep the original reply alive when the offer did not actually change.
-+  if (bar.id && bar.target && bar.accounts == accounts &&
-+      MatchesPhoneLogin(contents, *bar.target)) {
++  if (target) {
++    VisitAccounts(*target, [&](Account account, const auto&) {
++      names.Append(account.username.empty()
++                       ? "已保存的密码"
++                       : base::UTF16ToUTF8(account.username));
++      accounts.push_back(std::move(account));
++      return false;
++    });
++  }
++  // Focus, store delivery and conditional WebAuthn can arrive in any order.
++  if (bar.id && bar.MatchesField(contents) && bar.accounts == accounts &&
++      bar.passkeys == actions && bar.target.has_value() == target.has_value() &&
++      (!target || MatchesPhoneLogin(contents, *bar.target))) {
 +    bar.timer.Stop();
 +    return true;
 +  }
 +  bar.Close(contents);
-+  bar.target = *target;
++  auto* frame = GetLoginFrame(contents);
++  if (!frame)
++    return false;
++  bar.document = frame->GetWeakDocumentPtr();
++  bar.field = autofill::FieldGlobalId(
++      autofill::LocalFrameToken(frame->GetFrameToken().value()),
++      autofill::FieldRendererId(frame->GetFocusedDOMNodeId().value()));
++  bar.target = target;
 +  bar.accounts = std::move(accounts);
++  bar.passkeys = std::move(actions);
++  base::ListValue choices;
++  for (const auto& action : bar.passkeys)
++    choices.Append(action.label);
 +  auto model = base::DictValue()
 +      .Set("kind", "passwordBar")
-+      .Set("accounts", std::move(names));
++      .Set("hasLoginForm", target.has_value())
++      .Set("accounts", std::move(names))
++      .Set("passkeys", std::move(choices));
 +  bar.id = ShowPhoneSiteDialog(
 +      contents, std::move(model),
 +      base::BindOnce(&PasswordBar::Answer, bar.callbacks.GetWeakPtr(),
@@ -8371,8 +9302,49 @@
 +  return bar.id != 0;
 +}
 +
++}  // namespace
++
++bool RefreshPhonePasswordBar(content::WebContents* contents) {
++  auto& bar = PasswordBar::For(contents);
++  if (bar.id && bar.MatchesField(contents))
++    return OfferCredentials(contents, bar.passkeys);
++  return OfferCredentials(contents, {});
++}
++
++void ShowPhoneLoginSuggestions(
++    content::WebContents* contents,
++    autofill::FieldGlobalId field,
++    const std::vector<autofill::Suggestion>& suggestions) {
++  if (!FocusedField(GetLoginFrame(contents), field))
++    return;
++  using autofill::Suggestion;
++  using autofill::SuggestionType;
++  std::vector<PasskeyAction> actions;
++  bool hybrid = false;
++  for (const auto& item : suggestions) {
++    if (!item.IsAcceptable())
++      continue;
++    if (item.type == SuggestionType::kWebauthnCredential &&
++        std::holds_alternative<Suggestion::Guid>(item.payload)) {
++      const auto id = item.GetPayload<Suggestion::Guid>().value();
++      if (!id.empty())
++        actions.push_back({base::UTF16ToUTF8(item.main_text.value), id});
++    } else if (item.type == SuggestionType::kWebauthnPasskeyQrCode ||
++               item.type == SuggestionType::kWebauthnSignInWithAnotherDevice) {
++      hybrid = true;
++    }
++  }
++  if (hybrid)
++    actions.push_back({{}, {}});
++  OfferCredentials(contents, std::move(actions));
++}
++
 +void PhonePasswordFocusChanged(content::WebContents* contents, bool focused) {
 +  auto& bar = PasswordBar::For(contents);
++  if (focused && bar.id && bar.MatchesField(contents)) {
++    RefreshPhonePasswordBar(contents);
++    return;
++  }
 +  bar.Close(contents);
 +  if (!focused)
 +    return;
@@ -8388,3 +9360,1257 @@
 +}
 +
 +}  // namespace chrome
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+@@ -2,6 +2,13 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "components/autofill/core/browser/data_model/payments/iban.h"
++#include "components/strings/grit/components_strings.h"
+ #include "chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h"
+
+ #include <memory>
+@@ -333,6 +340,38 @@
+     bridge->RequestShowContent(ui_info, std::move(save_card_delegate));
+   }
+ #else   // !BUILDFLAG(IS_ANDROID)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    if (!options.show_prompt) {
++      std::move(callback).Run(SaveCardOfferUserDecision::kIgnored);
++      return;
++    }
++    const bool cvc_only = options.card_save_type == CardSaveType::kCvcSaveOnly;
++    const int explanation = cvc_only
++        ? IDS_AUTOFILL_SAVE_CVC_PROMPT_EXPLANATION_LOCAL
++        : options.card_save_type == CardSaveType::kCardSaveWithCvc
++            ? IDS_AUTOFILL_SAVE_CARD_WITH_CVC_PROMPT_EXPLANATION_LOCAL
++            : IDS_AUTOFILL_SAVE_CARD_ONLY_PROMPT_EXPLANATION_LOCAL;
++    base::DictValue model;
++    model.Set("kind", "saveCard");
++    model.Set("title", l10n_util::GetStringUTF16(
++        cvc_only ? IDS_AUTOFILL_SAVE_CVC_PROMPT_TITLE_LOCAL
++                 : IDS_AUTOFILL_SAVE_CARD_PROMPT_TITLE_LOCAL));
++    model.Set("body", card.NetworkAndLastFourDigits() + u"\n\n" +
++                          l10n_util::GetStringUTF16(explanation));
++    model.Set("positive", l10n_util::GetStringUTF16(
++        IDS_AUTOFILL_SAVE_CARD_BUBBLE_LOCAL_SAVE_ACCEPT));
++    model.Set("negative", l10n_util::GetStringUTF16(IDS_APP_CANCEL));
++    chrome::ShowPhoneSiteDialog(
++        web_contents(), std::move(model),
++        base::BindOnce([](LocalSaveCardPromptCallback reply,
++                          const std::string& result) {
++          using Decision = SaveCardOfferUserDecision;
++          std::move(reply).Run(result == "allow" ? Decision::kAccepted
++                               : result == "deny" ? Decision::kDeclined
++                                                  : Decision::kIgnored);
++        }, std::move(callback)));
++    return;
++  }
+   SaveCardBubbleControllerImpl::CreateForWebContents(web_contents());
+   SaveCardBubbleControllerImpl::FromWebContents(web_contents())
+       ->OfferLocalSave(card, options, std::move(callback));
+@@ -566,6 +605,29 @@
+     bridge->RequestShowContent(ui_info, std::move(save_iban_delegate));
+   }
+ #else
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    if (!should_show_prompt) {
++      std::move(callback).Run(SaveIbanOfferUserDecision::kIgnored, u"");
++      return;
++    }
++    base::DictValue model;
++    model.Set("kind", "saveIban");
++    model.Set("title", l10n_util::GetStringUTF16(
++        IDS_AUTOFILL_SAVE_IBAN_PROMPT_TITLE_LOCAL));
++    model.Set("body", iban.GetIdentifierStringForAutofillDisplay(true));
++    model.Set("positive", l10n_util::GetStringUTF16(
++        IDS_AUTOFILL_SAVE_IBAN_BUBBLE_SAVE_ACCEPT));
++    model.Set("negative", l10n_util::GetStringUTF16(IDS_APP_CANCEL));
++    chrome::ShowPhoneSiteDialog(
++        web_contents(), std::move(model),
++        base::BindOnce([](SaveIbanPromptCallback reply, const std::string& result) {
++          using Decision = SaveIbanOfferUserDecision;
++          std::move(reply).Run(result == "allow" ? Decision::kAccepted
++                               : result == "deny" ? Decision::kDeclined
++                                                  : Decision::kIgnored, u"");
++        }, std::move(callback)));
++    return;
++  }
+   // Do lazy initialization of IbanBubbleControllerImpl.
+   IbanBubbleControllerImpl::CreateForWebContents(web_contents());
+   IbanBubbleControllerImpl::FromWebContents(web_contents())
+--- a/chrome/browser/ui/dialogs/browser_dialogs.cc
++++ b/chrome/browser/ui/dialogs/browser_dialogs.cc
+@@ -2,6 +2,16 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "base/memory/ref_counted.h"
++#include "ui/base/models/dialog_model.h"
++#include "ui/base/models/dialog_model_host.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/mojom/dialog_button.mojom.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+
+ #include "base/functional/callback_helpers.h"
+@@ -14,7 +24,6 @@
+ #endif
+
+ #if BUILDFLAG(IS_ANDROID)
+-#include "content/public/browser/web_contents.h"
+ #include "ui/android/modal_dialog_wrapper.h"
+ #include "ui/android/window_android.h"
+ #endif
+@@ -33,8 +42,143 @@
+ #endif
+
+ #if defined(TOOLKIT_VIEWS)
++namespace {
++// Use Chromium's own model for tab confirmations (including folder upload
++// and file permissions). Do not flatten custom controls or actionable links.
++class PhoneConfirmation final : public ui::DialogModelHost,
++                                public base::RefCounted<PhoneConfirmation> {
++ public:
++  static bool CanShow(ui::DialogModel& model) {
++    const auto key = GetPassKey();
++    if (!model.ok_button(key) || !model.ok_button(key)->is_visible() ||
++        model.extra_button(key) || model.extra_link(key) || model.footnote_label() ||
++        !model.main_image(key).IsEmpty() || !model.banner(key).IsEmpty())
++      return false;
++    for (const auto& field : model.fields(key)) {
++      if (field->type() != ui::DialogModelField::kParagraph)
++        return false;
++      for (const auto& text : field->AsParagraph()->label().replacements()) {
++        if (text.callback())
++          return false;
++      }
++    }
++    return true;
++  }
++
++  PhoneConfirmation(content::WebContents* tab,
++                    std::unique_ptr<ui::DialogModel> model)
++      : tab_(tab->GetWeakPtr()), model_(std::move(model)) {
++    model_->set_host(GetPassKey(), this);
++  }
++
++  void Show() {
++    if (!tab_) {
++      Close();
++      return;
++    }
++    const auto key = GetPassKey();
++    auto* ok = model_->ok_button(key);
++    auto* cancel = model_->cancel_button(key);
++    base::DictValue dialog;
++    dialog.Set("kind", "confirmation");
++    dialog.Set("title", model_->title(key));
++    std::u16string body = model_->subtitle(key);
++    auto append = [&](const std::u16string& text) {
++      if (text.empty())
++        return;
++      if (!body.empty())
++        body += u"\n\n";
++      body += text;
++    };
++    for (const auto& field : model_->fields(key)) {
++      if (!field->is_visible())
++        continue;
++      auto* paragraph = field->AsParagraph();
++      append(paragraph->header());
++      const auto& label = paragraph->label();
++      std::vector<std::u16string> values;
++      for (const auto& value : label.replacements())
++        values.push_back(value.text());
++      append(values.empty() ? label.GetString()
++                            : l10n_util::GetStringFUTF16(label.message_id(), values, nullptr));
++    }
++    dialog.Set("body", body);
++    dialog.Set("positive", ok->label().empty() ? l10n_util::GetStringUTF16(IDS_APP_OK)
++                                               : ok->label());
++    if (cancel && cancel->is_visible()) {
++      dialog.Set("negative", cancel->label().empty()
++                                 ? l10n_util::GetStringUTF16(IDS_APP_CANCEL)
++                                 : cancel->label());
++      dialog.Set("denyPrimary", model_->override_default_button(key) ==
++                                    ui::mojom::DialogButton::kCancel);
++      dialog.Set("denyDisabled", !cancel->is_enabled());
++    }
++    dialog.Set("allowDisabled", !ok->is_enabled() || !ok->is_visible());
++    id_ = ShowPhoneSiteDialog(tab_.get(), std::move(dialog),
++        base::BindOnce(&PhoneConfirmation::Answer, base::WrapRefCounted(this)));
++  }
++
++  void Close() override {
++    if (!model_)
++      return;
++    auto keep_alive = base::WrapRefCounted(this);
++    auto model = std::move(model_);
++    if (id_ && tab_)
++      ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++    model->OnDialogDestroying(GetPassKey());
++  }
++
++ private:
++  friend class base::RefCounted<PhoneConfirmation>;
++  ~PhoneConfirmation() = default;
++
++  void OnDialogButtonChanged() override {
++    if (!model_ || !id_ || !tab_)
++      return;
++    auto keep_alive = base::WrapRefCounted(this);
++    ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++    Show();
++  }
++
++  void Answer(const std::string& result) {
++    if (!model_)
++      return;
++    id_ = 0;
++    const auto key = GetPassKey();
++    bool close = true;
++    if (result == "allow" || result == "deny") {
++      auto* button = result == "allow" ? model_->ok_button(key)
++                                       : model_->cancel_button(key);
++      if (!button || !button->is_visible() || !button->is_enabled()) {
++        Show();
++        return;
++      }
++      close = result == "allow" ? model_->OnDialogAcceptAction(key)
++                                : model_->OnDialogCancelAction(key);
++    } else {
++      model_->OnDialogCloseAction(key);
++    }
++    if (model_) {
++      if (close)
++        Close();
++      else
++        Show();
++    }
++  }
++
++  base::WeakPtr<content::WebContents> tab_;
++  std::unique_ptr<ui::DialogModel> model_;
++  int id_ = 0;
++};
++}  // namespace
++
+ void ShowTabModal(std::unique_ptr<ui::DialogModel> dialog_model,
+                   content::WebContents* web_contents) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      web_contents && PhoneConfirmation::CanShow(*dialog_model)) {
++    base::MakeRefCounted<PhoneConfirmation>(web_contents, std::move(dialog_model))->Show();
++    return;
++  }
+   constrained_window::ShowWebModal(std::move(dialog_model), web_contents);
+ }
+ #elif BUILDFLAG(IS_ANDROID)
+--- a/chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.cc
++++ b/chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.cc
+@@ -2,6 +2,11 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/strings/grit/ui_strings.h"
+ #include "chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.h"
+
+ #include "base/memory/weak_ptr.h"
+@@ -120,9 +125,49 @@
+   return weak_ptr_factory_.GetWeakPtr();
+ }
+
++namespace {
++class PhonePaymentError final : public AutofillErrorDialogView {
++ public:
++  PhonePaymentError(AutofillErrorDialogController* controller, content::WebContents* tab)
++      : controller_(controller->GetWeakPtr()), tab_(tab->GetWeakPtr()) {}
++  void Show() {
++    base::DictValue model;
++    model.Set("kind", "notice");
++    model.Set("title", controller_->GetTitle());
++    model.Set("body", controller_->GetDescription());
++    model.Set("positive", controller_->GetButtonLabel());
++    id_ = chrome::ShowPhoneSiteDialog(
++        tab_.get(), std::move(model),
++        base::BindOnce(&PhonePaymentError::Answer, weak_.GetWeakPtr()));
++  }
++  base::WeakPtr<AutofillErrorDialogView> GetWeakPtr() override {
++    return weak_.GetWeakPtr();
++  }
++  void Dismiss() override {
++    if (id_ && tab_)
++      chrome::ClosePhoneSiteDialog(tab_.get(), id_);
++    if (controller_)
++      controller_->OnDismissed();
++    delete this;
++  }
++
++ private:
++  void Answer(const std::string&) { Dismiss(); }
++  base::WeakPtr<AutofillErrorDialogController> controller_;
++  base::WeakPtr<content::WebContents> tab_;
++  int id_ = 0;
++  base::WeakPtrFactory<PhonePaymentError> weak_{this};
++};
++}  // namespace
++
+ base::WeakPtr<AutofillErrorDialogView> CreateAndShowAutofillErrorDialog(
+     AutofillErrorDialogController* controller,
+     content::WebContents* web_contents) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    auto* dialog = new PhonePaymentError(controller, web_contents);
++    dialog->Show();
++    return dialog->GetWeakPtr();
++  }
+   AutofillErrorDialogViewNativeViews* dialog_view =
+       new AutofillErrorDialogViewNativeViews(controller);
+   tabs::TabInterface* tab_interface =
+--- a/chrome/browser/ui/views/autofill/payments/autofill_progress_dialog_views.cc
++++ b/chrome/browser/ui/views/autofill/payments/autofill_progress_dialog_views.cc
+@@ -2,6 +2,11 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "content/public/browser/web_contents.h"
+ #include "chrome/browser/ui/views/autofill/payments/autofill_progress_dialog_views.h"
+
+ #include "base/functional/bind.h"
+@@ -226,9 +231,73 @@
+   is_canceled_by_user_ = true;
+ }
+
++namespace {
++class PhonePaymentProgress final : public AutofillProgressDialogView {
++ public:
++  PhonePaymentProgress(base::WeakPtr<AutofillProgressDialogController> controller,
++                       content::WebContents* tab)
++      : controller_(controller), tab_(tab->GetWeakPtr()) {
++    base::DictValue model;
++    model.Set("kind", "progress");
++    model.Set("title", controller_->GetLoadingTitle());
++    model.Set("body", controller_->GetLoadingMessage());
++    model.Set("positive", controller_->GetCancelButtonLabel());
++    id_ = chrome::ShowPhoneSiteDialog(
++        tab, std::move(model),
++        base::BindOnce(&PhonePaymentProgress::Cancel, weak_.GetWeakPtr()));
++  }
++  ~PhonePaymentProgress() override { InvalidateControllerForCallbacks(); }
++  void InvalidateControllerForCallbacks() override {
++    controller_.reset();
++    Close();
++  }
++  base::WeakPtr<AutofillProgressDialogView> GetWeakPtr() override {
++    return weak_.GetWeakPtr();
++  }
++  void Dismiss(bool confirm, bool canceled) override {
++    Close();
++    if (!controller_)
++      return;
++    if (confirm && !canceled && tab_ &&
++        tab_->GetVisibility() == content::Visibility::VISIBLE) {
++      base::DictValue model;
++      model.Set("kind", "completed");
++      model.Set("title", controller_->GetConfirmationTitle());
++      model.Set("body", controller_->GetConfirmationMessage());
++      id_ = chrome::ShowPhoneSiteDialog(
++          tab_.get(), std::move(model),
++          base::BindOnce(&PhonePaymentProgress::Completed, weak_.GetWeakPtr()));
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, base::BindOnce(&PhonePaymentProgress::Completed,
++                                    weak_.GetWeakPtr(), std::string()),
++          kDelayBeforeDismissingProgressDialog);
++      return;
++    }
++    // OnDismissed destroys this instance.
++    controller_->OnDismissed(canceled);
++  }
++
++ private:
++  void Close() {
++    weak_.InvalidateWeakPtrs();
++    if (id_ && tab_)
++      chrome::ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++  }
++  void Cancel(const std::string&) { Dismiss(false, true); }
++  void Completed(const std::string&) { Dismiss(false, false); }
++
++  base::WeakPtr<AutofillProgressDialogController> controller_;
++  base::WeakPtr<content::WebContents> tab_;
++  int id_ = 0;
++  base::WeakPtrFactory<PhonePaymentProgress> weak_{this};
++};
++}  // namespace
++
+ std::unique_ptr<AutofillProgressDialogView> CreateAndShowProgressDialog(
+     base::WeakPtr<AutofillProgressDialogController> controller,
+     content::WebContents* web_contents) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return std::make_unique<PhonePaymentProgress>(controller, web_contents);
+   return std::make_unique<AutofillProgressDialogViewImpl>(controller,
+                                                           web_contents);
+ }
+--- a/chrome/browser/ui/views/chrome_javascript_app_modal_view_factory_views.cc
++++ b/chrome/browser/ui/views/chrome_javascript_app_modal_view_factory_views.cc
+@@ -2,6 +2,13 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "base/memory/ptr_util.h"
++#include "components/strings/grit/components_strings.h"
+ #include <memory>
+
+ #include "build/build_config.h"
+@@ -39,6 +46,65 @@
+ #endif
+ }
+
++// Keep the app-modal queue in charge of beforeunload and reload. Only the
++// presentation belongs to the phone. The view owns the controller until Finish.
++class PhoneBeforeUnloadView final : public javascript_dialogs::AppModalDialogView {
++ public:
++  explicit PhoneBeforeUnloadView(
++      std::unique_ptr<javascript_dialogs::AppModalDialogController> controller)
++      : controller_(std::move(controller)),
++        preventer_(controller_->web_contents()) {}
++
++  void ShowAppModalDialog() override {
++    auto alive = weak_.GetWeakPtr();
++    ActivateAppModalDialog();
++    if (!alive)
++      return;
++    base::DictValue model;
++    model.Set("kind", "notice");
++    model.Set("title", controller_->title());
++    model.Set("body", controller_->message_text());
++    model.Set("positive", l10n_util::GetStringUTF16(
++        controller_->is_reload() ? IDS_BEFORERELOAD_MESSAGEBOX_OK_BUTTON_LABEL
++                                 : IDS_BEFOREUNLOAD_MESSAGEBOX_OK_BUTTON_LABEL));
++    model.Set("negative", l10n_util::GetStringUTF16(IDS_APP_CANCEL));
++    id_ = chrome::ShowPhoneSiteDialog(
++        controller_->web_contents(), std::move(model),
++        base::BindOnce(&PhoneBeforeUnloadView::Finish, weak_.GetWeakPtr()));
++  }
++
++  void ActivateAppModalDialog() override {
++    auto* tab = controller_->web_contents();
++    if (tab && tab->GetDelegate())
++      tab->GetDelegate()->ActivateContents(tab);
++  }
++  void AcceptAppModalDialog() override { Finish("allow"); }
++  void CancelAppModalDialog() override { Finish("deny"); }
++  void CloseAppModalDialog() override { Finish("dismiss"); }
++  bool IsShowing() const override { return id_ != 0; }
++
++ private:
++  void Finish(const std::string& answer) {
++    if (!controller_)
++      return;
++    auto owner = base::WrapUnique(this);
++    auto controller = std::move(controller_);
++    weak_.InvalidateWeakPtrs();
++    if (id_ && controller->web_contents())
++      chrome::ClosePhoneSiteDialog(controller->web_contents(), id_);
++    id_ = 0;
++    if (answer == "allow")
++      controller->OnAccept({}, false);
++    else
++      controller->OnCancel(false);
++  }
++
++  std::unique_ptr<javascript_dialogs::AppModalDialogController> controller_;
++  PopunderPreventer preventer_;
++  int id_ = 0;
++  base::WeakPtrFactory<PhoneBeforeUnloadView> weak_{this};
++};
++
+ class ChromeJavaScriptAppModalDialogViews
+     : public javascript_dialogs::AppModalDialogViewViews {
+  public:
+@@ -93,6 +159,10 @@
+
+ javascript_dialogs::AppModalDialogView* CreateViewsJavaScriptDialog(
+     std::unique_ptr<javascript_dialogs::AppModalDialogController> controller) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      controller->is_before_unload_dialog()) {
++    return new PhoneBeforeUnloadView(std::move(controller));
++  }
+   content::WebContents* web_contents = controller->web_contents();
+   javascript_dialogs::AppModalDialogViewViews* dialog =
+       new ChromeJavaScriptAppModalDialogViews(std::move(controller));
+--- a/chrome/browser/ui/views/login_handler_views.cc
++++ b/chrome/browser/ui/views/login_handler_views.cc
+@@ -2,6 +2,13 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "base/json/json_reader.h"
++#include "components/password_manager/core/browser/http_auth_manager.h"
++#include "components/password_manager/core/browser/http_auth_observer.h"
+ #include <string>
+
+ #include "base/memory/raw_ptr.h"
+@@ -28,7 +35,8 @@
+
+ // This class prompts the user for credentials and returns the result to
+ // `auth_required_callback`.
+-class LoginHandlerViews : public LoginHandler {
++class LoginHandlerViews : public LoginHandler,
++                          public password_manager::HttpAuthObserver {
+  public:
+   LoginHandlerViews(
+       const net::AuthChallengeInfo& auth_info,
+@@ -48,8 +56,54 @@
+   void CloseDialog() override;
+
+  private:
++  void OnAutofillDataAvailable(std::u16string_view username,
++                               std::u16string_view password) override {
++    if (web_contents() && phone_id_ && !username.empty()) {
++      saved_user_ = username;
++      saved_password_ = password;
++      chrome::UpdatePhoneSiteDialog(web_contents(), phone_id_,
++          base::DictValue().Set("httpAuthUser", saved_user_));
++    }
++  }
++
++  void OnLoginModelDestroying() override {
++    phone_manager_ = nullptr;
++    saved_user_.clear();
++    saved_password_.clear();
++    if (web_contents() && phone_id_)
++      chrome::UpdatePhoneSiteDialog(web_contents(), phone_id_,
++          base::DictValue().Set("httpAuthUser", ""));
++  }
++
++  void OnPhoneAnswer(const std::string& result) {
++    if (!phone_id_)
++      return;
++    phone_id_ = 0;
++    auto data = base::JSONReader::ReadDict(result, base::JSON_PARSE_RFC);
++    auto* user = data ? data->FindString("user") : nullptr;
++    auto* password = data ? data->FindString("password") : nullptr;
++    auto* saved = data ? data->FindString("saved") : nullptr;
++    if (saved && phone_manager_ && !saved_user_.empty() &&
++        base::UTF8ToUTF16(*saved) == saved_user_) {
++      // The password manager has already performed any required reauth.
++      // Only the username and prompt id cross the bridge for a saved login.
++      const auto name = saved_user_;
++      const auto secret = saved_password_;
++      SetAuth(name, secret);
++    } else if (user && password) {
++      SetAuth(base::UTF8ToUTF16(*user), base::UTF8ToUTF16(*password));
++    } else {
++      CancelAuth(true);
++    }
++  }
++
++  int phone_id_ = 0;
++  std::u16string saved_user_;
++  std::u16string saved_password_;
++  raw_ptr<password_manager::HttpAuthManager> phone_manager_ = nullptr;
+   raw_ptr<LoginHandlerViewsDialog> dialog_ = nullptr;
+   std::unique_ptr<PopunderPreventer> popunder_preventer_;
++  base::WeakPtrFactory<LoginHandlerViews> phone_weak_{this};
+ };
+
+ }  // namespace
+@@ -127,12 +181,41 @@
+   if (!manager || !manager->delegate()) {
+     return false;
+   }
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    base::DictValue model;
++    model.Set("kind", "httpAuth");
++    model.Set("title", l10n_util::GetStringUTF16(IDS_LOGIN_DIALOG_TITLE));
++    model.Set("body", explanation.empty() ? authority : authority + u"\n" + explanation);
++    model.Set("userLabel", l10n_util::GetStringUTF16(IDS_LOGIN_DIALOG_USERNAME_FIELD));
++    model.Set("passwordLabel", l10n_util::GetStringUTF16(IDS_LOGIN_DIALOG_PASSWORD_FIELD));
++    model.Set("positive", l10n_util::GetStringUTF16(IDS_LOGIN_DIALOG_OK_BUTTON_LABEL));
++    model.Set("negative", l10n_util::GetStringUTF16(IDS_APP_CANCEL));
++    phone_id_ = chrome::ShowPhoneSiteDialog(
++        web_contents(), std::move(model),
++        base::BindOnce(&LoginHandlerViews::OnPhoneAnswer, phone_weak_.GetWeakPtr()));
++    if (!phone_id_)
++      return false;
++    if (login_model_data) {
++      phone_manager_ = login_model_data->model.get();
++      phone_manager_->SetObserverAndDeliverCredentials(this, *login_model_data->form);
++    }
++    return true;
++  }
+   dialog_ = new LoginHandlerViewsDialog(this, web_contents(), authority,
+                                         explanation, login_model_data);
+   return true;
+ }
+
+ void LoginHandlerViews::CloseDialog() {
++  phone_weak_.InvalidateWeakPtrs();
++  if (phone_id_ && web_contents())
++    chrome::ClosePhoneSiteDialog(web_contents(), phone_id_);
++  phone_id_ = 0;
++  if (phone_manager_)
++    phone_manager_->DetachObserver(this);
++  phone_manager_ = nullptr;
++  saved_user_.clear();
++  saved_password_.clear();
+   // The hosting widget may have been freed.
+   if (dialog_) {
+     dialog_->CloseDialog();
+--- a/chrome/browser/ui/views/passwords/account_chooser_dialog_view.cc
++++ b/chrome/browser/ui/views/passwords/account_chooser_dialog_view.cc
+@@ -2,6 +2,19 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/strings/utf_string_conversions.h"
++#include "url/origin.h"
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "base/strings/string_number_conversions.h"
++#include "chrome/browser/password_manager/chrome_password_manager_client.h"
++#include "components/device_reauth/device_authenticator.h"
++#include "components/password_manager/core/browser/password_feature_manager.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/render_frame_host.h"
++#include "components/strings/grit/components_strings.h"
+ #include "chrome/browser/ui/views/passwords/account_chooser_dialog_view.h"
+
+ #include <algorithm>
+@@ -167,9 +180,109 @@
+   }
+ }
+
++namespace {
++// Credential Management API requests are independent of field autofill.
++// Retain the controller's sorted forms, never copy passwords to the UI.
++class PhoneAccountChooser final : public AccountChooserPrompt {
++ public:
++  PhoneAccountChooser(CredentialManagerDialogController* controller,
++                      content::WebContents* tab)
++      : controller_(controller), tab_(tab->GetWeakPtr()),
++        document_(tab->GetPrimaryMainFrame()->GetWeakDocumentPtr()) {}
++  ~PhoneAccountChooser() override { ControllerGone(); }
++
++  void ShowAccountChooser() override {
++    base::ListValue rows;
++    for (const auto& form : controller_->GetLocalForms()) {
++      auto labels = GetCredentialLabelsForAccountChooser(*form);
++      rows.Append(base::DictValue().Set("kind", "account")
++                                   .Set("title", labels.first)
++                                   .Set("subtitle", labels.second));
++    }
++    base::DictValue model;
++    model.Set("kind", "chooseAccount");
++    model.Set("title", controller_->GetTitle());
++    model.Set("rows", std::move(rows));
++    model.Set("positive", controller_->GetOkButtonLabel());
++    model.Set("negative", l10n_util::GetStringUTF16(IDS_APP_CANCEL));
++    if (controller_->ShouldShowFooter())
++      model.Set("body", l10n_util::GetStringUTF16(IDS_SAVE_PASSWORD_FOOTER));
++    id_ = chrome::ShowPhoneSiteDialog(tab_.get(), std::move(model),
++        base::BindOnce(&PhoneAccountChooser::Answer, weak_.GetWeakPtr()));
++  }
++
++  void ControllerGone() override {
++    weak_.InvalidateWeakPtrs();
++    controller_ = nullptr;
++    if (id_ && tab_)
++      chrome::ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++    if (authenticator_ && authenticating_)
++      authenticator_->Cancel();
++    authenticating_ = false;
++  }
++
++ private:
++  bool IsCurrent() const {
++    return tab_ && tab_->GetVisibility() == content::Visibility::VISIBLE &&
++           tab_->GetPrimaryMainFrame() == document_.AsRenderFrameHostIfValid();
++  }
++
++  void Answer(const std::string& result) {
++    id_ = 0;
++    size_t index;
++    if (!IsCurrent() || !base::StringToSizeT(result, &index) ||
++        index >= controller_->GetLocalForms().size()) {
++      controller_.ExtractAsDangling()->OnCloseDialog();
++      return;
++    }
++    auto* client = ChromePasswordManagerClient::FromWebContents(tab_.get());
++    if (!client || !client->GetPasswordFeatureManager()) {
++      controller_.ExtractAsDangling()->OnCloseDialog();
++      return;
++    }
++    if (!client->GetPasswordFeatureManager()
++             ->IsBiometricAuthenticationBeforeFillingEnabled()) {
++      Finish(index, true);
++      return;
++    }
++    authenticator_ = client->GetDeviceAuthenticator();
++    if (!authenticator_) {
++      Finish(index, false);
++      return;
++    }
++    authenticating_ = true;
++    authenticator_->AuthenticateWithMessage(
++        l10n_util::GetStringFUTF16(IDS_PASSWORD_MANAGER_FILLING_REAUTH,
++            base::UTF8ToUTF16(controller_->GetOrigin().Serialize())),
++        base::BindOnce(&PhoneAccountChooser::Finish, weak_.GetWeakPtr(), index));
++  }
++
++  void Finish(size_t index, bool success) {
++    authenticating_ = false;
++    if (!success || !IsCurrent() || index >= controller_->GetLocalForms().size()) {
++      controller_.ExtractAsDangling()->OnCloseDialog();
++      return;
++    }
++    const auto& form = controller_->GetLocalForms()[index];
++    controller_->OnChooseCredentials(
++        *form, password_manager::CredentialType::CREDENTIAL_TYPE_PASSWORD);
++  }
++
++  raw_ptr<CredentialManagerDialogController> controller_;
++  base::WeakPtr<content::WebContents> tab_;
++  content::WeakDocumentPtr document_;
++  std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator_;
++  int id_ = 0;
++  bool authenticating_ = false;
++  base::WeakPtrFactory<PhoneAccountChooser> weak_{this};
++};
++}  // namespace
++
+ std::unique_ptr<AccountChooserPrompt> CreateAccountChooserPromptView(
+     CredentialManagerDialogController* controller,
+     content::WebContents* web_contents) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return std::make_unique<PhoneAccountChooser>(controller, web_contents);
+   if (base::FeatureList::IsEnabled(
+           password_manager::features::kCredentialManagementUnifiedUi)) {
+     return std::make_unique<PasswordCombinedSelectorView>(controller,
+--- a/chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.cc
++++ b/chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.cc
+@@ -2,6 +2,9 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/strings/grit/ui_strings.h"
+ #include "chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.h"
+
+ #include <memory>
+@@ -99,9 +102,55 @@
+   SetContentsView(std::move(contents_view));
+ }
+
++namespace {
++class PhoneAutoSigninPrompt final : public AutoSigninFirstRunPrompt {
++ public:
++  PhoneAutoSigninPrompt(CredentialManagerDialogController* controller, content::WebContents* tab)
++      : controller_(controller), tab_(tab->GetWeakPtr()) {}
++  ~PhoneAutoSigninPrompt() override { Close(); }
++  void ControllerGone() override { Close(); }
++  void ShowAutoSigninPrompt() override {
++    base::DictValue model;
++    model.Set("kind", "notice");
++    model.Set("title", controller_->GetAutoSigninPromoTitle());
++    model.Set("body", controller_->GetAutoSigninText());
++    model.Set("positive", l10n_util::GetStringUTF16(IDS_AUTO_SIGNIN_FIRST_RUN_OK));
++    model.Set("negative", l10n_util::GetStringUTF16(IDS_TURN_OFF));
++    id_ = chrome::ShowPhoneSiteDialog(
++        tab_.get(), std::move(model),
++        base::BindOnce(&PhoneAutoSigninPrompt::Answer, weak_.GetWeakPtr()));
++  }
++
++ private:
++  void Close() {
++    weak_.InvalidateWeakPtrs();
++    controller_ = nullptr;
++    if (id_ && tab_)
++      chrome::ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++  }
++  void Answer(const std::string& result) {
++    id_ = 0;
++    auto* controller = controller_.ExtractAsDangling().get();
++    if (result == "allow")
++      controller->OnAutoSigninOK();
++    else if (result == "deny")
++      controller->OnAutoSigninTurnOff();
++    else
++      controller->OnCloseDialog();
++  }
++
++  raw_ptr<CredentialManagerDialogController> controller_;
++  base::WeakPtr<content::WebContents> tab_;
++  int id_ = 0;
++  base::WeakPtrFactory<PhoneAutoSigninPrompt> weak_{this};
++};
++}  // namespace
++
+ std::unique_ptr<AutoSigninFirstRunPrompt> CreateAutoSigninPromptView(
+     CredentialManagerDialogController* controller,
+     content::WebContents* web_contents) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return std::make_unique<PhoneAutoSigninPrompt>(controller, web_contents);
+   return std::make_unique<AutoSigninFirstRunDialogView>(controller,
+                                                         web_contents);
+ }
+--- a/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
++++ b/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
+@@ -2,6 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/strings/grit/ui_strings.h"
+ #include "chrome/browser/ui/views/passwords/credential_leak_dialog_view.h"
+
+ #include <memory>
+@@ -218,8 +222,55 @@
+ BEGIN_METADATA(CredentialLeakDialogView)
+ END_METADATA
+
++namespace {
++class PhoneLeakPrompt final : public CredentialLeakPrompt {
++ public:
++  PhoneLeakPrompt(CredentialLeakDialogController* controller, content::WebContents* tab)
++      : controller_(controller), tab_(tab->GetWeakPtr()) {}
++  ~PhoneLeakPrompt() override { Close(); }
++  views::Widget* GetWidgetForTesting() override { return nullptr; }
++  void ShowCredentialLeakPrompt() override {
++    base::DictValue model;
++    model.Set("kind", "notice");
++    model.Set("title", controller_->GetTitle());
++    model.Set("body", controller_->GetDescription());
++    model.Set("positive", controller_->GetAcceptButtonLabel());
++    if (controller_->ShouldShowCancelButton())
++      model.Set("negative", controller_->GetCancelButtonLabel());
++    id_ = chrome::ShowPhoneSiteDialog(
++        tab_.get(), std::move(model),
++        base::BindOnce(&PhoneLeakPrompt::Answer, weak_.GetWeakPtr()));
++  }
++
++ private:
++  void Close() {
++    weak_.InvalidateWeakPtrs();
++    controller_ = nullptr;
++    if (id_ && tab_)
++      chrome::ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++  }
++  void Answer(const std::string& result) {
++    id_ = 0;
++    auto* controller = controller_.ExtractAsDangling().get();
++    if (result == "allow")
++      controller->OnAcceptDialog();
++    else if (result == "deny")
++      controller->OnCancelDialog();
++    else
++      controller->OnCloseDialog();
++  }
++
++  raw_ptr<CredentialLeakDialogController> controller_;
++  base::WeakPtr<content::WebContents> tab_;
++  int id_ = 0;
++  base::WeakPtrFactory<PhoneLeakPrompt> weak_{this};
++};
++}  // namespace
++
+ std::unique_ptr<CredentialLeakPrompt> CreateCredentialLeakPromptView(
+     CredentialLeakDialogController* controller,
+     content::WebContents* web_contents) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return std::make_unique<PhoneLeakPrompt>(controller, web_contents);
+   return std::make_unique<CredentialLeakPromptImpl>(controller, web_contents);
+ }
+--- a/chrome/browser/ui/views/passwords/password_generation_popup_view_views.cc
++++ b/chrome/browser/ui/views/passwords/password_generation_popup_view_views.cc
+@@ -2,6 +2,15 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "base/time/time.h"
+ #include "chrome/browser/ui/views/passwords/password_generation_popup_view_views.h"
+
+ #include <algorithm>
+@@ -493,8 +502,81 @@
+                    GetLayoutManager()->GetPreferredHeightForWidth(this, width));
+ }
+
++namespace {
++// The renderer and password manager keep the generated secret. Only the
++// action label is needed by the non-focusing keyboard accessory.
++class PhoneGenerationView final : public PasswordGenerationPopupView {
++ public:
++  explicit PhoneGenerationView(
++      base::WeakPtr<PasswordGenerationPopupController> controller)
++      : controller_(controller),
++        tab_(controller->GetWebContents()->GetWeakPtr()),
++        document_(tab_->GetFocusedFrame()->GetWeakDocumentPtr()) {}
++
++  bool Show() override {
++    if (!Current() || controller_->state() !=
++                          PasswordGenerationPopupController::kOfferGeneration) {
++      if (controller_)
++        controller_->Hide(autofill::SuggestionHidingReason::kStaleData);
++      return false;
++    }
++    if (id_)
++      return true;
++    shown_ = base::TimeTicks::Now();
++    id_ = chrome::ShowPhoneSiteDialog(
++        tab_.get(), base::DictValue()
++                        .Set("kind", "generatePassword")
++                        .Set("title", controller_->SuggestedText()),
++        base::BindOnce(&PhoneGenerationView::Answer, weak_.GetWeakPtr()));
++    return id_ != 0;
++  }
++
++  void Hide() override {
++    if (id_ && tab_)
++      chrome::ClosePhoneSiteDialog(tab_.get(), id_);
++    delete this;
++  }
++  void UpdateState() override {}
++  bool UpdateBoundsAndRedrawPopup() override { return Show(); }
++  void ButtonSelectionUpdated() override {}
++
++ private:
++  bool Current() const {
++    auto* frame = document_.AsRenderFrameHostIfValid();
++    return controller_ && tab_ && frame && frame->IsActive() &&
++           frame == tab_->GetFocusedFrame() &&
++           tab_->GetVisibility() == content::Visibility::VISIBLE;
++  }
++  void Answer(const std::string& result) {
++    id_ = 0;
++    if (!controller_)
++      return;
++    if (Current() && result == "generate" &&
++        base::TimeTicks::Now() - shown_ >= base::Milliseconds(500) &&
++        controller_->state() == PasswordGenerationPopupController::kOfferGeneration) {
++      controller_->PasswordAccepted();
++    } else {
++      controller_->Hide(autofill::SuggestionHidingReason::kUserAborted);
++    }
++  }
++  base::WeakPtr<PasswordGenerationPopupController> controller_;
++  base::WeakPtr<content::WebContents> tab_;
++  content::WeakDocumentPtr document_;
++  base::TimeTicks shown_;
++  int id_ = 0;
++  base::WeakPtrFactory<PhoneGenerationView> weak_{this};
++};
++}  // namespace
++
+ PasswordGenerationPopupView* PasswordGenerationPopupView::Create(
+     base::WeakPtr<PasswordGenerationPopupController> controller) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    auto* tab = controller->GetWebContents();
++    if (!tab || !tab->GetFocusedFrame() ||
++        controller->state() != PasswordGenerationPopupController::kOfferGeneration)
++      return nullptr;
++    return new PhoneGenerationView(controller);
++  }
+   if (!controller->container_view()) {
+     return nullptr;
+   }
+--- a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
++++ b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
+@@ -2,6 +2,16 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "base/json/json_reader.h"
++#include "base/memory/ref_counted.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/strings/grit/components_strings.h"
+ #include <string>
+
+ #include "base/functional/callback_helpers.h"
+@@ -324,6 +334,177 @@
+ }
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+
++// Use the same chooser controller and fullscreen blocker as desktop. Rows
++// are valid only for the requesting document and the published device list.
++class PhoneDeviceChooser final : public permissions::ChooserController::View,
++                                 public base::RefCounted<PhoneDeviceChooser> {
++ public:
++  PhoneDeviceChooser(ChooserDialogHost host, content::WeakDocumentPtr document,
++                     std::unique_ptr<permissions::ChooserController> controller)
++      : tab_(host.contents->GetWeakPtr()), document_(document),
++        blocker_(std::move(host.fullscreen_blocker)),
++        controller_(std::move(controller)) {
++    controller_->set_view(this);
++  }
++
++  base::OnceClosure Start() {
++    Show();
++    return base::BindOnce(&PhoneDeviceChooser::Close, weak_.GetWeakPtr());
++  }
++
++ private:
++  friend class base::RefCounted<PhoneDeviceChooser>;
++  ~PhoneDeviceChooser() override {
++    controller_->set_view(nullptr);
++  }
++
++  bool Current() const {
++    auto* frame = document_.AsRenderFrameHostIfValid();
++    return tab_ && frame && frame->IsActive() &&
++           tab_->GetVisibility() == content::Visibility::VISIBLE &&
++           content::WebContents::FromRenderFrameHost(frame) == tab_.get();
++  }
++
++  base::DictValue Snapshot() const {
++    base::ListValue names;
++    for (size_t i = 0; i < controller_->NumOptions(); ++i) {
++      auto text = controller_->GetOption(i);
++      if (controller_->IsPaired(i))
++        text = l10n_util::GetStringFUTF16(
++            IDS_DEVICE_CHOOSER_DEVICE_NAME_AND_PAIRED_STATUS_TEXT, text);
++      names.Append(text);
++    }
++    std::u16string status;
++    if (!enabled_ && controller_->ShouldShowAdapterOffView()) {
++      status = l10n_util::GetStringFUTF16(controller_->GetAdapterOffMessageId(),
++          l10n_util::GetStringUTF16(controller_->GetTurnAdapterOnLinkTextMessageId()));
++    } else if (!authorized_ && controller_->ShouldShowAdapterUnauthorizedView()) {
++      status = l10n_util::GetStringFUTF16(controller_->GetBluetoothUnauthorizedMessageId(),
++          l10n_util::GetStringUTF16(controller_->GetAuthorizeBluetoothLinkTextMessageId()));
++    } else if (scanning_) {
++      status = controller_->GetThrobberLabelAndTooltip().first;
++    } else if (names.empty()) {
++      status = controller_->GetNoOptionsText();
++    }
++    base::DictValue list;
++    list.Set("names", std::move(names));
++    list.Set("revision", revision_);
++    list.Set("status", status);
++    list.Set("unavailable", !enabled_ || !authorized_);
++    list.Set("readOnly", controller_->TableViewAlwaysDisabled());
++    list.Set("allowEmpty", controller_->BothButtonsAlwaysEnabled());
++    if (controller_->ShouldShowReScanButton() && !scanning_ && enabled_ && authorized_)
++      list.Set("rescan", l10n_util::GetStringUTF16(IDS_BLUETOOTH_DEVICE_CHOOSER_RE_SCAN));
++    return list;
++  }
++
++  void Show() {
++    base::DictValue model;
++    model.Set("kind", "devices");
++    model.Set("title", controller_->GetTitle());
++    model.Set("positive", controller_->GetOkButtonLabel());
++    model.Set("negative", controller_->GetCancelButtonLabel());
++    model.Set("multiple", controller_->AllowMultipleSelection());
++    model.Set("devices", Snapshot());
++    if (controller_->ShouldShowHelpButton())
++      model.Set("help", l10n_util::GetStringUTF16(IDS_LEARN_MORE));
++    id_ = ShowPhoneSiteDialog(tab_.get(), std::move(model),
++        base::BindOnce(&PhoneDeviceChooser::Answer, base::WrapRefCounted(this)));
++  }
++
++  void Close() {
++    auto keep_alive = base::WrapRefCounted(this);
++    weak_.InvalidateWeakPtrs();
++    controller_->set_view(nullptr);
++    if (id_ && tab_)
++      ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
++  }
++
++  void Answer(const std::string& result) {
++    id_ = 0;
++    if (controller_->view() != this)
++      return;
++    if (Current() && result == "rescan" && enabled_ && authorized_ &&
++        !scanning_ && controller_->ShouldShowReScanButton()) {
++      controller_->RefreshOptions();
++      if (controller_->view() == this && Current())
++        Show();
++      return;
++    }
++    if (Current() && result == "help" && controller_->ShouldShowHelpButton()) {
++      Close();
++      controller_->OpenHelpCenterUrl();
++      controller_->Close();
++      return;
++    }
++    if (!Current() || result == "dismiss" || result == "deny") {
++      Close();
++      if (result == "deny")
++        controller_->Cancel();
++      else
++        controller_->Close();
++      return;
++    }
++    auto data = base::JSONReader::ReadDict(result, base::JSON_PARSE_RFC);
++    const auto* rows = data ? data->FindList("indices") : nullptr;
++    if (!rows || data->FindInt("revision") != revision_ || !enabled_ || !authorized_ ||
++        (rows->empty() && !controller_->BothButtonsAlwaysEnabled()) ||
++        (!rows->empty() && controller_->TableViewAlwaysDisabled()) ||
++        (rows->size() > 1 && !controller_->AllowMultipleSelection())) {
++      Show();
++      return;
++    }
++    std::vector<size_t> indices;
++    for (const auto& value : *rows) {
++      auto i = value.GetIfInt();
++      if (!i || *i < 0 || static_cast<size_t>(*i) >= controller_->NumOptions() ||
++          (!indices.empty() && static_cast<size_t>(*i) <= indices.back())) {
++        Show();
++        return;
++      }
++      indices.push_back(*i);
++    }
++    Close();
++    controller_->Select(indices);
++  }
++
++  void Changed(bool reorder) {
++    // Invalidate the old indices synchronously. Coalesce bursts of device
++    // events until the controller has finished updating its backing vector.
++    if (reorder)
++      ++revision_;
++    if (pending_)
++      return;
++    pending_ = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&PhoneDeviceChooser::Publish, weak_.GetWeakPtr()));
++  }
++  void Publish() {
++    pending_ = false;
++    if (id_ && Current())
++      UpdatePhoneSiteDialog(tab_.get(), id_, base::DictValue().Set("devices", Snapshot()));
++  }
++  void OnOptionsInitialized() override { scanning_ = false; Changed(true); }
++  void OnOptionAdded(size_t) override { Changed(true); }
++  void OnOptionRemoved(size_t) override { Changed(true); }
++  void OnOptionUpdated(size_t) override { Changed(true); }
++  void OnAdapterEnabledChanged(bool enabled) override { enabled_ = enabled; Changed(true); }
++  void OnAdapterAuthorizationChanged(bool allowed) override { authorized_ = allowed; Changed(true); }
++  void OnRefreshStateChanged(bool refreshing) override { scanning_ = refreshing; Changed(false); }
++
++  base::WeakPtr<content::WebContents> tab_;
++  content::WeakDocumentPtr document_;
++  base::ScopedClosureRunner blocker_;
++  std::unique_ptr<permissions::ChooserController> controller_;
++  int id_ = 0;
++  int revision_ = 1;
++  bool pending_ = false;
++  bool scanning_ = false;
++  bool enabled_ = true;
++  bool authorized_ = true;
++  base::WeakPtrFactory<PhoneDeviceChooser> weak_{this};
++};
++
+ }  // namespace
+
+ base::OnceClosure ShowDeviceChooserDialog(
+@@ -360,6 +541,10 @@
+   if (!host) {
+     return base::DoNothing();
+   }
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    return base::MakeRefCounted<PhoneDeviceChooser>(
++        std::move(*host), weak_document, std::move(controller))->Start();
++  }
+   BrowserWindowInterface* browser = host->browser;
+
+   auto bubble = std::make_unique<ChooserBubbleUiViewDelegate>(
+--- a/ui/views/window/dialog_client_view.cc
++++ b/ui/views/window/dialog_client_view.cc
+@@ -2,6 +2,8 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include "base/command_line.h"
++#include "ui/base/mojom/ui_base_types.mojom.h"
+ #include "ui/views/window/dialog_client_view.h"
+
+ #include <algorithm>
+@@ -131,6 +133,16 @@
+   }
+ }
+
++namespace {
++// Complex site dialogs, e.g. card verification and security-key flows,
++// still own their Views controls. On phones the desktop fixed width is a
++// preference, not a minimum that can exceed the current tab's viewport.
++bool IsPhoneTabDialog(const DialogDelegate* delegate) {
++  return delegate && delegate->GetModalType() == ui::mojom::ModalType::kChild &&
++         base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui");
++}
++}  // namespace
++
+ gfx::Size DialogClientView::CalculatePreferredSize(
+     const SizeBounds& available_size) const {
+   // TODO(b/515592750): Remove the following block once the cause of the
+@@ -144,7 +156,10 @@
+   gfx::Size contents_size;
+   const int fixed_width = GetDialogDelegate()->fixed_width();
+   if (fixed_width) {
+-    const int content_width = fixed_width - content_margins.width();
++    const int width = IsPhoneTabDialog(GetDialogDelegate())
++                          ? available_size.width().min_of(fixed_width)
++                          : fixed_width;
++    const int content_width = std::max(1, width - content_margins.width());
+     contents_size = ClientView::CalculatePreferredSize(
+         views::SizeBounds(content_width, {}));
+     contents_size.set_width(content_width);
+@@ -160,6 +175,12 @@
+ }
+
+ gfx::Size DialogClientView::GetMinimumSize() const {
++  if (GetDialogDelegate()->fixed_width() && IsPhoneTabDialog(GetDialogDelegate())) {
++    const auto margins = GetDialogDelegate()->margins();
++    return GetBoundingSizeForVerticalStack(
++        gfx::Size(margins.width() + 1, margins.height() + 1),
++        button_row_container_->GetMinimumSize());
++  }
+   if (GetDialogDelegate()->fixed_width()) {
+     return CalculatePreferredSize(
+         SizeBounds(GetDialogDelegate()->fixed_width(), {}));

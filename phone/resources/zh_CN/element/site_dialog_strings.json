@@ -95,6 +95,30 @@
     {
       "name": "phone_new_tab_closed",
       "value": "已关闭“新标签页”"
+    },
+    {
+      "name": "phone_repost_title",
+      "value": "确认重新提交表单"
+    },
+    {
+      "name": "phone_repost_message",
+      "value": "您所查找的网页要使用已输入的信息。返回此页可能需要重复已进行的所有操作。是否要继续操作？"
+    },
+    {
+      "name": "phone_repost_continue",
+      "value": "继续"
+    },
+    {
+      "name": "phone_repost_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "phone_passkey",
+      "value": "通行密钥"
+    },
+    {
+      "name": "phone_passkey_another_device",
+      "value": "使用其他设备上的通行密钥"
     }
   ]
 }

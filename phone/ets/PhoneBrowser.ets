@@ -15,7 +15,9 @@ import inputMethod from '@ohos.inputMethod';
 import { canOfferExternalLink } from 'web_engine/src/main/ets/utils/PhoneExternalLinks';
 import notificationManager from '@ohos.notificationManager';
 import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlpha, homeSearchWidth, homeSideInset,
-  homeTileEdge, nativePageInset, nativeTabScene, showStrip, splitSettings, tabColumns, tabletDisplay,
+  homeTileEdge, internalAddressLabel, nativeAddress, nativePageInset, nativeTabScene, settingsAddressPage,
+  SELECTION_MENU_GAP, SelectionMenuPlacement, selectionMenuPlacement, showStrip, splitSettings, sameTabBounds,
+  TabBounds, tabColumns, tabletDisplay, tabTargetVisible,
   TabletToolbar, tabletToolbar, tabletLocation, twoColumnFeed } from './PhoneLayout';
 import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
@@ -44,7 +46,7 @@ import { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import { PhoneHelp } from './PhoneHelp';
-import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds } from './PhoneSiteDialog';
+import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList } from './PhoneSiteDialog';
 import { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSigninSheet } from './PhoneSignin';
 import { PhoneHistoryPage, HistoryNotice } from './PhoneHistory';
 import { PhoneLibrary, LibraryReply, LibraryRow, nextLibraryRequest } from './PhoneLibrary';
@@ -57,13 +59,6 @@ import { NativeContext, WindowBound } from 'web_engine/src/main/ets/interface/Co
 import CustomChildProcess from '../process/CustomChildProcess';
 
 CustomChildProcess.toString();
-
-interface TabBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
 
 interface TabPreview {
   key?: string;
@@ -105,7 +100,6 @@ interface PhoneLanguage {
 const toolbarActions: string[] = ['打开新的标签页','分享此页','添加到书签','翻译'];
 const selectionButtonHeight = 28;
 const selectionMenuPadding = 6;
-const selectionMenuGap = 12;
 const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
 const advancedSettings: string[] = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium'];
 const settingsIndex: string[] = ['账号', 'Google 服务'].concat(basicSettings, advancedSettings,
@@ -209,6 +203,7 @@ interface BrowserState extends PhoneSiteDetails {
   loading?: boolean;
   privateProfile?: boolean;
   readerUnavailable?: boolean;
+  addressUnavailable?: boolean;
   translationTab?: number;
   translationDocument?: string;
   translationPhase?: string;
@@ -219,6 +214,9 @@ interface BrowserState extends PhoneSiteDetails {
   doodle?: DoodleReply;
   siteDialog?: SiteDialogModel;
   siteDialogClosed?: number;
+  siteDialogUpdate?: number;
+  devices?: PhoneDeviceList;
+  httpAuthUser?: string;
   shareUrl?: string;
   shareTitle?: string;
   shareTab?: number;
@@ -340,6 +338,7 @@ PersistentStorage.persistProp('phoneShortcuts', '[]');
 let storage = LocalStorage.getShared();
 
 const selectionAnchorLineHeight = 20;
+const selectionAnchorHeight = 1;
 
 // Blink owns the page and its selection handles. A native selectable Text supplies
 // the system menu with the actual selected string, including system text services.
@@ -433,7 +432,7 @@ struct PhoneNativeSelection {
           this.opened = true;
           this.controller.setTextSelection(0, this.anchorText().length, {menuPolicy: MenuPolicy.SHOW});
         })
-    }.width('100%').height(1).clip(true)
+    }.width('100%').height(selectionAnchorHeight).clip(true)
       .scrollable(ScrollDirection.Vertical).initialOffset({yOffset: selectionAnchorLineHeight / 2})
       .scrollBar(BarState.Off).enableScrollInteraction(false)
       .focusable(false).hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).accessibilityLevel('no-hide-descendants')
@@ -575,7 +574,7 @@ struct PhoneBrowser {
   private siteController?: CustomDialogController;
   private sitePromptId: number = 0;
   @State private passwordNotice: SiteDialogModel | undefined = undefined;
-  @State private passwordBar: SiteDialogModel | undefined = undefined;
+  @State private fillingBar: SiteDialogModel | undefined = undefined;
   @State selectionMenu: SiteDialogModel | undefined = undefined;
   @State private selectionExpanded: boolean = false;
   @State private privateMore: SiteDialogModel | undefined = undefined;
@@ -584,6 +583,7 @@ struct PhoneBrowser {
   private privateSelectionY: number = 0;
   private emptyRegularHub: boolean = false;
   private siteDialogQueue: SiteDialogModel[] = [];
+  private nextPrivatePromptId: number = -1;
   @State @Watch('homeOverlayChanged') signinStage: string = '';
   @State signinFailed: boolean = false;
   private signinOrigin: string = '';
@@ -806,6 +806,18 @@ struct PhoneBrowser {
         this.showClosure(state.pendingClosedTabs);
         return;
       }
+      if (state.siteDialogUpdate !== undefined) {
+        const entry = this.siteDialogQueue.find((item: SiteDialogModel) =>
+          item.id === state.siteDialogUpdate && item.tab === this.activeId);
+        if (entry?.kind === 'httpAuth' && state.httpAuthUser !== undefined) {
+          entry.savedUser = state.httpAuthUser;
+          entry.updateSavedUser?.(state.httpAuthUser);
+        } else if (entry?.kind === 'devices' && state.devices) {
+          entry.devices = state.devices;
+          entry.updateDevices?.(state.devices);
+        }
+        return;
+      }
       if (state.siteDialog !== undefined) {
         if (state.siteDialog.kind === 'passwordSave') {
           if (this.passwordNotice) { this.finishSiteDialog(this.passwordNotice.id, 'dismiss'); }
@@ -815,8 +827,9 @@ struct PhoneBrowser {
           }
           return;
         }
-        if (state.siteDialog.kind === 'passwordBar') {
-          this.offerPasswords(state.siteDialog);
+        if (state.siteDialog.kind === 'passwordBar' || state.siteDialog.kind === 'autofillBar' ||
+            state.siteDialog.kind === 'generatePassword') {
+          this.offerAccessory(state.siteDialog);
           return;
         }
         if (this.selectionMenu && this.selectionMenu.id !== state.siteDialog.id) {
@@ -972,6 +985,10 @@ struct PhoneBrowser {
           this.translationFrom = state.translationFrom || '';
           this.translationTo = state.translationTo || '';
         }
+        return;
+      }
+      if (state.addressUnavailable) {
+        this.showNotice('无法打开此地址');
         return;
       }
       if (state.readerUnavailable) {
@@ -1806,7 +1823,7 @@ struct PhoneBrowser {
   }
 
   private host(url: string): string {
-    if (nativeTabScene(url, false)) { return url.slice(0, -1); }
+    if (/^(chrome|about):/i.test(url)) { return internalAddressLabel(url); }
     return url.replace(/^https?:\/\/(www\.)?/i, '').split(/[/?#]/)[0] || url;
   }
 
@@ -1898,7 +1915,13 @@ struct PhoneBrowser {
   private submitAddress(): void {
     const text = this.address.trim();
     if (this.searchImage) { this.submitSearchImage(); }
-    else if (text) { this.action(/^chrome:\/\//i.test(text) ? 'open' : 'submit', text); }
+    else if (text) { this.action('submit', text); }
+  }
+
+  // URLs explicitly selected in browser UI can open WebUI. Keep this separate
+  // from external navigation and from free text, which can become a search.
+  private openBrowserLink(url: string): void {
+    this.action(/^(chrome|about):/i.test(url) ? 'internalLink' : 'open', url);
   }
 
   private stopEditing(): void {
@@ -1912,18 +1935,30 @@ struct PhoneBrowser {
 
   private action(command: string, value: string = ''): void {
     this.pendingHomeAction = undefined;
+    const address = command === 'submit' || command === 'internalLink';
+    const navigating = command === 'open' || address;
     if (!this.privateMode && this.awaitingRestore && this.showStartPage &&
-        (command === 'open' || command === 'submit' || command === 'new' && !!nativeTabScene(value, false))) {
+        (navigating || command === 'new' && !!nativeTabScene(value, false))) {
       this.earlyNavigation = value; this.earlyCommand = command;
       this.stopEditing();
       return;
     }
-    if ((command === 'open' || command === 'submit') && !this.navigationReady()) { return; }
+    if (navigating && !this.navigationReady()) { return; }
     this.resetTabMotion();
     this.menuOpen = false;
     this.tabSheet = false;
     this.stopEditing();
     if (this.finding) { this.endFind(); }
+    if (address && /^(chrome|about):/i.test(value)) {
+      const native = nativeAddress(value);
+      if (native) {
+        command = 'open';
+        value = native;
+      } else if (this.privateMode) {
+        this.showNotice('无法在无痕模式下打开此页面');
+        return;
+      }
+    }
     if (this.library === '最近打开的标签页' && command !== 'open') { this.library = ''; }
     if (command === 'reload' && this.nativeScene()) {
       if (this.nativeScene() === '最近打开的标签页') { this.loadRecentTabs(); }
@@ -1935,7 +1970,10 @@ struct PhoneBrowser {
       if (internal && !this.bookmarkToEdit) {
         const url = 'chrome://' + internal[1].toLowerCase() + '/';
         const scene = nativeTabScene(url, this.privateMode);
-        if (!scene || (!this.largeScreen && scene === 'privateHistory')) { return; }
+        if (!scene || (!this.largeScreen && scene === 'privateHistory')) {
+          this.showNotice('无法在无痕模式下打开此页面');
+          return;
+        }
         if (this.largeScreen) {
           this.pageCommand(this.privateMode ? 'new' : 'open', url);
           return;
@@ -1951,12 +1989,13 @@ struct PhoneBrowser {
           this.searchingSettings = false;
           this.settingsQuery = '';
           this.send('phonePreferences'); this.send('engines'); this.send('siteSettings');
-          const path = value.toLowerCase().split(/[?#]/)[0].replace(/\/$/, '');
-          if (path === 'chrome://settings/syncsetup' || path === 'chrome://settings/syncsetup/advanced' ||
-              path === 'chrome://settings/people') {
+          const pane = settingsAddressPage(value);
+          if (pane === '账号') {
             if (this.account.email) { this.pushSetting('账号', false); }
             else if (this.account.allowed) { this.openAccount(); }
-          } else if (path === 'chrome://settings/googleservices') { this.pushSetting('Google 服务', false); }
+          } else if (pane === 'unsupported') {
+            this.showNotice('手机版不支持此设置，已打开设置首页');
+          } else if (pane) { this.openPreference(pane); }
         }
         return;
       }
@@ -2009,7 +2048,7 @@ struct PhoneBrowser {
     } catch (_) { return undefined; }
   }
 
-  private thumbnailBounds(id: number): TabBounds | undefined {
+  private thumbnailBounds(id: number, entering: boolean = false): TabBounds | undefined {
     const ui = this.getUIContext();
     try {
       const root = ui.getComponentUtils().getRectangleById('phoneTabScene');
@@ -2018,6 +2057,12 @@ struct PhoneBrowser {
       const tile = ui.getComponentUtils().getRectangleById(tileId);
       const y = tile.windowOffset.y - root.windowOffset.y;
       if (tile.size.width <= 0 || tile.size.height <= 0 || y >= root.size.height || y + tile.size.height <= 0) { return undefined; }
+      if (entering) {
+        const grid = ui.getComponentUtils().getRectangleById('phoneTabGrid');
+        if (!tabTargetVisible(tile.windowOffset.y, tile.size.height, grid.windowOffset.y, grid.size.height)) {
+          return undefined;
+        }
+      }
       return { x: ui.px2vp(tile.windowOffset.x - root.windowOffset.x), y: ui.px2vp(y),
         width: ui.px2vp(tile.size.width), height: ui.px2vp(tile.size.height) };
     } catch (_) { return undefined; }
@@ -2030,7 +2075,7 @@ struct PhoneBrowser {
     const hasImage = !!this.flightPreview || (!!tab && !this.hubPrivate && !!this.hubImage &&
       this.hubImageTab === tab.id && this.hubImageUrl === (this.isStart(tab.url) ? '' : tab.url));
     const start = entering ? page : tile;
-    const end = entering ? tile : page;
+    let end = entering ? tile : page;
     this.hubFlying = true;
     this.hubOpacity = entering ? 0 : 1;
     this.hubCornerFraction = entering ? 0 : 1;
@@ -2044,8 +2089,22 @@ struct PhoneBrowser {
       this.hubFlying = false;
       if (!this.tabSheet) { this.resetTabMotion(); }
     };
+    let retries = 0;
     const play = (): void => {
       if (run !== this.hubRun) { return; }
+      // The two presentation frames also let Grid finish scrolling. Only
+      // shrink towards a stable target. Expansion starts at the tapped rect,
+      // even when the user has scrolled part of that card out of view.
+      if (entering && this.flightTab) {
+        const latest = this.thumbnailBounds(this.flightTab.id, true);
+        const stable = sameTabBounds(end, latest);
+        end = latest;
+        if (!stable && ++retries < 8) {
+          ui.postFrameCallback(new PhoneMotionFrame(play));
+          return;
+        }
+        if (!stable) { this.flightTab = undefined; }
+      }
       ui.animateTo({ curve: settingsPageSpring, onFinish: finish }, () => {
         this.hubOpacity = entering ? 1 : 0;
         if (start && end && this.flightTab) {
@@ -2142,6 +2201,9 @@ struct PhoneBrowser {
     if (this.privateMore) { this.clearPrivateSelection(); }
     if (this.selectionMenu) { this.dismissSiteDialogs(); }
     if (this.tabSheet) { return; }
+    // Hide the IME while the web page still owns input. Keep capturing this
+    // window so a cached preview cannot replace the live page mid-transition.
+    this.hideVisibleKeyboard();
     const canCapture = !this.privateMode && !this.editing && !this.library &&
       !this.menuOpen && !this.finding && !!this.insetWindow;
     this.resetTabMotion();
@@ -2170,8 +2232,8 @@ struct PhoneBrowser {
     const tab = this.hubTabs().find((item: PhoneTab) => item.id === id);
     if (!tab) { this.tabSheet = true; return; }
     const run = this.hubRun;
-    const page = this.pageBounds();
     const preview = this.isStart(tab.url) ? undefined : this.cardPreview(tab);
+    const page = this.pageBounds();
     this.hubOpacity = 0;
     this.flightTab = tab;
     const ui = this.getUIContext();
@@ -2179,15 +2241,15 @@ struct PhoneBrowser {
     const enter = (): void => {
       if (run !== this.hubRun || !this.tabSheet) { return; }
       if (id !== this.hubActive() || this.groupsPane) { this.animateTab(true); return; }
-      const tile = this.thumbnailBounds(id);
+      const tile = this.thumbnailBounds(id, true);
       // A frame callback can precede the grid's first layout or its scroll to
       // the active tab. Keep the page visible until the thumbnail has bounds.
       if (!tile && ++attempts < 8) {
         ui.postFrameCallback(new PhoneMotionFrame(enter));
         return;
       }
-      this.flightPreview = this.hubImage ? undefined : (preview || this.cardPreview(tab));
-      this.animateTab(true, page, tile);
+      this.flightPreview = this.hubImage ? undefined : (this.cardPreview(tab) || preview);
+      this.animateTab(true, page || this.pageBounds(), tile);
     };
     if (canCapture && page) {
       let scheduled = false;
@@ -2207,7 +2269,7 @@ struct PhoneBrowser {
     this.tabSheet = true;
   }
 
-  private hideKeyboardForBack(): boolean {
+  private hideVisibleKeyboard(): boolean {
     if (this.keyboardHiding) { return true; }
     let visible = this.keyboardHeight > 0;
     try {
@@ -2234,7 +2296,7 @@ struct PhoneBrowser {
     if (this.privateMore) { this.clearPrivateSelection(); return true; }
     if (this.selectionMenu) { this.finishSiteDialog(this.selectionMenu.id, 'dismiss'); return true; }
     if (this.editing) { this.stopEditing(); return true; }
-    return this.hideKeyboardForBack() || this.leavePageFullscreen() || this.navigateBack();
+    return this.hideVisibleKeyboard() || this.leavePageFullscreen() || this.navigateBack();
   }
 
   private consumeSettingsBack(): boolean {
@@ -2560,22 +2622,32 @@ struct PhoneBrowser {
     }
   }
 
-  private canOfferPasswords(model: SiteDialogModel): boolean {
+  private canOfferAccessory(model: SiteDialogModel): boolean {
     return model.tab === this.activeId && this.pageVisible && !this.privateMode && !this.showStartPage &&
       !this.library && !this.tabSheet && !this.editing && !this.signinStage && !this.signinSheet &&
       !this.menuOpen && !this.siteSheet && !this.pageFullscreen && !this.selectionMenu;
   }
 
-  private offerPasswords(model: SiteDialogModel): void {
+  private offerAccessory(model: SiteDialogModel): void {
     // A keyboard accessory isn't a modal site prompt. Don't block permissions,
     // text selection or a save prompt when the login is submitted.
-    if (this.passwordBar) { this.finishSiteDialog(this.passwordBar.id, 'dismiss'); }
-    this.passwordBar = model;
-    if (!this.canOfferPasswords(model) || this.sitePromptId ||
-        (!model.accounts?.length && deviceInfo.sdkApiVersion < 26)) {
+    if (this.fillingBar) { this.finishSiteDialog(this.fillingBar.id, 'dismiss'); }
+    this.fillingBar = model;
+    const available = model.kind === 'generatePassword' ? !!model.title :
+      model.kind === 'autofillBar' ? !!model.rows?.length :
+      !!model.accounts?.length || !!model.passkeys?.length || (!!model.hasLoginForm && deviceInfo.sdkApiVersion >= 26);
+    if (!available || !this.canOfferAccessory(model) || this.sitePromptId) {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
     }
+  }
+
+  private autofillEvent(model: SiteDialogModel, decision: string): void {
+    // A delayed tap from an old set of rows must not select a newer offer.
+    if (model.kind !== 'autofillBar' || this.fillingBar?.id !== model.id ||
+        !this.canOfferAccessory(model) || this.sitePromptId || this.keyboardHeight <= 0 || this.keyboardHiding) { return; }
+    const reply: SiteDialogAnswer = { id: model.id, decision };
+    this.send('autofillEvent', JSON.stringify(reply));
   }
 
   private requestSystemFill(model: SiteDialogModel): void {
@@ -2623,11 +2695,30 @@ struct PhoneBrowser {
     }
   }
 
+  private askPrivateRepost(tab: number, handler: DataResubmissionHandler): void {
+    if (this.privateRefreshId === tab) { this.privateRefreshId = -1; }
+    if (!this.privateMode || tab !== this.activePrivate || !this.pageVisible ||
+        this.privateLocked || this.tabSheet || this.library || this.editing) {
+      handler.cancel();
+      return;
+    }
+    this.cancelPrivateRepost(tab);
+    // Positive IDs belong to Chromium. Never send an ArkWeb reply to a regular tab.
+    this.siteDialogQueue.push({ id: this.nextPrivatePromptId--, kind: 'repost', tab,
+      title: '', positive: '', privateRepost: handler });
+    this.showNextSiteDialog();
+  }
+
+  private cancelPrivateRepost(tab: number): void {
+    const prompt = this.siteDialogQueue.find((p: SiteDialogModel) => !!p.privateRepost && p.tab === tab);
+    if (prompt) { this.finishSiteDialog(prompt.id, 'dismiss'); }
+  }
+
   private showNextSiteDialog(): void {
     if (this.sitePromptId || !this.siteDialogQueue.length) { return; }
     const model = this.siteDialogQueue[0];
-    if (!this.pageVisible || this.privateMode || !!this.library || this.tabSheet || this.editing ||
-        !!this.signinStage || this.signinSheet || model.tab !== this.activeId) {
+    if (!this.pageVisible || this.privateMode !== !!model.privateRepost || !!this.library ||
+        this.tabSheet || this.editing || !!this.signinStage || this.signinSheet || model.tab !== this.activeId) {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
     }
@@ -2636,6 +2727,7 @@ struct PhoneBrowser {
       return;
     }
     this.sitePromptId = model.id;
+    if (model.kind === 'repost') { this.pullDistance = 0; }
     if (model.kind === 'credentialFill') { this.requestSystemFill(model); return; }
     if (model.kind === 'textSelection') {
       this.selectionExpanded = false;
@@ -2653,7 +2745,7 @@ struct PhoneBrowser {
 
   private removeSiteDialog(id: number): void {
     if (this.passwordNotice?.id === id) { this.passwordNotice = undefined; }
-    if (this.passwordBar?.id === id) { this.passwordBar = undefined; }
+    if (this.fillingBar?.id === id) { this.fillingBar = undefined; }
     if (this.selectionMenu?.id === id) { this.selectionMenu = undefined; }
     this.siteDialogQueue = this.siteDialogQueue.filter((p: SiteDialogModel) => p.id !== id);
     if (this.sitePromptId === id) {
@@ -2665,11 +2757,20 @@ struct PhoneBrowser {
   }
 
   private finishSiteDialog(id: number, decision: string): void {
-    if (this.passwordBar?.id !== id && this.passwordNotice?.id !== id &&
-        !this.siteDialogQueue.some((p: SiteDialogModel) => p.id === id)) { return; }
+    const model = this.siteDialogQueue.find((p: SiteDialogModel) => p.id === id);
+    if (this.fillingBar?.id !== id && this.passwordNotice?.id !== id && !model) { return; }
     this.removeSiteDialog(id);
-    const reply: SiteDialogAnswer = { id, decision };
-    this.send('siteDialogReply', JSON.stringify(reply));
+    if (model?.privateRepost) {
+      if (decision === 'resend' && this.pageVisible && this.privateMode && !this.privateLocked &&
+          model.tab === this.activePrivate && !this.tabSheet && !this.library) {
+        model.privateRepost.resend();
+      } else {
+        model.privateRepost.cancel();
+      }
+    } else {
+      const reply: SiteDialogAnswer = { id, decision };
+      this.send('siteDialogReply', JSON.stringify(reply));
+    }
     this.showNextSiteDialog();
   }
 
@@ -2677,9 +2778,10 @@ struct PhoneBrowser {
     const pending = this.siteDialogQueue.slice();
     this.siteDialogQueue = [];
     if (this.passwordNotice) { pending.push(this.passwordNotice); this.passwordNotice = undefined; }
-    if (this.passwordBar) { pending.push(this.passwordBar); this.passwordBar = undefined; }
+    if (this.fillingBar) { pending.push(this.fillingBar); this.fillingBar = undefined; }
     if (this.sitePromptId) { this.removeSiteDialog(this.sitePromptId); }
     pending.forEach((model: SiteDialogModel) => {
+      if (model.privateRepost) { model.privateRepost.cancel(); return; }
       const reply: SiteDialogAnswer = { id: model.id, decision: 'dismiss' };
       this.send('siteDialogReply', JSON.stringify(reply));
     });
@@ -2767,7 +2869,7 @@ struct PhoneBrowser {
           preview:this.searchImage?.jpeg || '', sites:this.privateMode ? [] : this.sites, icons:this.icons,
           fetchIcon:(url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
           suggest:(text: string) => this.requestSuggestions(text), submit:() => this.submitAddress(),
-          open:(url: string) => this.action('open', url), dismiss:() => this.stopEditing(),
+          open:(url: string) => this.openBrowserLink(url), dismiss:() => this.stopEditing(),
           share:() => this.sharePage(),
           remove:(url: string) => { if (!this.privateMode && this.editing) { this.send('deleteSuggestion', url); } },
           notice:(message: string) => this.showNotice(message),
@@ -2889,7 +2991,10 @@ struct PhoneBrowser {
       this.leavePageFullscreen();
       this.endPrivateFullscreen(this.privateFullscreenTab);
     }
-    if (this.activeId !== page.id) { this.clearPrivateSelection(); }
+    if (this.activeId !== page.id) {
+      this.cancelPrivateRepost(this.activeId);
+      this.clearPrivateSelection();
+    }
     this.activeId = page.id;
     this.showStartPage = page.url === PRIVATE_START;
     this.currentUrl = this.showStartPage ? '' : page.url;
@@ -3018,6 +3123,7 @@ struct PhoneBrowser {
     const index = this.privateIds.indexOf(id);
     if (index < 0) { return; }
     this.privateIds = this.privateIds.filter((key: number) => key !== id);
+    this.cancelPrivateRepost(id);
     this.privatePages.delete(id);
     if (this.activePrivate === id) {
       this.activePrivate = this.privateIds[Math.min(index, this.privateIds.length - 1)] ?? -1;
@@ -4132,7 +4238,7 @@ struct PhoneBrowser {
               if (tab.group && !this.tabQuery) { this.groupCard(tab) } else { this.card(tab) }
             }
           }, (tab: PhoneTab) => String(this.hubPrivate) + ':' + tab.id + ':' + tab.title + ':' + tab.url + ':' + (tab.group || '') + ':' + (tab.groupName || ''))
-        }.edgeEffect(EdgeEffect.None).width('100%').layoutWeight(1).columnsTemplate(tabColumns(this.largeScreen, this.windowWidth)).columnsGap(16).rowsGap(16)
+        }.id('phoneTabGrid').edgeEffect(EdgeEffect.None).width('100%').layoutWeight(1).columnsTemplate(tabColumns(this.largeScreen, this.windowWidth)).columnsGap(16).rowsGap(16)
           .onAppear(() => {
             const active = this.hubTabs().find((tab: PhoneTab) => tab.id === this.hubActive());
             const index = this.shownTabs().findIndex((tab: PhoneTab) => tab.id === active?.id ||
@@ -4933,7 +5039,7 @@ struct PhoneBrowser {
   private googleLink(url: string): void {
     this.library = '';
     this.settingsNav.clear(false);
-    this.action('open', url);
+    this.openBrowserLink(url);
   }
 
   private setGoogleOption(key: string, enabled: boolean, service: boolean): void {
@@ -5696,7 +5802,7 @@ struct PhoneBrowser {
     }.hideTitleBar(true)
       .onBackPressed(() => {
         if (this.signinSheet || this.signinStage || this.library !== 'settings') { return this.onBackPress(); }
-        return this.hideKeyboardForBack() || this.consumeSettingsBack();
+        return this.hideVisibleKeyboard() || this.consumeSettingsBack();
       })
   }
 
@@ -5938,7 +6044,7 @@ struct PhoneBrowser {
           topInset:tabId < 0 ? this.topInset : 0, inTab:tabId >= 0, canSaveReading: !this.privateMode && /^https?:/.test(this.currentUrl),
           page:scene, bottomInset:this.bottomInset, icons:this.icons, reply:this.libraryReply, backEvent:this.libraryBack, changeEvent:this.libraryChange,
           onExit: () => this.closeScene(tabId),
-          onOpen: (url: string) => { this.library = ''; this.action('open', url); },
+          onOpen: (url: string) => { this.library = ''; this.openBrowserLink(url); },
           command: (action: string, value: string) => this.send(action, value)
         })
       }
@@ -6031,7 +6137,13 @@ struct PhoneBrowser {
             this.setPageFullscreen(true);
           })
           .onFullScreenExit(() => { this.endPrivateFullscreen(id); })
-          .onPageBegin((event) => { if (event) { this.privateLocation(id, event.url); } })
+          .onDataResubmitted((event) => {
+            if (event) { this.askPrivateRepost(id, event.handler); }
+          })
+          .onPageBegin((event) => {
+            this.cancelPrivateRepost(id);
+            if (event) { this.privateLocation(id, event.url); }
+          })
           .onPageEnd((event) => {
             if (this.privateRefreshId === id) { this.privateRefreshId = -1; }
             if (event) { this.privateLoaded(id, event.url); }
@@ -6067,6 +6179,7 @@ struct PhoneBrowser {
         .onDisAppear(() => {
           if (this.privateRefreshId === id) { this.privateRefreshId = -1; }
           this.endPrivateFullscreen(id);
+          this.cancelPrivateRepost(id);
           this.mountedPrivatePages.delete(id);
           this.finishPrivateSession();
         })
@@ -6195,19 +6308,25 @@ struct PhoneBrowser {
     }.id('phoneTabScene').width('100%').height('100%')
   }
 
-  private selectionMenuBelow(model: SiteDialogModel): boolean {
-    if (!this.surfaceBounds) { return false; }
+  private selectionPlacement(model?: SiteDialogModel): SelectionMenuPlacement {
     const ui = this.getUIContext();
-    const spaceAbove = ui.px2vp(this.surfaceBounds.height) * (model.anchorTop ?? 50) / 100;
-    const toolbar = this.pageFullscreen || this.toolbarAtBottom() ? 0 : 56;
-    const menuHeight = ui.px2vp(ui.fp2px(selectionButtonHeight)) + 2 * selectionMenuPadding;
-    return spaceAbove < toolbar + menuHeight + selectionMenuGap;
-  }
-
-  private selectionAnchorY(model: SiteDialogModel): Length {
-    const percent = this.selectionMenuBelow(model) ? model.anchorBottom ?? 50 : model.anchorTop ?? 50;
-    return this.surfaceBounds ? this.toolbarTop() + this.getUIContext().px2vp(this.surfaceBounds.height) * percent / 100 :
-      percent + '%';
+    const origin = this.toolbarTop();
+    const bottomBar = this.toolbarAtBottom();
+    const top = origin + (this.pageFullscreen || bottomBar ? 0 : 56);
+    const bottom = this.windowHeight - Math.max(ui.px2vp(this.keyboardHeight),
+      this.pageFullscreen ? 0 : this.bottomInset + (bottomBar ? 56 : 0));
+    const menuHeight = Math.max(selectionButtonHeight, ui.px2vp(ui.fp2px(selectionButtonHeight))) +
+      2 * selectionMenuPadding;
+    // ArkWeb owns the first row. Its expanded menu only has a touch point.
+    let start = this.privateSelectionY - selectionAnchorLineHeight / 2;
+    let end = this.privateSelectionY + selectionAnchorLineHeight / 2;
+    if (model) {
+      const height = this.surfaceBounds ? ui.px2vp(this.surfaceBounds.height) : this.windowHeight - origin;
+      start = origin + height * (model.anchorTop ?? 50) / 100;
+      // Chromium already includes the selection handles in anchorBottom.
+      end = origin + height * (model.anchorBottom ?? model.anchorTop ?? 50) / 100;
+    }
+    return selectionMenuPlacement(start, end, top, bottom, menuHeight);
   }
 
   private runSelectionAction(id: number, action: string, text: string): void {
@@ -6361,11 +6480,52 @@ struct PhoneBrowser {
   }
 
   @Builder
-  passwordAccessory(model: SiteDialogModel) {
+  fillingAccessory(model: SiteDialogModel) {
     Stack({ alignContent: Alignment.Bottom }) {
       Row({ space: 4 }) {
         Scroll() {
           Row({ space: 8 }) {
+            if (model.kind === 'generatePassword') {
+              Button({ type: ButtonType.Capsule }) {
+                Row({space:8}) {
+                  Image($r('app.media.phone_password_key')).width(20).height(20).fillColor(this.colors.accent)
+                  Text(model.title).fontSize(14).fontColor(this.colors.ink).maxLines(2)
+                    .constraintSize({maxWidth:210}).textOverflow({overflow:TextOverflow.Ellipsis})
+                }
+              }.id('phoneGeneratePassword').height(48).padding({left:14,right:16})
+                .border({width:1,color:this.colors.outline}).backgroundColor(this.colors.page)
+                .focusable(false).focusOnTouch(false)
+                .onClick(() => {
+                  if (this.fillingBar?.id === model.id && this.canOfferAccessory(model) &&
+                      !this.sitePromptId && this.keyboardHeight > 0 && !this.keyboardHiding) {
+                    this.finishSiteDialog(model.id, 'generate');
+                  }
+                })
+            }
+            ForEach(model.rows ?? [], (row: PhoneAutofillRow, index: number) => {
+              Button({type:ButtonType.Capsule}) {
+                Row({space:8}) {
+                  if (row.kind === 'card' || row.kind === 'iban') {
+                    Image($r('app.media.phone_autofill_card')).width(22).height(22).fillColor(this.colors.accent)
+                  } else if (row.kind === 'generation') {
+                    Image($r('app.media.phone_password_key')).width(20).height(20).fillColor(this.colors.accent)
+                  } else if (row.kind === 'address') {
+                    Image($r('app.media.phone_permission_location')).width(20).height(20).fillColor(this.colors.accent)
+                  }
+                  Column() {
+                    Text(row.title).fontSize(14).lineHeight(18).fontColor(this.colors.ink).maxLines(1)
+                      .constraintSize({ maxWidth: 204 }).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (row.subtitle) {
+                      Text(row.subtitle).fontSize(12).lineHeight(16).fontColor(this.colors.subtle).maxLines(1)
+                        .constraintSize({ maxWidth: 204 }).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                  }.alignItems(HorizontalAlign.Start)
+                }
+              }.id('phoneAutofillRow' + index).height(48).padding({left:14,right:16})
+                .border({width:1,color:this.colors.outline}).backgroundColor(this.colors.page)
+                .focusable(false).focusOnTouch(false)
+                .onClick(() => this.autofillEvent(model, String(index)))
+            }, (_row: PhoneAutofillRow, index: number) => model.id + ':form:' + index)
             ForEach(model.accounts ?? [], (name: string, index: number) => {
               Button({type:ButtonType.Capsule}) {
                 Row({space:8}) {
@@ -6381,10 +6541,28 @@ struct PhoneBrowser {
                 .focusable(false).focusOnTouch(false)
                 .onClick(() => this.finishSiteDialog(model.id, String(index)))
             }, (_name: string, index: number) => model.id + ':' + index)
+            ForEach(model.passkeys ?? [], (name: string, index: number) => {
+              Button({type:ButtonType.Capsule}) {
+                Row({space:8}) {
+                  Image($r('app.media.phone_password_key')).width(20).height(20).fillColor(this.colors.accent)
+                  Column() {
+                    Text(name || $r('app.string.phone_passkey_another_device')).fontSize(14).lineHeight(18)
+                      .fontColor(this.colors.ink).maxLines(name ? 1 : 2).constraintSize({maxWidth:178})
+                      .textOverflow({overflow:TextOverflow.Ellipsis})
+                    if (name) {
+                      Text($r('app.string.phone_passkey')).fontSize(12).lineHeight(16).fontColor(this.colors.subtle)
+                    }
+                  }.alignItems(HorizontalAlign.Start)
+                }
+              }.id('phonePasskey' + index).height(48).padding({left:14,right:16})
+                .border({width:1,color:this.colors.outline}).backgroundColor(this.colors.page)
+                .focusable(false).focusOnTouch(false)
+                .onClick(() => this.finishSiteDialog(model.id, 'passkey:' + index))
+            }, (_name: string, index: number) => model.id + ':key:' + index)
           }.padding({ left: 12, right: 4 })
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
-        if (deviceInfo.sdkApiVersion >= 26) {
-          if (model.accounts?.length) {
+        if (model.hasLoginForm && deviceInfo.sdkApiVersion >= 26) {
+          if (model.accounts?.length || model.passkeys?.length) {
             Button({type:ButtonType.Circle}) {
               Image($r('app.media.phone_password_key')).width(24).height(24).fillColor(this.colors.subtle)
             }.id('phoneSystemVault').accessibilityText('从密码保险箱填充').width(48).height(48)
@@ -6399,10 +6577,16 @@ struct PhoneBrowser {
           }
         }
         Button('×', { type: ButtonType.Circle }).width(44).height(44).fontSize(21)
-          .id('phonePasswordDismiss').accessibilityText('关闭密码建议').fontColor(this.colors.subtle).backgroundColor(Color.Transparent)
+          .id(model.kind === 'autofillBar' ? 'phoneAutofillDismiss' : 'phonePasswordDismiss')
+          .accessibilityText(model.kind === 'autofillBar' ? '关闭填充建议' : '关闭密码建议')
+          .fontColor(this.colors.subtle).backgroundColor(Color.Transparent)
           .focusable(false).focusOnTouch(false)
           .onClick(() => this.finishSiteDialog(model.id, 'dismiss'))
-      }.id('phonePasswordBar').width('100%').height(64).backgroundColor(this.colors.page)
+      }.id(model.kind === 'autofillBar' ? 'phoneAutofillBar' : 'phonePasswordBar')
+        .width('100%').height(64).backgroundColor(this.colors.page)
+        .onVisibleAreaChange([0.01], (visible: boolean) => {
+          if (visible && model.kind === 'autofillBar') { this.autofillEvent(model, 'visible'); }
+        })
         .shadow(ShadowStyle.OUTER_DEFAULT_XS)
         .margin({ bottom: Math.max(this.getUIContext().px2vp(this.keyboardHeight),
           this.bottomInset + (this.toolbarAtBottom() ? 56 : 0)) })
@@ -6434,7 +6618,8 @@ struct PhoneBrowser {
           answer: () => this.clearPrivateSelection(),
           share: (text: string) => { this.clearPrivateSelection(); this.shareSelection(text); },
           search: (text: string) => this.searchPrivateSelection(this.activePrivate, text) })
-          .width(24).position({x: Math.max(0, this.privateSelectionX - 12), y: this.privateSelectionY})
+          .width(24).position({x: Math.max(0, this.privateSelectionX - 12),
+            y: this.selectionPlacement().center - selectionAnchorHeight / 2})
       }
       if (this.selectionMenu && !this.menuOpen && !this.library && !this.editing && !this.tabSheet) {
         if (deviceInfo.sdkApiVersion >= 23 && this.surfaceBounds) {
@@ -6446,16 +6631,16 @@ struct PhoneBrowser {
               search: (text: string) => this.runSelectionAction(Math.floor(key / 2), 'search', text) })
               .width(Math.max(8, this.getUIContext().px2vp(this.surfaceBounds!.width) * (this.selectionMenu!.anchorWidth || 0) / 100))
               .position({ x: Math.max(0, (this.selectionMenu!.anchorX || 0) - (this.selectionMenu!.anchorWidth || 0) / 2) + '%',
-                y: this.toolbarTop() + this.getUIContext().px2vp(this.surfaceBounds!.height) * (this.selectionMenu!.anchorTop || 0) / 100 })
+                y: this.selectionPlacement(this.selectionMenu).center - selectionAnchorHeight / 2 })
           }, (key: number) => key.toString())
         } else {
         Column().width(1).height(1).accessibilityLevel('no')
           .position({ x: (this.selectionMenu.anchorX ?? 50) + '%',
-            y: this.selectionAnchorY(this.selectionMenu) })
+            y: this.selectionPlacement(this.selectionMenu).edge })
           .bindPopup(true, { builder: this.selectionActions, enableArrow: false, autoCancel: false,
             focusable: false, mask: false,
-            placement: this.selectionMenuBelow(this.selectionMenu) ? Placement.Bottom : Placement.Top,
-            targetSpace: selectionMenuGap })
+            placement: this.selectionPlacement(this.selectionMenu).below ? Placement.Bottom : Placement.Top,
+            targetSpace: SELECTION_MENU_GAP })
         }
       }
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.bookmarkSheet, this.savedBookmarkSheet(), {
@@ -6491,11 +6676,11 @@ struct PhoneBrowser {
             else { this.beginSignin(this.selectedSigninAccount().key); }
           }, secondary:() => this.endSignin(), terms:() => this.beginSignin('', true)})
       }
-      if (this.keyboardHeight > 0 && this.passwordBar && this.canOfferPasswords(this.passwordBar)) {
+      if (this.keyboardHeight > 0 && this.fillingBar && this.canOfferAccessory(this.fillingBar)) {
         // ArkUI can retain the old event closures when a fresh offer replaces
         // the previous one in the same frame. Key buttons to the native request.
-        ForEach([this.passwordBar], (offer: SiteDialogModel) => {
-          this.passwordAccessory(offer)
+        ForEach([this.fillingBar], (offer: SiteDialogModel) => {
+          this.fillingAccessory(offer)
         }, (offer: SiteDialogModel) => String(offer.id))
       }
       // The page extends below the navigation indicator. Keep the same

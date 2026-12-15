@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>嵌套滚动测试</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui }
+  body { margin: 0; height: 361vh }
+  dialog {
+    position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+    overflow: auto; margin: 0; padding: 0; border: 0; background: #010409; color: #dee4ea;
+  }
+  section {
+    box-sizing: border-box; height: calc(100% + 6px); padding: 12px 18px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  nav { display: flex; gap: 4px }
+  button { flex: 1; min-height: 44px; border: 0; border-radius: 8px }
+  [aria-pressed=true] { background: #0969da; color: white }
+  output { color: #74dfbd; font-variant-numeric: tabular-nums }
+  hr { width: 100%; margin: 0; border: solid #30363d; border-width: 1px 0 0 }
+</style>
+<dialog id="panel">
+  <section>
+    <nav>
+      <button id="auto">默认</button>
+      <button id="contain">禁止传递</button>
+      <button id="lock">锁定背景</button>
+      <button id="modal">模态弹窗</button>
+    </nav>
+    <output></output>
+    <div>向上滑动一次，菜单应滚到底。松手后再向上滑一次，观察背景滚动量。</div>
+    <hr><hr><hr><hr><hr>
+    <div>禁止传递和锁定背景时，背景滚动量应保持为零。</div>
+  </section>
+</dialog>
+<script>
+  history.scrollRestoration = 'manual';
+  const panel = document.querySelector('dialog');
+  const statusLine = document.querySelector('output');
+  const buttons = document.querySelectorAll('button');
+  let start = 0;
+  function update() {
+    statusLine.textContent = `菜单 ${panel.scrollTop.toFixed(1)} px　背景 ${(scrollY - start).toFixed(1)} px`;
+  }
+  function select(mode) {
+    if (panel.open) panel.close();
+    document.documentElement.style.overflow = mode === 'lock' ? 'hidden' : '';
+    panel.style.overscrollBehaviorY = mode === 'contain' ? 'contain' : 'auto';
+    if (mode === 'modal') panel.showModal();
+    else panel.show();
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.id === mode));
+    panel.scrollTop = 0;
+    scrollTo(0, innerHeight / 2);
+    start = scrollY;
+    update();
+  }
+  for (const button of buttons) button.onclick = () => select(button.id);
+  for (const target of [window, panel]) target.addEventListener('scroll', update);
+  select('auto');
+</script>
+</html>

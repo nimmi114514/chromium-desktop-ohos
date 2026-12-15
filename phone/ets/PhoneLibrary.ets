@@ -1,3 +1,4 @@
+import { internalAddressLabel } from './PhoneLayout';
 import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, PhoneEdgeStretch } from './PhoneMotion';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
@@ -354,6 +355,7 @@ struct PhoneLibraryPage {
   }
 
   private host(url: string): string {
+    if (/^(chrome|about):/i.test(url)) { return internalAddressLabel(url); }
     return url.replace(/^https?:\/\//i, '').split('/')[0];
   }
 

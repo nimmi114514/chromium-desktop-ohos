@@ -50,7 +50,7 @@ export interface TabletLocation {
 export function tabletLocation(value: string): TabletLocation {
   const parts = /^(https?:\/\/)([^/?#]+)(.*)$/i.exec(value);
   if (!parts) {
-    return {origin: nativeTabScene(value, false) ? value.slice(0, -1) : value, rest: ''};
+    return {origin: internalAddressLabel(value), rest: ''};
   }
   const authority = parts[2].slice(parts[2].lastIndexOf('@') + 1);
   const origin = authority.replace(/^www\.(?=[^.]+\.)/i, '');
@@ -61,6 +61,24 @@ export function tabletLocation(value: string): TabletLocation {
 export function tabColumns(tablet: boolean, width: number): string {
   if (width < 600) { return '1fr 1fr'; }
   return tablet && width >= 800 ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr';
+}
+
+export interface TabBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+// The grid can lay out an off-screen row before scrollToIndex takes effect.
+// In a short window the thumbnail may itself be taller than the viewport.
+export function tabTargetVisible(top: number, height: number, gridTop: number, gridHeight: number): boolean {
+  const visible = Math.min(top + height, gridTop + gridHeight) - Math.max(top, gridTop);
+  return height > 0 && gridHeight > 0 && visible > 0 && visible >= Math.min(height, gridHeight) - 1;
+}
+
+export function sameTabBounds(a?: TabBounds, b?: TabBounds): boolean {
+  return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 // StripLayoutUtils counts the two overlapping curved ends in the tab width.
@@ -136,6 +154,62 @@ export function nativePageInset(width: number, recent: boolean): number {
   return width < WIDE_CONTENT_WIDTH ? 0 : Math.max(16, (width - WIDE_CONTENT_WIDTH) / 2);
 }
 
+export function internalAddressLabel(value: string): string {
+  return /^chrome:\/\/[^/?#]+\/$/i.test(value) ? value.slice(0, -1) : value;
+}
+
+// Only rewrite destinations implemented by ArkUI. Keep other omnibox input
+// intact for Chromium, including mixed-case paths and flag fragments.
+export function nativeAddress(input: string): string {
+  const parts = /^(?:chrome|about):\/{0,2}([a-z-]+)([/?#].*)?$/i.exec(input);
+  if (!parts) { return ''; }
+  const host = parts[1].toLowerCase();
+  switch (host) {
+    case 'new-tab-page':
+    case 'newtab': return 'about:blank#newtab';
+    case 'help': return 'chrome://settings/help';
+    case 'settings': return 'chrome://settings' + (parts[2] || '/');
+    case 'history':
+    case 'bookmarks':
+    case 'downloads':
+    case 'recent-tabs': return 'chrome://' + host + '/';
+    default: return '';
+  }
+}
+
+export function settingsAddressPage(url: string): string {
+  const path = url.split(/[?#]/)[0].toLowerCase().replace(/\/$/, '').slice('chrome://settings'.length);
+  switch (path) {
+    case '': return '';
+    case '/people':
+    case '/syncsetup':
+    case '/syncsetup/advanced': return '账号';
+    case '/googleservices': return 'Google 服务';
+    case '/search':
+    case '/searchengines': return '搜索引擎';
+    case '/appearance': return '外观';
+    case '/accessibility': return '无障碍';
+    case '/privacy': return '隐私与安全';
+    case '/privacyguide': return '隐私指南';
+    case '/security': return '安全浏览';
+    case '/safetycheck':
+    case '/safetyhub': return '安全检查';
+    case '/cookies':
+    case '/trackingprotection': return '第三方 Cookie';
+    case '/content': return '网站设置';
+    case '/content/all': return '所有网站';
+    case '/clearbrowserdata': return '删除浏览数据';
+    case '/languages': return '语言';
+    case '/downloads': return '下载内容';
+    case '/autofill': return '自动填充和密码';
+    case '/passwords': return 'Google 密码管理工具';
+    case '/payments': return '支付方式';
+    case '/addresses': return '联系信息';
+    case '/help': return '关于 Chromium';
+    default: return 'unsupported';
+  }
+}
+
 // Only native pages supported by the mobile UI may be mounted in a tab.
 // SettingsActivity, quick delete, help and bookmark editing have their own hosts.
 export function nativeTabScene(url: string, incognito: boolean): string {
@@ -200,4 +274,26 @@ export function twoColumnFeed(tablet: boolean, width: number): boolean {
 export function homeHeaderAlpha(scrollY: number, searchTop: number, strip: number): number {
   const progress = (scrollY - searchTop + strip + 60) / 64;
   return Math.min(1, Math.max(0, 1 - 2.5 * progress));
+}
+
+// Match Android's floating_toolbar_vertical_margin in density-independent units.
+export const SELECTION_MENU_GAP = 8;
+
+export interface SelectionMenuPlacement {
+  below: boolean;
+  edge: number;
+  center: number;
+}
+
+// The clipped Text anchors the centre of ArkUI's system menu. A bound popup
+// uses the selection edge and adds its own spacing. All coordinates are vp.
+export function selectionMenuPlacement(start: number, end: number, visibleTop: number, visibleBottom: number,
+  height: number): SelectionMenuPlacement {
+  const above = start - visibleTop;
+  const below = above < height + SELECTION_MENU_GAP && visibleBottom - end > above;
+  const edge = below ? end : start;
+  const desired = edge + (below ? 1 : -1) * (SELECTION_MENU_GAP + height / 2);
+  const half = Math.min(height, Math.max(0, visibleBottom - visibleTop)) / 2;
+  const center = Math.max(visibleTop + half, Math.min(desired, visibleBottom - half));
+  return {below, edge, center};
 }

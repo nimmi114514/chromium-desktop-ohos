@@ -116,6 +116,28 @@ test('window width controls strip, overview and settings independently', () => {
   }
 });
 
+test('overview waits for the last row to scroll into the grid before shrinking', () => {
+  const before = { x: 577, y: 2054, width: 441, height: 519 };
+  const after = { ...before, y: 1776 };
+  assert.equal(layout.tabTargetVisible(before.y, before.height, 470, 1974), false);
+  assert.equal(layout.tabTargetVisible(after.y, after.height, 470, 1974), true);
+  assert.equal(layout.sameTabBounds(before, after), false);
+  assert.equal(layout.sameTabBounds(after, { ...after }), true);
+  assert.equal(layout.sameTabBounds(after, { ...after, x: 62 }), false);
+  assert.equal(layout.sameTabBounds(after, { ...after, width: 486 }), false);
+  assert.equal(layout.sameTabBounds(undefined, undefined), false);
+});
+
+test('overview checks grid clipping in window coordinates, including short windows', () => {
+  assert.equal(layout.tabTargetVisible(120, 210, 140, 700), false);
+  assert.equal(layout.tabTargetVisible(140, 210, 140, 700), true);
+  assert.equal(layout.tabTargetVisible(630.5, 210, 140, 700), true);
+  assert.equal(layout.tabTargetVisible(720, 210, 140, 700), false);
+  assert.equal(layout.tabTargetVisible(120, 320, 140, 230), true);
+  assert.equal(layout.tabTargetVisible(140, 320, 140, 0), false);
+  assert.equal(layout.tabTargetVisible(140, 0, 140, 230), false);
+});
+
 test('crowded strips scroll instead of shrinking selected tabs below their controls', () => {
   assert.equal(layout.stripTabWidth(600, 1), 237);
   assert.equal(layout.stripTabWidth(600, 4), 150);
@@ -181,4 +203,87 @@ test('focused address bar is full width only on phones and narrow windows', () =
       assert(panel.left >= 0 && panel.width + panel.left <= w);
     }
   }
+});
+
+test('internal locations keep their scheme, page name and fragment on both toolbars', () => {
+  for (const [url, display] of [
+    ['chrome://version/', 'chrome://version'],
+    ['chrome://flags/#enable-test', 'chrome://flags/#enable-test'],
+    ['chrome://settings/appearance', 'chrome://settings/appearance'],
+    ['chrome://history/', 'chrome://history'],
+    ['about:blank', 'about:blank']
+  ]) {
+    assert.equal(layout.internalAddressLabel(url), display);
+    assert.deepEqual(layout.tabletLocation(url), {origin: display, rest: ''});
+  }
+});
+
+test('only native pages bypass the engine address classifier', () => {
+  for (const [url, expected] of [
+    ['about:settings/privacy', 'chrome://settings/privacy'],
+    ['CHROME://History', 'chrome://history/'],
+    ['chrome:bookmarks', 'chrome://bookmarks/'],
+    ['chrome://downloads/', 'chrome://downloads/'],
+    ['chrome://recent-tabs', 'chrome://recent-tabs/'],
+    ['chrome://newtab', 'about:blank#newtab'],
+    ['chrome://new-tab-page/?source=test', 'about:blank#newtab'],
+    ['chrome://help', 'chrome://settings/help']
+  ]) {
+    assert.equal(layout.nativeAddress(url), expected);
+  }
+  for (const url of ['chrome://flags/#enable-test', 'chrome://version', 'chrome://gpu', 'about:blank',
+    'about:version', 'chrome://not-installed', 'chrome://history@example.org', 'chrome-untrusted://settings',
+    'https://example.org/?next=chrome://settings', 'chrome://settings.evil', 'chrome://settings:999']) {
+    assert.equal(layout.nativeAddress(url), '');
+  }
+});
+
+test('settings deep links use mobile panes and distinguish unknown paths from the root', () => {
+  for (const [path, expected] of [['', ''], ['/', ''], ['/privacy/', '隐私与安全'],
+    ['/languages?from=menu', '语言'], ['/siteTesting', 'unsupported'],
+    ['/syncSetup/advanced', '账号'], ['/content/all#sites', '所有网站'],
+    ['/clearBrowserData', '删除浏览数据'], ['/help', '关于 Chromium']]) {
+    assert.equal(layout.settingsAddressPage(layout.nativeAddress('chrome://settings' + path)), expected);
+  }
+});
+
+test('the native menu clears the selected line and the popup keeps its original edge', () => {
+  // Measured 125 px menu on the 3.125 px/vp phone. Its centre was at the
+  // first line of the selection instead of above it.
+  const scale = 3.125;
+  const start = 1361 / scale;
+  const end = 1536 / scale;
+  const menu = layout.selectionMenuPlacement(start, end, 296 / scale, 760, 40);
+  assert.equal(menu.below, false);
+  assert.equal(menu.edge, start);
+  assert.equal(Math.round((menu.center + 20) * scale), 1336);
+  assert.equal(start - (menu.center + 20), 8);
+});
+
+test('the gap scales with display density without growing with text size', () => {
+  for (const density of [1, 1.5, 2, 2.625, 3.125, 4]) {
+    const viewport = 1600 / density;
+    const start = 900 / density;
+    const end = 340 / density;
+    for (const height of [40, 47, 54, 68]) {
+      const above = layout.selectionMenuPlacement(start, start + 40, 80, viewport, height);
+      const below = layout.selectionMenuPlacement(48, end, 40, viewport, height);
+      assert.equal(900 - Math.round((above.center + height / 2) * density), 8 * density);
+      assert.equal(Math.round((below.center - height / 2) * density) - 340, 8 * density);
+    }
+  }
+});
+
+test('selection placement respects the toolbar, handles, font scaling and visible space', () => {
+  // The bottom includes the handles, even for a multiline selection.
+  assert.deepEqual(layout.selectionMenuPlacement(145, 219, 125, 640, 54),
+    {below:true, edge:219, center:254});
+  // Exact fit above the selection. A lower toolbar or keyboard limits space below.
+  assert.deepEqual(layout.selectionMenuPlacement(88, 198, 40, 213, 40),
+    {below:false, edge:88, center:60});
+  // Both spaces are tight. Give up some margin before overlapping text.
+  assert.deepEqual(layout.selectionMenuPlacement(85, 130, 40, 149, 40),
+    {below:false, edge:85, center:60});
+  assert.deepEqual(layout.selectionMenuPlacement(2, 70, 0, 114, 40),
+    {below:true, edge:70, center:94});
 });
