@@ -25,6 +25,7 @@ export interface WallpaperColors {
 }
 
 export interface WallpaperPalette {
+  sampled?: boolean;
   source: string;
   colors: WallpaperColors;
 }
@@ -36,11 +37,33 @@ function validTints(tints: ThemeTints): boolean {
     .every((value: string) => typeof value === 'string' && /^#[\dA-Fa-f]{6}$/.test(value));
 }
 
+export function validWallpaperColors(colors?: WallpaperColors): boolean {
+  return !!colors && validTints(colors.light) && validTints(colors.dark);
+}
+
+interface WallpaperSize {
+  width: number;
+  height: number;
+}
+
+export function wallpaperSampleSize(width: number, height: number): WallpaperSize {
+  if (width <= 0 || height <= 0) { throw new Error('Invalid wallpaper size'); }
+  const ratio = Math.min(1, 96 / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)) };
+}
+
+export function wallpaperThumbnail(source: string): string {
+  // Keep the original image and its aspect ratio. The gallery previews use a
+  // different crop. Leave unknown and signed URLs to the on-screen fallback.
+  const match = /^(https:\/\/(?:[a-z0-9-]+\.)*googleusercontent\.com\/[^?#=\s]+)(?:=(?:s\d+|w\d+-h\d+)(?:-[a-z0-9]+)*)?$/i.exec(source);
+  return match ? match[1] + '=s96-k-no-nd' : '';
+}
+
 export function restorePalette(saved: string, source: string): WallpaperPalette | undefined {
   if (!source || !saved) { return undefined; }
   try {
     const palette = JSON.parse(saved) as WallpaperPalette;
-    if (palette.source === source && validTints(palette.colors.light) && validTints(palette.colors.dark)) {
+    if (palette.source === source && validWallpaperColors(palette.colors)) {
       return palette;
     }
   } catch {}
@@ -56,9 +79,10 @@ export function privateTheme(privateMode: boolean, hub: boolean, hubPrivate: boo
 }
 
 export function themeTints(palette: WallpaperPalette | undefined, source: string,
-    dark: boolean, incognito: boolean): ThemeTints | undefined {
-  if (incognito || !source || palette?.source !== source) { return undefined; }
-  return dark ? palette.colors.dark : palette.colors.light;
+    dark: boolean, incognito: boolean, whileReplacing?: WallpaperColors): ThemeTints | undefined {
+  if (incognito || !source) { return undefined; }
+  const colors = palette?.source === source ? palette.colors : whileReplacing;
+  return dark ? colors?.dark : colors?.light;
 }
 
 // A late decode or native reply for a replaced wallpaper must not repaint the
@@ -110,6 +134,7 @@ export function packedWallpaper(bytes: Uint8Array, width: number, height: number
 // window layouts and their dialogs use these same semantic Material roles.
 export class PhoneColors {
   toolbar: ResourceColor;
+  tabStrip: ResourceColor;
   page: ResourceColor;
   field: ResourceColor;
   ink: ResourceColor;
@@ -152,7 +177,10 @@ export class PhoneColors {
     }
     this.toolbar = tints?.toolbar ?? $r('app.color.phone_toolbar');
     this.page = tints?.toolbar ?? $r('app.color.phone_page');
+    // Android TabUiThemeUtil uses SurfaceContainerHighest behind the tabs.
+    // The omnibox uses SurfaceContainerHigh by day and Highest at night.
     this.field = tints?.field ?? $r('app.color.phone_field');
+    this.tabStrip = tints?.surfaceHighest ?? this.field;
     this.ink = tints?.ink ?? $r('app.color.phone_ink');
     this.subtle = tints?.subtle ?? $r('app.color.phone_subtle');
     this.selected = tints?.accent ?? $r('app.color.phone_selected');

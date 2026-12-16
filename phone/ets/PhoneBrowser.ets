@@ -1,5 +1,6 @@
-import { PhoneColors, packedWallpaper, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, WallpaperColors, WallpaperPalette,
-  WallpaperRequest } from './PhoneThemeColors';
+import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
+  WallpaperColors, WallpaperPalette, WallpaperRequest } from './PhoneThemeColors';
+import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
 import { PhoneSites, PhonePrivacy, PhoneRuleList, PhoneSafety } from './PhonePrivacy';
 import { SiteData, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
@@ -454,6 +455,9 @@ struct PhoneBrowser {
   @State @Watch('syncBarColors') wallpaperPalette: WallpaperPalette | undefined = undefined;
   private lastTints?: ThemeTints;
   private paletteRequest: WallpaperRequest = new WallpaperRequest();
+  private previousWallpaperColors?: WallpaperColors;
+  private paletteTimer: number = -1;
+  private paletteRetries: number = 0;
   @State private mountingEngine: boolean = false;
   @State private awaitingRestore: boolean = true;
   private earlyNavigation: string = '';
@@ -790,6 +794,7 @@ struct PhoneBrowser {
       try { this.homeTheme = JSON.parse(this.savedBackdrop) as HomeTheme; } catch { this.savedBackdrop = ''; }
     }
     this.wallpaperPalette = restorePalette(this.savedPalette, this.activeThemeSource());
+    if (this.wallpaperPalette) { console.info('PhonePalette restored'); }
     if (!this.welcomeDone) { this.signinStage = 'welcome'; this.signinOrigin = 'welcome'; }
     // This is the same unbranded default tile list packaged by Chromium for Android.
     try {
@@ -932,14 +937,7 @@ struct PhoneBrowser {
         return;
       }
       if (state.paletteRequest !== undefined) {
-        const source = this.activeThemeSource();
-        if (this.paletteRequest.matches(state.paletteRequest, source) &&
-            state.wallpaperColors?.light && state.wallpaperColors.dark) {
-          const palette: WallpaperPalette = { source, colors: state.wallpaperColors };
-          this.wallpaperPalette = palette;
-          this.savedPalette = JSON.stringify(palette);
-        }
-        this.paletteRequest.finish(state.paletteRequest);
+        this.receivePalette(state.paletteRequest, state.wallpaperColors);
         return;
       }
       if (state.browserColorScheme !== undefined) {
@@ -957,7 +955,9 @@ struct PhoneBrowser {
       if (state.phoneTheme !== undefined) {
         const theme = state.phoneTheme;
         if (theme.daily) { theme.refreshAfter = Date.now() + 86400000; }
-        if (theme.url !== this.homeTheme.url || this.backgroundName) { this.resetWallpaperColors(); }
+        if (theme.url !== this.homeTheme.url || this.backgroundName) {
+          this.resetWallpaperColors(!!theme.url);
+        }
         this.homeTheme = theme;
         this.savedBackdrop = JSON.stringify(theme);
         if (this.homeTheme.url) {
@@ -966,6 +966,7 @@ struct PhoneBrowser {
           this.nextColor = 0;
         }
         this.pendingDaily = false;
+        this.ensureThemeColors();
         return;
       }
       if (state.discoverRequest !== undefined) {
@@ -1207,10 +1208,7 @@ struct PhoneBrowser {
       this.regularState = state;
       const firstTabs = !this.regularTabs.length && state.tabs.length > 0;
       this.regularTabs = state.tabs;
-      if (firstTabs) {
-        this.requestPresetColors();
-        if (this.paintedWallpaper) { this.sampleWallpaper(this.paintedWallpaper); }
-      }
+      if (firstTabs) { this.ensureThemeColors(); }
       if (state.regularModelReady) {
         const keys = new Set<string>(state.pendingPreviews || []);
         state.tabs.forEach((tab: PhoneTab) => { if (tab.previewKey) { keys.add(tab.previewKey); } });
@@ -1677,8 +1675,8 @@ struct PhoneBrowser {
   }
 
   private syncTheme(): void {
-    const tints = this.wallpaperPalette ?
-      themeTints(this.wallpaperPalette, this.activeThemeSource(), this.darkArtwork(), this.usesPrivateTheme()) : undefined;
+    const tints = themeTints(this.wallpaperPalette, this.activeThemeSource(), this.darkArtwork(),
+      this.usesPrivateTheme(), this.previousWallpaperColors);
     if (this.lastTints !== tints) {
       this.lastTints = tints;
       this.colors = new PhoneColors(tints, this.darkArtwork());
@@ -1741,8 +1739,8 @@ struct PhoneBrowser {
     if (this.activeId >= 0 && this.showStartPage && !this.privateMode) {
       this.send('engines');
       this.refreshHomeTheme();
-      if (this.paintedWallpaper) { this.sampleWallpaper(this.paintedWallpaper); }
     }
+    this.ensureThemeColors();
     this.syncBarColors();
     if (this.mountingEngine) { this.requestInitialState(); }
   }
@@ -1784,6 +1782,7 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.paletteTimer);
     this.paletteRequest.clear();
     this.setPageFullscreen(false);
     ++this.authEpoch;
@@ -3458,6 +3457,7 @@ struct PhoneBrowser {
       if (route === 'new' || this.activePrivate < 0) { this.newPrivatePage(); }
       else { this.presentPrivate(); }
     } else {
+      this.ensureThemeColors();
       this.requestProviderLogo();
       if (this.regularState) { this.presentRegular(this.regularState); }
       if (route === 'new') { this.send('new'); } else { this.send('state'); }
@@ -3534,15 +3534,71 @@ struct PhoneBrowser {
     }
   }
 
-  private requestPresetColors(): void {
-    const preset = PALETTES.find((item: Palette) => item.name === this.colorName);
-    if (!preset || this.homeWallpaperSource() || !this.widget || !this.regularTabs.length) { return; }
+  private resetWallpaperColors(replacing: boolean = false): void {
+    clearTimeout(this.paletteTimer);
+    this.paletteRequest.clear();
+    this.paletteRetries = 0;
+    // Retain the last good colors only as a visual fallback. Never cache
+    // them for the new source or let them suppress its sampling request.
+    this.previousWallpaperColors = replacing ? this.wallpaperPalette?.colors ?? this.previousWallpaperColors : undefined;
+    this.wallpaperPalette = undefined;
+    if (!replacing) { this.savedPalette = ''; }
+  }
+
+  private receivePalette(id: number, colors?: WallpaperColors): void {
     const source = this.activeThemeSource();
-    const resources = this.getUIContext().getHostContext()?.resourceManager;
-    if (!resources || this.wallpaperPalette?.source === source) { return; }
+    if (!this.paletteRequest.matches(id, source)) { return; }
+    if (!colors || !validWallpaperColors(colors)) {
+      this.retryPalette(id);
+      return;
+    }
+    clearTimeout(this.paletteTimer);
+    this.paletteRequest.finish(id);
+    this.paletteRetries = 0;
+    const palette: WallpaperPalette = { source, colors, sampled: true };
+    this.previousWallpaperColors = undefined;
+    this.wallpaperPalette = palette;
+    this.savedPalette = JSON.stringify(palette);
+    console.info('PhonePalette applied ' + (this.backgroundName ? 'photo' : this.homeTheme.url ? 'collection' : 'preset'));
+  }
+
+  private retryPalette(id: number): void {
+    const source = this.activeThemeSource();
+    if (!this.paletteRequest.matches(id, source)) { return; }
+    clearTimeout(this.paletteTimer);
+    this.paletteRequest.finish(id);
+    if (!this.pageVisible || this.privateMode || this.paletteRetries >= 2) { return; }
+    ++this.paletteRetries;
+    this.paletteTimer = setTimeout(() => {
+      if (source === this.activeThemeSource()) { this.ensureThemeColors(); }
+    }, this.paletteRetries === 1 ? 500 : 2500);
+  }
+
+  private async ensureThemeColors(): Promise<void> {
+    if (!this.widget || !this.regularTabs.length || this.privateMode || !this.pageVisible) { return; }
+    const source = this.activeThemeSource();
+    const wallpaper = this.homeWallpaperSource();
+    // Upgrade legacy component snapshots once. A restored web tab might never
+    // mount the new tab page, so don't wait for Image.onComplete.
+    if (!source || (this.wallpaperPalette?.source === source && (!wallpaper || this.wallpaperPalette.sampled))) {
+      return;
+    }
     const id = this.paletteRequest.start(source);
     if (!id) { return; }
+    clearTimeout(this.paletteTimer);
+    this.paletteTimer = setTimeout(() => this.retryPalette(id), 12000);
     try {
+      if (wallpaper) {
+        const pixels = await this.readWallpaper(wallpaper, id);
+        if (!this.paletteRequest.matches(id, this.activeThemeSource())) { return; }
+        const rgba = await new util.Base64Helper().encodeToString(pixels);
+        if (!this.paletteRequest.matches(id, this.activeThemeSource())) { return; }
+        this.send('themePalette', JSON.stringify({ id, rgba }));
+        return;
+      }
+      const preset = PALETTES.find((item: Palette) => item.name === this.colorName);
+      const resources = this.getUIContext().getHostContext()?.resourceManager;
+      if (!preset || !resources) { this.retryPalette(id); return; }
       // Android resolves the primary resource separately in day and night mode.
       const light = resources.getConfigurationSync();
       light.colorMode = resourceManager.ColorMode.LIGHT;
@@ -3551,48 +3607,36 @@ struct PhoneBrowser {
       dark.colorMode = resourceManager.ColorMode.DARK;
       const darkSeed = resources.getOverrideResourceManager(dark).getColorSync(preset.primary.id) & 0xFFFFFF;
       this.send('themePalette', JSON.stringify({ id, lightSeed, darkSeed }));
-    } catch { this.paletteRequest.finish(id); }
+    } catch {
+      this.retryPalette(id);
+    }
   }
 
-  private resetWallpaperColors(): void {
-    this.paletteRequest.clear();
-    this.wallpaperPalette = undefined;
-    this.savedPalette = '';
-  }
-
-  private async sampleWallpaper(source: string): Promise<void> {
-    // Only sample the wallpaper Image after its first successful paint. The
-    // gradient, web content, toolbar and any open sheet are separate siblings.
-    if (!source || source !== this.homeWallpaperSource() || this.privateMode ||
-        !this.widget || !this.regularTabs.length || this.wallpaperPalette?.source === source) { return; }
-    const id = this.paletteRequest.start(source);
-    if (!id) { return; }
-    let map: image.PixelMap | undefined;
+  private async readWallpaper(source: string, id: number): Promise<Uint8Array> {
     try {
+      if (this.backgroundName) {
+        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        return await samplePhoto(context.filesDir + '/' + this.backgroundName);
+      }
+      return await sampleBackdrop(source);
+    } catch {
+      // Offline, ArkUI may still have the full image cached. Capture just
+      // that node, with room for pixel rounding on fractional display scales.
+      if (!this.paletteRequest.matches(id, this.homeWallpaperSource()) ||
+          this.privateMode || this.paintedWallpaper !== source) {
+        throw new Error('Wallpaper not ready');
+      }
       const ui = this.getUIContext();
       const size = ui.getComponentUtils().getRectangleById('phoneWallpaperImage').size;
-      const scale = Math.min(1, 100 / Math.max(1, size.width, size.height));
-      map = await ui.getComponentSnapshot().get('phoneWallpaperImage', { scale, waitUntilRenderFinished: true });
-      if (!this.paletteRequest.matches(id, this.homeWallpaperSource())) { return; }
-      const info = map.getImageInfoSync();
-      if (info.pixelFormat !== image.PixelMapFormat.BGRA_8888 && info.pixelFormat !== image.PixelMapFormat.RGBA_8888) {
-        await map.convertPixelFormat(image.PixelMapFormat.RGBA_8888);
+      if (size.width <= 0 || size.height <= 0) { throw new Error('Wallpaper not laid out'); }
+      const scale = Math.min(1, 96 / Math.max(size.width, size.height));
+      const map = await ui.getComponentSnapshot().get('phoneWallpaperImage', { scale, waitUntilRenderFinished: true });
+      try {
+        return await wallpaperPixels(map);
+      } finally {
+        await map.release();
       }
-      const data = new ArrayBuffer(map.getPixelBytesNumber());
-      await map.readPixelsToBuffer(data);
-      const rgba = packedWallpaper(new Uint8Array(data), info.size.width, info.size.height,
-        map.getBytesNumberPerRow(), info.pixelFormat === image.PixelMapFormat.BGRA_8888);
-      const encoded = await new util.Base64Helper().encodeToString(rgba);
-      if (!this.privateMode && this.paletteRequest.matches(id, this.homeWallpaperSource())) {
-        this.send('themePalette', JSON.stringify({ id, rgba: encoded }));
-        return;
-      }
-    } catch {
-      // A layout change can discard this Image before the snapshot completes.
-    } finally {
-      map?.release();
     }
-    this.paletteRequest.finish(id);
   }
 
   @Builder
@@ -3602,7 +3646,7 @@ struct PhoneBrowser {
       .onComplete((event) => {
         if (event?.loadingStatus === 1 && source === this.homeWallpaperSource()) {
           this.paintedWallpaper = source;
-          this.sampleWallpaper(source);
+          this.ensureThemeColors();
         }
       })
       .onError(() => { if (this.paintedWallpaper === source) { this.paintedWallpaper = ''; } })
@@ -4539,10 +4583,11 @@ struct PhoneBrowser {
       const input = await fileIo.open(result.photoUris[0], fileIo.OpenMode.READ_ONLY);
       try { await fileIo.copyFile(input.fd, context.filesDir + '/' + name); } finally { await fileIo.close(input); }
       const previous = this.backgroundName;
-      this.clearBackdrop();
+      this.clearBackdrop(true);
       this.colorName = '';
       this.nextColor = 0;
       this.backgroundName = name;
+      this.ensureThemeColors();
       await this.removeHomeBackground(previous);
     } catch {
       if (name) {
@@ -4580,7 +4625,7 @@ struct PhoneBrowser {
     this.clearBackdrop();
     this.clearLocalImage();
     this.colorName = name;
-    this.requestPresetColors();
+    this.ensureThemeColors();
     this.nextColor = daily ? Date.now() + 86400000 : 0;
   }
 
@@ -4598,8 +4643,8 @@ struct PhoneBrowser {
     }
   }
 
-  private clearBackdrop(): void {
-    this.resetWallpaperColors();
+  private clearBackdrop(replacing: boolean = false): void {
+    this.resetWallpaperColors(replacing);
     ++this.backdropRequest;
     this.pendingDaily = false;
     this.homeTheme = {};
@@ -6263,7 +6308,7 @@ struct PhoneBrowser {
               moveTab: (from: number, to: number) => this.moveStripTab(from, to),
               addTab: () => this.switchMode(this.privateMode), toggleModel: () => this.changeModel(!this.privateMode, 'page') })
           }.width('100%').padding({top: this.topInset})
-            .backgroundColor(this.colors.field)
+            .backgroundColor(this.colors.tabStrip)
         }
         if (this.translationPhase && !this.passwordNotice && !this.pageActionMessage && this.currentUrl && !this.privateMode && !this.editing && !this.finding) { this.translationMessage() }
         if (this.loadProgress >= 0 && !this.showStartPage && !this.editing && !this.tabSheet && !this.finding) {
