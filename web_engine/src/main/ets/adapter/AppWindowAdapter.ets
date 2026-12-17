@@ -192,20 +192,16 @@ export class AppWindowAdapter extends BaseAdapter {
       return;
     }
 
-    // Hide the status bar and the bottom navigation indicator for every tablet
-    // window form, including the free multi-window mode. PC desktop is excluded
-    // inside the ability implementation because it has no navigation indicator
-    // and the related Window APIs are no-ops there. The Window APIs only take
-    // effect once the window is full-screen/maximized, so the state is declared
-    // before maximize() and asserted again after the transition finishes.
+    // Keep the explicit request separate from ordinary window maximization.
     this.abilityManager.getProxy(id)?.updateAvoidAreaStatus(true);
 
     let presentation = deviceInfo.sdkApiVersion >= 14 ?
       window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER :
       window.MaximizePresentation.ENTER_IMMERSIVE;
     windowClass.maximize(presentation).then(() => {
-      this.abilityManager.getProxy(id)?.updateAvoidAreaStatus(true);
+      this.abilityManager.getProxy(id)?.syncSystemBarWithWindowStatus();
     }).catch((err: BusinessError) => {
+      this.abilityManager.getProxy(id)?.updateAvoidAreaStatus(false);
       LogUtil.error(TAG, 'Failed to maximize the window. Cause:' + JSON.stringify(err));
     });
   }
@@ -328,10 +324,8 @@ export class AppWindowAdapter extends BaseAdapter {
       return;
     }
 
-    // Leaving the page fullscreen can restore a maximized window. Keep the
-    // system bars hidden in that case instead of restoring them.
+    this.abilityManager.getProxy(id)?.updateAvoidAreaStatus(false);
     if (windowClass.getWindowStatus() === window.WindowStatusType.MAXIMIZE) {
-      this.abilityManager.getProxy(id)?.syncSystemBarWithWindowStatus();
       return;
     }
 
@@ -355,6 +349,7 @@ export class AppWindowAdapter extends BaseAdapter {
       return;
     }
 
+    this.abilityManager.getProxy(id)?.updateAvoidAreaStatus(false);
     try {
       windowClass.recover().then(() => {
         LogUtil.info(TAG, 'Succeeded in recovering the window.');

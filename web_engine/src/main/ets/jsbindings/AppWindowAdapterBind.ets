@@ -90,6 +90,10 @@ function setTitle(title:string, id: number) {
   implAppWindowAdapter().setTitle(title, id);
 }
 
+function setStatusBarColor(id: number, rgb: number, lightIcons: boolean): void {
+  Inject.get(AbilityManager).getProxy(id)?.updateStatusBarColor?.(rgb, lightIcons);
+}
+
 function setCaptionHeight(id: number, heightPx: number): void {
   Inject.get(AbilityManager).setCaptionHeight(id, heightPx);
 }
@@ -149,6 +153,7 @@ export class AppWindowAdapterBind {
     JsBindingUtils.bindFunction("AppWindow.UnMaximize", unMaximize);
     JsBindingUtils.bindFunction("AppWindow.Minimize", minimize);
     JsBindingUtils.bindFunction("AppWindow.SetTitle", setTitle);
+    JsBindingUtils.bindFunction("AppWindow.SetStatusBarColor", setStatusBarColor);
     JsBindingUtils.bindFunction("AppWindow.SetCaptionHeight", setCaptionHeight);
     JsBindingUtils.bindFunction("AppWindow.ShowWindow", showWindow);
     JsBindingUtils.bindFunction("AppWindow.ActivateWindow", activateWindow);

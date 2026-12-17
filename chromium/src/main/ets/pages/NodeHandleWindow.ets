@@ -44,6 +44,7 @@ let storage = LocalStorage.getShared();
 @Component
 struct NodeHandleWindow {
   @LocalStorageLink('xcomponentId') xComponentId: string = '';
+  @LocalStorageProp('statusBarBackground') statusBarBackground: string = '#E8EAED';
   @LocalStorageProp('statusBarHeight') statusBarHeight: number = 0;
   @State density: number = 0;
   private nativeContext: NativeContext =
@@ -76,6 +77,7 @@ struct NodeHandleWindow {
     })
     .width('100%')
     .height('100%')
+    .backgroundColor(this.statusBarHeight > 0 ? this.statusBarBackground : Color.Transparent)
     .padding({
       top: this.getStatusBarHeight(),
     })

@@ -183,7 +183,22 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
   }
 
   private systemBarUpdateRunning: boolean = false;
-  private pendingSystemBarImmersive: boolean | undefined = undefined;
+  private systemBarUpdatePending: boolean = false;
+  private browserFullscreen: boolean = false;
+  protected tabletStatusInset: boolean = false;
+  protected statusBarLightIcons: boolean = false;
+  protected statusBarStorage?: LocalStorage;
+
+  protected usesTabletLayout(): boolean { return false; }
+  protected refreshStatusInset(): void {}
+
+  updateStatusBarColor(rgb: number, lightIcons: boolean): void {
+    this.statusBarStorage?.setOrCreate('statusBarBackground', '#' + rgb.toString(16).padStart(6, '0'));
+    if (this.statusBarLightIcons !== lightIcons) {
+      this.statusBarLightIcons = lightIcons;
+      if (this.tabletStatusInset) { this.syncSystemBarWithWindowStatus(); }
+    }
+  }
 
   // Whether this window form lets the app drive the status bar and the bottom
   // navigation indicator itself. PC desktop has no navigation indicator and the
@@ -201,69 +216,59 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
     }
   }
 
-  // Applies a complete system bar state. When isFullScreen is true the layout
-  // extends under the system bars and both the status bar and the bottom
-  // navigation indicator are hidden; otherwise every system bar is restored.
+  // WindowKit also reports FULL_SCREEN for ordinary tablet windows. Only
+  // Chromium's fullscreen request may hide the status bar in tablet mode.
   public updateAvoidAreaStatus(isFullScreen: boolean) {
-    this.pendingSystemBarImmersive = isFullScreen;
-    if (this.systemBarUpdateRunning) {
-      return;
-    }
-    this.systemBarUpdateRunning = true;
-    this.runSystemBarUpdates();
+    this.browserFullscreen = isFullScreen;
+    this.syncSystemBarWithWindowStatus();
   }
 
-  // The Window calls must not run concurrently: hiding wants the layout first,
-  // while restoring must enable the bars first and then refresh the layout,
-  // otherwise the bars stay hidden after leaving maximize/full-screen.
+  public syncSystemBarWithWindowStatus() {
+    if (!this.canManageSystemBar()) { return; }
+    this.systemBarUpdatePending = true;
+    if (!this.systemBarUpdateRunning) { this.runSystemBarUpdates(); }
+  }
+
   private async runSystemBarUpdates() {
+    this.systemBarUpdateRunning = true;
     try {
-      while (this.pendingSystemBarImmersive !== undefined) {
-        const immersive = this.pendingSystemBarImmersive;
-        this.pendingSystemBarImmersive = undefined;
-        await this.applySystemBarState(immersive);
+      while (this.systemBarUpdatePending) {
+        this.systemBarUpdatePending = false;
+        const win = this.getWindow();
+        if (!win) { return; }
+        try {
+          const status = win.getWindowStatus();
+          if (status === window.WindowStatusType.MINIMIZE) { continue; }
+          const filled = status === window.WindowStatusType.FULL_SCREEN ||
+            status === window.WindowStatusType.MAXIMIZE;
+          const tablet = this.usesTabletLayout();
+          const hide = this.browserFullscreen || (filled && !tablet);
+          this.tabletStatusInset = filled && tablet && !hide;
+          // Keep a dedicated non-interactive strip above the Chromium surface.
+          // Ignore temporary system-bar reveals over fullscreen video.
+          this.refreshStatusInset();
+          if (hide || this.tabletStatusInset) {
+            await win.setWindowLayoutFullScreen(true);
+            await win.setSpecificSystemBarEnabled('status', !hide);
+            await win.setSpecificSystemBarEnabled('navigationIndicator', false);
+          } else {
+            await win.setSpecificSystemBarEnabled('status', true);
+            await win.setSpecificSystemBarEnabled('navigationIndicator', true);
+            await win.setWindowLayoutFullScreen(false);
+          }
+          if (this.tabletStatusInset) {
+            await win.setWindowSystemBarProperties({
+              statusBarColor: '#00000000',
+              statusBarContentColor: this.statusBarLightIcons ? '#FFFFFF' : '#171717'
+            });
+          }
+        } catch (err) {
+          LogUtil.error(TAG, 'Failed to update system bars: ' + JSON.stringify(err));
+        }
+        if (win === this.getWindow()) { this.refreshStatusInset(); }
       }
     } finally {
       this.systemBarUpdateRunning = false;
-    }
-  }
-
-  private async applySystemBarState(immersive: boolean) {
-    let windowClass = this.getWindow();
-    if (!windowClass || !this.canManageSystemBar()) {
-      return;
-    }
-    try {
-      if (immersive) {
-        await windowClass.setWindowLayoutFullScreen(true);
-        await windowClass.setSpecificSystemBarEnabled('navigationIndicator', false);
-        await windowClass.setSpecificSystemBarEnabled('status', false);
-      } else {
-        await windowClass.setSpecificSystemBarEnabled('navigationIndicator', true);
-        await windowClass.setSpecificSystemBarEnabled('status', true);
-        await windowClass.setWindowLayoutFullScreen(false);
-      }
-      LogUtil.info(TAG, `Applied the system bar state, immersive:${immersive}.`);
-    } catch (err) {
-      LogUtil.error(TAG, `Failed to apply the system bar state: ${JSON.stringify(err)}`);
-    }
-  }
-
-  // Keeps the system bars hidden while the window is full-screen or maximized
-  // and restores them once the user leaves full-screen/maximize, so exiting a
-  // page fullscreen returns to the previous window state.
-  public syncSystemBarWithWindowStatus() {
-    let windowClass = this.getWindow();
-    if (!windowClass || !this.canManageSystemBar()) {
-      return;
-    }
-    try {
-      let status = windowClass.getWindowStatus();
-      let immersive = status === window.WindowStatusType.FULL_SCREEN ||
-        status === window.WindowStatusType.MAXIMIZE;
-      this.updateAvoidAreaStatus(immersive);
-    } catch (err) {
-      LogUtil.error(TAG, 'Failed to sync the system bar: ' + JSON.stringify(err));
     }
   }
 
