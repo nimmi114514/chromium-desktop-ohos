@@ -4,6 +4,7 @@
     "type": "entry",
     "deviceTypes": ["phone"],
     "requestPermissions": [
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
       {
         "name": "ohos.permission.ACCESS_FIDO2_ONLINEAUTH"
       },
@@ -28,6 +29,7 @@
       "startWindowIcon": "$media:app_icon",
       "startWindowBackground": "$color:start_window_background",
       "launchType": "singleton",
+      "backgroundModes": ["dataTransfer"],
       "orientation": "auto_rotation_restricted",
       "exported": true,
       "skills": [

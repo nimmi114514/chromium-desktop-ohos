@@ -28,6 +28,10 @@ export default class EntryAbility extends WebAbility {
 
   protected handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     if (AppStorage.get<string>('phoneVaultRequest')) { return; }
+    if (want.parameters?.phoneDownloads === true) {
+      AppStorage.setOrCreate('phoneOpenDownloads', true);
+      return;
+    }
     if (want.uri && /^https?:\/\//i.test(want.uri)) {
       const widget = this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length);
       this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {

@@ -39,7 +39,8 @@ import { webview } from '@kit.ArkWeb';
 import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackbar';
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
-import { PhoneDownloads } from './PhoneDownloads';
+import { PhoneDownloadTask } from './PhoneDownloadTask';
+import { PhoneDownloadFeedback, PhoneDownloads } from './PhoneDownloads';
 import { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
 import { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
 import { HomeTheme, Palette, PALETTES, PhoneCustomization, ThemePane, ThemeTile, themeParent } from './PhoneCustomization';
@@ -235,6 +236,9 @@ interface BrowserState extends PhoneSiteDetails {
   pullTab?: number;
   pullDistance?: number;
   downloadOperationError?: string;
+  downloadCount?: number;
+  downloadReceived?: number;
+  downloadTotal?: number;
   downloadComplete?: boolean;
   pageSave?: string;
   bookmarkRequest?: number;
@@ -753,6 +757,9 @@ struct PhoneBrowser {
   @State pageActionButton: string = '';
   @State feedbackSequence: number = 0;
   @State downloadDetail: string = '';
+  private transferTask?: PhoneDownloadTask;
+  private pageActionExpiry: number = -1;
+  @StorageLink('phoneOpenDownloads') @Watch('openDownloadNotification') openDownloadsRequested: boolean = false;
   @State downloadId: string = '';
   @State bookmarkSheet: boolean = false;
   @State savedBookmark: LibraryRow = {title:''};
@@ -925,7 +932,13 @@ struct PhoneBrowser {
       JsBindingUtils.bindFunction('PhoneBrowser.State', receiveState);
       bound = true;
     }
+    this.transferTask = new PhoneDownloadTask(this.getUIContext().getHostContext() as common.UIAbilityContext,
+      (message: string) => this.showNotice(message));
     listeners.set(this.widget, (state: BrowserState) => {
+      if (state.downloadCount !== undefined) {
+        this.transferTask?.update(state.downloadCount, state.downloadReceived || 0, state.downloadTotal || 0);
+        return;
+      }
       if (state.googleVerification) {
         this.answerGoogleVerification(state.googleVerification);
         return;
@@ -1392,6 +1405,7 @@ struct PhoneBrowser {
         this.earlyNavigation = '';
       }
       this.flushHomeAction();
+      this.openDownloadNotification();
       if (!this.requestedRegular && !state.regularModelReady) {
         this.requestedRegular = true;
         this.send('resumeRegular', '-1');
@@ -1925,6 +1939,8 @@ struct PhoneBrowser {
       if (this.vaultPhase !== 'done') { this.requestInitialState(); }
       return;
     }
+    this.transferTask?.foreground();
+    this.openDownloadNotification();
     this.requestDiscover();
     this.requestProviderLogo();
     this.maybeOfferNotifications();
@@ -1941,6 +1957,7 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    this.dismissPageAction();
     this.googleVerification.cancel();
     if (this.siteDialogQueue.some((p: SiteDialogModel) => p.id === this.sitePromptId && !!p.qrImage)) {
       this.finishSiteDialog(this.sitePromptId, 'dismiss');
@@ -1991,6 +2008,8 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    this.transferTask?.dispose();
+    this.transferTask = undefined;
     this.googleVerification.cancel();
     this.stopPrivateFill();
     clearTimeout(this.vaultTimer);
@@ -2084,7 +2103,17 @@ struct PhoneBrowser {
 
   // ChromeAsyncTabLauncher opens a FROM_CHROME_UI tab for menu commands.
   // A URL entered in the address bar still navigates the current tab.
+  private openDownloadNotification(): void {
+    if (!this.openDownloadsRequested || !this.pageVisible || this.awaitingRestore || this.vaultRequest) { return; }
+    this.openDownloadsRequested = false;
+    if (this.privateLocked || this.privateMode || this.showingScene('downloads')) { return; }
+    this.menuOpen = false;
+    this.tabSheet = false;
+    this.openManager('chrome://downloads/');
+  }
+
   private openManager(url: string): void {
+    this.dismissPageAction();
     if (this.largeScreen && nativeTabScene(url, this.privateMode)) {
       this.library = '';
       this.action('new', url);
@@ -3821,6 +3850,7 @@ struct PhoneBrowser {
   }
 
   private dismissPageAction(): void {
+    clearTimeout(this.pageActionExpiry);
     this.pageActionMessage = '';
     this.pageActionButton = '';
     this.downloadId = '';
@@ -3829,6 +3859,10 @@ struct PhoneBrowser {
 
   private showPageAction(message: string, button: string, detail: string = '', id: string = ''): void {
     this.dismissPageAction();
+    if (!this.pageVisible || this.privateMode || this.showingScene('downloads')) { return; }
+    // The banner's own timer only runs while mounted. Do not replay a hidden
+    // completion when a menu, the tab switcher or another page closes later.
+    this.pageActionExpiry = setTimeout(() => this.dismissPageAction(), this.topMessageTimeout(6000));
     this.downloadDetail = detail;
     this.downloadId = id;
     this.pageActionButton = button;
@@ -5442,8 +5476,13 @@ struct PhoneBrowser {
   @Builder
   pageActionCard() {
     Row({space:12}) {
-      Image(this.downloadId ? $r('app.media.phone_download_done') : $r('app.media.phone_download'))
-        .width(24).height(24).fillColor(this.colors.accent)
+      if (this.downloadId) {
+        PhoneDownloadFeedback({complete:true})
+      } else if (this.downloadDetail) {
+        PhoneDownloadFeedback()
+      } else {
+        Image($r('app.media.phone_download')).width(24).height(24).fillColor(this.colors.accent)
+      }
       Column({space:2}) {
         Text(this.pageActionMessage).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
         if (this.downloadDetail) {

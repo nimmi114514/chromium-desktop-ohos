@@ -253,10 +253,11 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,243 @@
+@@ -2,17 +2,244 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
++#include <map>
 +#include <set>
 +#include "device/fido/cable/phone_cable.h"
  #include "chrome/browser/ui/ohos/execute_command_singleton.h"
@@ -497,7 +498,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +253,28 @@
+@@ -27,10 +254,28 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -526,10 +527,12 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +299,4576 @@
+@@ -53,6 +298,4684 @@
+   StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
+       command_line, current_directory, startup_profile_path_info);
  }
- }
-
++}
++
 +namespace {
 +void PublishLibraryRows(int widget, int request, base::ListValue rows,
 +                        std::string next = {}) {
@@ -719,33 +722,156 @@
 +      .Set("parentTitle", base::UTF16ToUTF8(node->parent()->GetTitle()));
 +}
 +
-+// Attach only while Download Home is visible. The manager checks files off the
-+// UI thread and notifies the same DownloadItem objects used by open and delete.
++// The manager also updates COMPLETE items when it checks files on disk.
++// Only announce a transition from an observed transfer, never a history row.
++void PhoneDownloadFinished(int widget, download::DownloadItem* item) {
++  static constexpr char notified = 0;
++  if (!widget || item->GetUserData(&notified) || item->IsDangerous() ||
++      item->IsInsecure() || item->GetFileExternallyRemoved() ||
++      item->GetState() != download::DownloadItem::COMPLETE)
++    return;
++  item->SetUserData(&notified, std::make_unique<base::SupportsUserData::Data>());
++  base::DictValue message;
++  message.Set("downloadComplete", true);
++  message.Set("downloadId", item->GetGuid());
++  message.Set("downloadHost", item->GetURL().GetHost());
++  message.Set("downloadBytes", static_cast<double>(item->GetReceivedBytes()));
++  if (auto json = base::WriteJson(message))
++    ohos::adapter::PublishPhoneBrowserState(widget, std::move(*json));
++}
++
++// The profile owns the transfer observer even when Download Home is closed.
++// Only list refreshes and filesystem checks are tied to the visible page.
 +class PhoneDownloadsObserver final : public base::SupportsUserData::Data,
 +                                     public download::AllDownloadItemNotifier::Observer {
 + public:
-+  inline static constexpr char kKey = 0;
-+  PhoneDownloadsObserver(content::DownloadManager* manager, int widget)
-+      : widget_(widget), notifier_(manager, this) {}
++  static PhoneDownloadsObserver* Attach(Profile* profile, int widget) {
++    if (!widget || profile->IsOffTheRecord())
++      return nullptr;
++    auto* observer = static_cast<PhoneDownloadsObserver*>(profile->GetUserData(&kKey));
++    if (!observer) {
++      auto owned = std::make_unique<PhoneDownloadsObserver>(
++          profile->GetDownloadManager(), widget);
++      observer = owned.get();
++      profile->SetUserData(&kKey, std::move(owned));
++    } else if (observer->widget_ != widget) {
++      observer->widget_ = widget;
++      observer->PublishProgress();
++    }
++    return observer;
++  }
 +
++  PhoneDownloadsObserver(content::DownloadManager* manager, int widget)
++      : widget_(widget), notifier_(manager, this) {
++    // The notifier registers existing items without replaying their creation.
++    download::SimpleDownloadManager::DownloadVector items;
++    manager->GetAllDownloads(&items);
++    for (const auto& item : items) {
++      if (item->GetState() == download::DownloadItem::IN_PROGRESS)
++        Track(item);
++    }
++  }
++
++  void Watch(bool visible) {
++    watching_ = visible;
++    if (!visible) {
++      refresh_.Stop();
++    } else if (auto* manager = notifier_.GetManager()) {
++      manager->CheckForHistoryFilesRemoval();
++    }
++  }
 +  void OnManagerInitialized(content::DownloadManager* manager) override {
-+    manager->CheckForHistoryFilesRemoval();
++    if (watching_) {
++      manager->CheckForHistoryFilesRemoval();
++      Invalidate();
++    }
++  }
++  void OnManagerGoingDown(content::DownloadManager*) override {
++    refresh_.Stop();
++    progress_.Stop();
++    if (!active_.empty()) {
++      active_.clear();
++      PublishProgress();
++    }
++  }
++  void OnDownloadCreated(content::DownloadManager*, download::DownloadItem* item) override {
++    if (item->GetState() == download::DownloadItem::IN_PROGRESS)
++      Track(item);
 +    Invalidate();
 +  }
-+  void OnDownloadCreated(content::DownloadManager*, download::DownloadItem*) override { Invalidate(); }
-+  void OnDownloadUpdated(content::DownloadManager*, download::DownloadItem*) override { Invalidate(); }
-+  void OnDownloadRemoved(content::DownloadManager*, download::DownloadItem*) override { Invalidate(); }
++  void OnDownloadUpdated(content::DownloadManager*, download::DownloadItem* item) override {
++    Track(item);
++    Invalidate();
++  }
++  void OnDownloadRemoved(content::DownloadManager*, download::DownloadItem* item) override {
++    if (active_.erase(item->GetGuid()))
++      PublishProgress();
++    Invalidate();
++  }
++  void OnDownloadDestroyed(content::DownloadManager*, download::DownloadItem* item) override {
++    if (active_.erase(item->GetGuid()))
++      PublishProgress();
++  }
 +
 + private:
++  struct Transfer {
++    int64_t received;
++    int64_t total;
++  };
++  void Track(download::DownloadItem* item) {
++    const auto& id = item->GetGuid();
++    if (item->GetState() != download::DownloadItem::IN_PROGRESS ||
++        item->IsTemporary() || item->IsTransient() || item->IsPaused() ||
++        item->IsDangerous() || item->IsInsecure()) {
++      if (active_.erase(id)) {
++        PublishProgress();
++        if (item->GetState() == download::DownloadItem::COMPLETE)
++          PhoneDownloadFinished(widget_, item);
++      }
++      return;
++    }
++    Transfer next{item->GetReceivedBytes(), item->GetTotalBytes()};
++    auto [it, inserted] = active_.try_emplace(id, next);
++    if (inserted) {
++      PublishProgress();
++    } else if (it->second.received != next.received || it->second.total != next.total) {
++      it->second = next;
++      if (!progress_.IsRunning())
++        progress_.Start(FROM_HERE, base::Seconds(1), this,
++                        &PhoneDownloadsObserver::PublishProgress);
++    }
++  }
++  void PublishProgress() {
++    progress_.Stop();
++    double received = 0;
++    double total = 0;
++    bool known = true;
++    for (const auto& entry : active_) {
++      received += entry.second.received;
++      total += entry.second.total;
++      known &= entry.second.total > 0;
++    }
++    // Never expose URLs or filenames on the lock screen.
++    base::DictValue message;
++    message.Set("downloadCount", static_cast<int>(active_.size()));
++    message.Set("downloadReceived", received);
++    message.Set("downloadTotal", known ? total : 0);
++    if (auto json = base::WriteJson(message))
++      ohos::adapter::PublishPhoneBrowserState(widget_, std::move(*json));
++  }
 +  void Invalidate() {
-+    if (!refresh_.IsRunning()) {
-+      refresh_.Start(FROM_HERE, base::Milliseconds(120), base::BindOnce([](int widget) {
++    if (watching_ && !refresh_.IsRunning()) {
++      refresh_.Start(FROM_HERE, base::Milliseconds(200), base::BindOnce([](int widget) {
 +        ohos::adapter::PublishPhoneBrowserState(widget, R"({"changed":"downloads"})");
 +      }, widget_));
 +    }
 +  }
-+  const int widget_;
++  inline static constexpr char kKey = 0;
++  int widget_;
++  bool watching_ = false;
++  std::map<std::string, Transfer> active_;
 +  base::OneShotTimer refresh_;
++  base::OneShotTimer progress_;
 +  download::AllDownloadItemNotifier notifier_;
 +};
 +
@@ -4521,18 +4647,8 @@
 +      model->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser, FROM_HERE);
 +    ohos::adapter::PublishPhoneBrowserState(PhoneWidget(browser), R"({"changed":"bookmarks"})");
 +  } else if (action == "watchDownloads") {
-+    auto* profile = browser->GetProfile();
-+    if (value == "stop") {
-+      profile->RemoveUserData(&PhoneDownloadsObserver::kKey);
-+    } else {
-+      auto* manager = profile->GetDownloadManager();
-+      if (!profile->GetUserData(&PhoneDownloadsObserver::kKey)) {
-+        profile->SetUserData(&PhoneDownloadsObserver::kKey,
-+            std::make_unique<PhoneDownloadsObserver>(manager, PhoneWidget(browser)));
-+      } else {
-+        manager->CheckForHistoryFilesRemoval();
-+      }
-+    }
++    if (auto* downloads = PhoneDownloadsObserver::Attach(browser->GetProfile(), PhoneWidget(browser)))
++      downloads->Watch(value != "stop");
 +  } else if (action == "forgetTrashedDownload") {
 +    // File Manager already moved this document to the recycle bin.
 +    auto* item = browser->GetProfile()->GetDownloadManager()->GetDownloadByGuid(value);
@@ -5003,13 +5119,7 @@
 +}
 +
 +void NotifyPhoneDownloadComplete(BrowserWindowInterface* browser, download::DownloadItem* item) {
-+  static constexpr char notified = 0;
-+  if (!browser || item->GetUserData(&notified) || item->IsDangerous() || item->IsInsecure())
-+    return;
-+  item->SetUserData(&notified, std::make_unique<base::SupportsUserData::Data>());
-+  SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("downloadComplete", true)
-+      .Set("downloadId", item->GetGuid()).Set("downloadHost", item->GetURL().GetHost())
-+      .Set("downloadBytes", static_cast<double>(item->GetReceivedBytes())));
++  PhoneDownloadFinished(PhoneWidget(browser), item);
 +}
 +
 +void PublishPhoneTabs(BrowserWindowInterface* browser) {
@@ -5064,6 +5174,7 @@
 +        signin ? "signin" : "failed"));
 +    return;
 +  }
++  PhoneDownloadsObserver::Attach(browser->GetProfile(), widget);
 +  auto entries = PhoneTabCards(tabs);
 +  base::DictValue state;
 +  PhonePageColors::ObserveActive(active, widget, static_cast<int>(
@@ -5098,12 +5209,10 @@
 +  state.Set("forward", active->GetController().CanGoForward());
 +  if (auto json = base::WriteJson(state))
 +    ohos::adapter::PublishPhoneBrowserState(widget, std::move(*json));
-+}
-+
+ }
+
  // static
- ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
-   static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +4917,34 @@
+@@ -103,12 +5026,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -7055,27 +7164,48 @@
 +++ b/chrome/browser/download/bubble/download_bubble_ui_controller.cc
 @@ -3,6 +3,9 @@
  // found in the LICENSE file.
- 
+
  #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
 +
 +#include "base/command_line.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
- 
+
  #include "base/files/file_path.h"
  #include "base/functional/bind.h"
-@@ -206,6 +209,12 @@
+@@ -156,8 +159,18 @@
+   if (model.ShouldNotifyUI()) {
+     model.SetActionedOn(false);
+   }
+-  display_controller_->OnNewItem(may_show_animation &&
+-                                 model.ShouldShowDownloadStartedAnimation());
++  bool animate = may_show_animation && model.ShouldShowDownloadStartedAnimation();
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    // The phone toolbar is rendered by ArkUI. The Views download button
++    // has no on-screen bounds, so a fly-to-button animation gets clipped.
++    if (animate && model.ShouldNotifyUI() && !item->IsDangerous() &&
++        !item->IsInsecure() && !item->IsPaused() &&
++        item->GetState() == download::DownloadItem::IN_PROGRESS) {
++      chrome::NotifyPhonePageSave(browser_, "preparing");
++    }
++    animate = false;
++  }
++  display_controller_->OnNewItem(animate);
+ }
+
+ void DownloadBubbleUIController::OnOfflineItemRemoved(const ContentId& id) {
+@@ -205,6 +218,12 @@
+                   !IsItemInProgress(item));
    if (model.IsDangerous()) {
      RecordDangerousDownloadShownToUser(item);
-   }
++  }
 +  if (may_show_details && !model.IsDangerous() && !item->IsInsecure() &&
 +      item->GetState() == download::DownloadItem::COMPLETE &&
 +      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
-+    chrome::NotifyPhoneDownloadComplete(browser_, item);
++    // The profile observer handles real completions, including background ones.
 +    may_show_details = false;
-+  }
+   }
    display_controller_->OnUpdatedItem(is_done, may_show_details);
  }
- 
 --- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
 +++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
 @@ -70,6 +70,12 @@

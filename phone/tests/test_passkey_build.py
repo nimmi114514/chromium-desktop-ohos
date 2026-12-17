@@ -71,7 +71,9 @@ class PhonePasskeyBuildTest(unittest.TestCase):
             stage_manifests(compat, False)
         module = json.loads((compat / ENTRY_MANIFEST).read_bytes())['module']
         self.assertEqual([p['name'] for p in module['requestPermissions']],
-                         ['ohos.permission.ACCESS_BLUETOOTH', internet['name']])
+                         ['ohos.permission.KEEP_BACKGROUND_RUNNING',
+                          'ohos.permission.ACCESS_BLUETOOTH', internet['name']])
+        self.assertIn('dataTransfer', module['abilities'][0]['backgroundModes'])
         self.assertEqual((self.project / ENTRY_MANIFEST).read_bytes(), original)
 
     def test_reject_missing_duplicate_and_unexpected_permissions(self):

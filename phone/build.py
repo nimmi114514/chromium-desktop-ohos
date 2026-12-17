@@ -184,6 +184,7 @@ def main():
                        ('ets/PhoneHelp.ets', 'chromium/src/main/ets/pages/PhoneHelp.ets'),
                        ('ets/PhoneSignin.ets', 'chromium/src/main/ets/pages/PhoneSignin.ets'),
                        ('ets/PhoneHistory.ets', 'chromium/src/main/ets/pages/PhoneHistory.ets'),
+                       ('ets/PhoneDownloadTask.ets', 'chromium/src/main/ets/pages/PhoneDownloadTask.ets'),
                        ('ets/PhoneDownloads.ets', 'chromium/src/main/ets/pages/PhoneDownloads.ets'),
                        ('ets/PhoneLibrary.ets', 'chromium/src/main/ets/pages/PhoneLibrary.ets'),
                        ('ets/PhoneLayout.ets', 'chromium/src/main/ets/pages/PhoneLayout.ets'),
