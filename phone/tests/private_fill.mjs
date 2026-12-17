@@ -10,7 +10,7 @@ const channel = read('PhonePrivateFill').replace(/^import .*;$/gm, '');
 const browser = read('PhoneBrowser');
 const methods = ['canFillPrivate', 'schedulePrivateFill', 'stopPrivateFill', 'receivePrivatePasswords',
   'openPrivateSheet', 'choosePrivatePassword', 'acceptAccessory', 'commitPrivateFill',
-  'updateKeyboardHeight', 'canOfferAccessory', 'systemFillResult', 'requestSystemFill']
+  'updateKeyboardHeight', 'updatePinViewport', 'canOfferAccessory', 'systemFillResult', 'requestSystemFill']
   .map(name => {
     const start = browser.indexOf('  private ' + name + '(');
     const end = browser.indexOf('\n  }', start);

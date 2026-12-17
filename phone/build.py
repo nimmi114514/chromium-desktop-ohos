@@ -13,6 +13,13 @@ from zipfile import ZipFile
 PHONE = Path(__file__).resolve().parent
 ROOT = PHONE.parent
 DESKTOP_BASE = 'd658fd8e5699d31b7d2d0793da7662ca4d012c0c'  # Shared shell with guarded startup
+FIDO_PERMISSION = 'ohos.permission.ACCESS_FIDO2_ONLINEAUTH'
+ENTRY_MANIFEST = 'chromium/src/main/module.json5'
+PHONE_MANIFESTS = {
+    'app.json5': 'AppScope/app.json5',
+    'module.json5': ENTRY_MANIFEST,
+    'engine-module.json5': 'web_engine/src/main/module.json5',
+}
 
 
 def copy(source, destination):
@@ -24,10 +31,39 @@ def win(path):
     return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
 
 
+def check_passkey_permission(module, enabled):
+    permissions = module.get('requestPermissions', [])
+    if sum(item.get('name') == FIDO_PERMISSION for item in permissions) != int(enabled):
+        raise ValueError(f'Expected {int(enabled)} declaration(s) of {FIDO_PERMISSION}')
+
+
+def stage_manifests(project, native_passkeys):
+    # DevEco reads these files independently of Hvigor during automatic signing.
+    # Never expose an intermediate desktop manifest, or reuse its timestamp.
+    for source, relative in PHONE_MANIFESTS.items():
+        contents = (PHONE / source).read_bytes()
+        if relative == ENTRY_MANIFEST:
+            data = json.loads(contents)
+            module = data['module']
+            check_passkey_permission(module, True)
+            if not native_passkeys:
+                other = [p for p in module.pop('requestPermissions') if p.get('name') != FIDO_PERMISSION]
+                if other:
+                    module['requestPermissions'] = other
+                contents = (json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode()
+        path = project / relative
+        if not path.exists() or path.read_bytes() != contents:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=path.parent) as temp:
+                staged = Path(temp) / path.name
+                staged.write_bytes(contents)
+                staged.replace(path)
+
+
 def stage_shared_sources(project):
-    project.mkdir(parents=True, exist_ok=True)
     paths = ['AppScope', 'chromium', 'web_engine', 'hvigor', 'hvigorfile.ts',
              'oh-package*.json5', 'scripts/prepare_chromium_runtime.sh']
+    paths.extend(':(exclude)' + path for path in PHONE_MANIFESTS.values())
     with subprocess.Popen(['git', 'archive', DESKTOP_BASE, '--', *paths], cwd=ROOT,
                           stdout=subprocess.PIPE) as process:
         with tarfile.open(fileobj=process.stdout, mode='r|') as archive:
@@ -41,18 +77,48 @@ def stage_shared_sources(project):
                     '-i', PHONE / 'native/phone-hap.patch'], cwd=project, check=True)
 
 
-FIDO_PERMISSION = 'ohos.permission.ACCESS_FIDO2_ONLINEAUTH'
+def prepare_signing_profile(project, supplied):
+    profile = project / 'build-profile.json5'
+    if supplied:
+        if supplied.resolve() != profile.resolve():
+            copy(supplied, profile)
+    elif not profile.exists():
+        template = subprocess.check_output(['git', 'show', DESKTOP_BASE + ':build-profile.json5'], cwd=ROOT)
+        profile.write_bytes(template)
+    return profile
 
 
-def configure_passkeys(project):
-    # Restricted system_grant. Only the phone entry HAP should request it,
-    # and only when the developer has provisioned this bundle for web FIDO2.
-    manifest = project / 'chromium/src/main/module.json5'
-    data = json.loads(manifest.read_text())
-    permissions = data['module'].setdefault('requestPermissions', [])
-    if not any(item.get('name') == FIDO_PERMISSION for item in permissions):
-        permissions.append({'name': FIDO_PERMISSION})
-    manifest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+def profile_has_web_fido(profile, project):
+    """Check the default product's provision for the web FIDO2 grant.
+
+    This is a build hint only. DevEco and the OS still verify the signature
+    and grant. Unknown profile formats keep the explicit build choice.
+    """
+    try:
+        raw = profile.read_text(encoding='utf-8-sig')
+        try:
+            config = json.loads(raw)
+        except ValueError:
+            import json5
+            config = json5.loads(raw)
+        app = config['app']
+        product = next(x for x in app['products'] if x['name'] == 'default')
+        signing = next(x for x in app['signingConfigs'] if x['name'] == product['signingConfig'])
+        provision = signing['material']['profile']
+        if len(provision) >= 3 and provision[1] == ':':
+            provision = subprocess.check_output(['wslpath', '-u', provision], text=True).strip()
+        path = project / Path(provision.replace('\\', '/'))
+        result = subprocess.run(
+            ['openssl', 'cms', '-verify', '-noverify', '-binary', '-inform', 'DER', '-in', path],
+            check=True, capture_output=True)
+        data = json.loads(result.stdout)
+        bundle = json.loads((PHONE / 'app.json5').read_text())['app']['bundleName']
+        if data['bundle-info']['bundle-name'] != bundle:
+            return None
+        return FIDO_PERMISSION in data.get('acls', {}).get('allowed-acls', [])
+    except (ImportError, OSError, ValueError, KeyError, TypeError, StopIteration,
+            AttributeError, subprocess.CalledProcessError):
+        return None
 
 
 def main():
@@ -61,12 +127,28 @@ def main():
     parser.add_argument('--studio', type=Path, default=Path('/mnt/c/Program Files/Huawei/DevEco Studio'))
     parser.add_argument('--reuse-phone-engine', action='store_true',
                         help='Reuse the two libraries already built by build-engine.sh')
-    parser.add_argument('--native-passkeys', action='store_true',
-                        help='Declare the restricted web FIDO2 permission (approved profile required)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--native-passkeys', action='store_true',
+                      help='Keep the native-passkeys output subdirectory for existing scripts')
+    mode.add_argument('--without-native-passkeys', action='store_true',
+                      help='Build in a separate compatibility project for profiles without the web FIDO2 grant')
     parser.add_argument('--build-profile', type=Path,
                         help='Optional Hvigor profile configured for the phone bundle')
     args = parser.parse_args()
-    project = PHONE / 'build/project'
+    web_fido = not args.without_native_passkeys
+    project = PHONE / 'build' / ('project' if web_fido else 'compat-project')
+    stage_manifests(project, web_fido)
+    if web_fido:
+        profile = args.build_profile or project / 'build-profile.json5'
+        grant = profile_has_web_fido(profile, project)
+        if grant is False:
+            message = (f'The phone signing profile does not grant {FIDO_PERMISSION}. '
+                       'Update the provisioning profile before installation or use --without-native-passkeys.')
+            if args.build_profile:
+                parser.error(message)
+            print(message, file=sys.stderr)
+        elif grant is None and args.build_profile:
+            print('Could not verify the web FIDO2 grant. Keeping the declaration.', file=sys.stderr)
     port = args.port.resolve()
     if not args.reuse_phone_engine:
         subprocess.run(['bash', PHONE / 'build-engine.sh', port, args.studio], check=True)
@@ -74,18 +156,12 @@ def main():
     # Materialize a separate DevEco project. The desktop signing profile and
     # desktop build outputs are never inputs to the phone build.
     stage_shared_sources(project)
-
-    if args.build_profile:
-        profile = project / 'build-profile.json5'
-        if args.build_profile.resolve() != profile.resolve():
-            copy(args.build_profile, profile)
-    else:
-        template = subprocess.check_output(['git', 'show', DESKTOP_BASE + ':build-profile.json5'], cwd=ROOT)
-        (project / 'build-profile.json5').write_bytes(template)
+    # Both shells use the same HUKS session handling and BLE service filters.
+    for name in ('PhoneCable.ets', 'PhoneGpmVerification.ets'):
+        copy(ROOT / 'web_engine/src/main/ets/passkeys' / name,
+             project / 'chromium/src/main/ets/pages' / name)
+    prepare_signing_profile(project, args.build_profile)
     for name, dest in [('hvigorfile.ts', 'chromium/hvigorfile.ts'),
-                       ('app.json5', 'AppScope/app.json5'),
-                       ('module.json5', 'chromium/src/main/module.json5'),
-                       ('engine-module.json5', 'web_engine/src/main/module.json5'),
                        ('ets/EntryAbility.ets', 'chromium/src/main/ets/entryability/EntryAbility.ets'),
                        ('ets/PhonePrivateTab.ets', 'chromium/src/main/ets/pages/PhonePrivateTab.ets'),
                        ('ets/PhonePrivateFill.ets', 'chromium/src/main/ets/pages/PhonePrivateFill.ets'),
@@ -121,8 +197,6 @@ def main():
                        ('ets/PhoneTabStrip.ets', 'chromium/src/main/ets/pages/PhoneTabStrip.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
-    if args.native_passkeys:
-        configure_passkeys(project)
     shutil.copytree(PHONE / 'app-resources', project / 'AppScope/resources', dirs_exist_ok=True)
     shutil.copytree(PHONE / 'resources', project / 'chromium/src/main/resources', dirs_exist_ok=True)
     pages = project / 'chromium/src/main/resources/base/profile/main_pages.json'
@@ -152,13 +226,13 @@ def main():
     artifacts = PHONE / 'outputs'
     if args.native_passkeys:
         artifacts /= 'native-passkeys'
+    elif args.without_native_passkeys:
+        artifacts /= 'compat'
     for kind in kinds:
         hap = output / f'chromium-default-{kind}.hap'
         with ZipFile(hap) as archive, TemporaryDirectory() as temp:
             metadata = json.loads(archive.read('module.json'))
-            requests = metadata['module'].get('requestPermissions', [])
-            if any(item.get('name') == FIDO_PERMISSION for item in requests) != args.native_passkeys:
-                raise ValueError('Incorrect FIDO2 permission in phone HAP')
+            check_passkey_permission(metadata['module'], web_fido)
             assert metadata['app']['bundleName'] == identity['bundleName']
             assert metadata['module']['deviceTypes'] == ['phone']
             assert metadata['app']['versionName'] == identity['versionName']
@@ -180,7 +254,7 @@ def main():
             staged.replace(dest)
         print(dest, flush=True)
     if not args.build_profile:
-        (PHONE / 'outputs/Chromium_phone_signed.hap').unlink(missing_ok=True)
+        (artifacts / 'Chromium_phone_signed.hap').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

@@ -227,7 +227,7 @@ index 9eb6b3d..7cc1b06 100644
 +        LogUtil.warn(TAG, 'Native child process capability unavailable on phone');
 +      }
 +      const vault = AppStorage.get<string>('phoneVaultRequest');
-+      if (vault && /^[3-6]:[0-9]{1,5}$/.test(vault)) {
++      if (vault && /^[3-6pb]:[0-9]{1,5}$/.test(vault)) {
 +        // Build from scratch. No external URI, dev flags, alternate GAIA
 +        // origin, session restore or extensions in the verification process.
 +        vec_args = [resDir, ...CmdArgsHelper.CAN_BE_REPLACED_ARGS,
@@ -440,7 +440,13 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
      const context = this.ctxAdapter.getContext();
 --- a/web_engine/src/main/ets/interface/CommonInterface.ts
 +++ b/web_engine/src/main/ets/interface/CommonInterface.ts
-@@ -341,6 +341,9 @@
+@@ -72,4 +72,5 @@
+ export interface NativeContext {
++  SubmitPhonePin: (dialogId: number, value: string) => boolean;
+   runBrowser: (vec_args: string[]) => void;
+   tryRunBrowser: (vec_args: string[]) => number;
+   hasBrowserMainStarted: () => boolean;
+@@ -341,6 +342,9 @@
  }
  
  export interface SelectFileDialogParams {

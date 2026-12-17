@@ -23,7 +23,7 @@ python3 phone/build.py
 
 脚本在 WSL 的私有 overlayfs 挂载中应用 `native/phone-ui.patch` 并增量编译。HAP 构建从固定的桌面壳提交提取共用源码到 `phone/build/project`，在该副本中应用 `native/phone-hap.patch`，再用 Windows DevEco Studio 26 打包。只修改 ArkTS 后可运行 `python3 phone/build.py --reuse-phone-engine`。
 
-默认产物为 `phone/outputs/Chromium_phone_unsigned.hap`。若已有与手机包名匹配的本机签名配置，可复用上一步编译的手机内核，生成签名包并安装：
+默认产物为 `phone/outputs/Chromium_phone_unsigned.hap`，包含网页通行密钥权限声明。安装需要已获该权限的手机签名 Profile。没有授权时，请使用下文的兼容包。若已获授权，可复用上一步编译的手机内核生成签名包并安装。
 
 ```sh
 python3 phone/build.py --reuse-phone-engine --build-profile /path/to/build-profile.json5
@@ -36,12 +36,44 @@ hdc install -r phone/outputs/Chromium_phone_signed.hap
 
 ## 网页通行密钥
 
-手机内核通过 HarmonyOS SDK 的 Online Authentication Kit 接入 WebAuthn。构建时使用 DevEco Studio 的 `hms/native` 头文件，设备端按权限动态加载系统库。默认包保留 Chromium 原有的验证方式。
+在「设置 → 自动填充和密码 → 通行密钥」选择普通网页创建新通行密钥时的保存位置。默认优先使用获授权且可用的鸿蒙系统通行密钥。系统服务不可用而 Google 密码管理工具可用时，默认选中 Google。选择「每次询问」可在创建时从可用方式中选择。手动指定的保存位置不可用时，创建时会询问其他可用方式。点「恢复默认保存位置」可重新跟随设备能力。
 
-华为要求网页通行密钥服务申请 [ohos.permission.ACCESS_FIDO2_ONLINEAUTH](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)，本地安装也需要授权。为手机包名取得授权并更新签名配置后，使用以下命令生成带权限声明的 HAP。
+保存偏好仅在当前设备生效。它不会转移已保存的通行密钥，也不会限制登录来源。登录时可使用与当前网站匹配的 Google 通行密钥，在支持系统服务的设备上也可主动选择「鸿蒙系统通行密钥」。取消选择会结束本次弹窗。
+
+Google 同步状态可在本页的「密码和通行密钥」查看。密码和通行密钥共用一个开关，内核分别同步这两类数据。「通行密钥同步已开启」表示通行密钥数据类型正在运行、下载状态为最新且本地模型已就绪。首次使用仍可能需要验证身份或输入 Google 密码管理工具的 PIN 码。
+
+在网站的账号安全设置中发起创建，确认网站、账号和保存位置。下次网站发起通行密钥登录时，可以点登录框里对应的通行密钥，或使用网站的通行密钥按钮。完成验证后浏览器会向网站返回签名，密码框可以保持为空。
+
+在网站请求身份验证时，手机可以通过鸿蒙系统验证来创建和使用 Google 密码管理工具中的通行密钥。优先使用已录入的指纹，没有可用指纹时使用符合要求的人脸识别。通行密钥仍由 Google 密码管理工具保存和同步。首次启用、重新验证账号或在其他设备上恢复时，Google 仍可能要求输入 PIN 码。
+
+如果这台设备以前只使用 Google PIN，可以在 Google PIN 提示里点「启用生物验证」，也可从「设置 → 自动填充和密码 → 通行密钥」进入。Chromium 会询问是否重启进入 Google 验证页。确认前请保存未提交的输入和需要的无痕页。只有新的设备注册成功加入当前账号后，Chromium 才会替换本机原有的 PIN 注册记录。取消时不会删除 Google 通行密钥。
+
+同时支持两种验证方式的设备，可以在同一页关闭「优先使用生物验证」来改用 Google PIN。取消指纹或人脸验证将取消本次操作。该选项与密码自动填充的验证开关、鸿蒙系统通行密钥的验证方式相互独立。
+
+Google 密码管理工具需要辅助 PIN 码时，手机使用 ArkUI 密码输入框。首次设置时点「下一步」，可在数字 PIN 和字母数字 PIN 之间切换。输入完成后点确认或键盘完成键。已有 PIN 的验证页可使用「忘记 PIN 码」入口。取消或切换标签页后，之前的输入不会提交给新的请求。
+
+网站允许跨设备登录时，点「使用其他设备上的通行密钥」并选择「使用手机或平板电脑」。打开两台设备的蓝牙，允许 Chromium 使用蓝牙，用保存了通行密钥的另一台设备扫描本机显示的二维码，并在那台设备上确认。网站只允许 USB 安全密钥时，浏览器直接提示插入安全密钥。
+
+二维码面板使用独立的蓝牙低功耗扫描会话。只有扫描成功启动后才显示配对码。关闭面板、切到后台或蓝牙关闭时停止扫描，扫描满两分钟也会暂停。登录请求仍有效时可以点「重试」。只要网页仍在请求通行密钥，取消后再点原登录框即可重新选择。网页结束请求后入口会消失。
+
+在单进程手机上，如果 Google 要求解锁通行密钥，Chromium 会先询问是否重启进入隔离验证页。继续操作会保存普通标签页并关闭无痕页，未提交的输入可能丢失。验证完成后返回原网站，重新发起登录或创建通行密钥。原网站的请求不会跨重启保留。
+
+跨设备使用需要把通行密钥保存在同一个 Google 账号的 Google 密码管理工具中。iPhone 和 iPad 可按 [Google 的设置说明](https://support.google.com/chrome/answer/13168025?co=GENIE.Platform%3DiOS&hl=zh-Hans) 选择 Chrome 作为提供方。保存在其他提供方的通行密钥不会随 Chromium 的密码开关自动迁移。
+
+### 可选的鸿蒙系统通行密钥
+
+手机内核通过 HarmonyOS SDK 的 [Online Authentication Kit](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/passkey/) 接入 WebAuthn。设置页分别检查设备上的平台认证器和浏览器的网页通行密钥授权。两者均可用时可选择「鸿蒙系统通行密钥」，创建和登录都由系统验证，不依赖 Google 登录和同步。系统成功返回且浏览器校验通过后，页面底部会显示「通行密钥已保存到鸿蒙系统」。取消时不会转向其他密码管理工具。
+
+华为要求为手机包名 `com.example.ohos.chromium.phone` 申请 [ohos.permission.ACCESS_FIDO2_ONLINEAUTH](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)。本地安装也需要授权。默认构建保留 `phone/module.json5` 的声明。首次生成工程后，在 DevEco Studio 中打开 `phone/build/project`，同步工程，确认 `chromium/src/main/module.json5` 的 `requestPermissions` 包含该权限。
+
+请在 DevEco Studio 的 Signing Configs 中核对 Profile 授权列表。若安装报 `9568289` 并点名上述权限，请检查开发者中心的授权状态并更新调试 Profile。覆盖安装还需保持签名身份与已安装版本兼容。脚本默认保留 IDE 的签名配置，仅在显式指定 `--build-profile` 时替换它。保留旧脚本的 `--native-passkeys` 参数时，产物输出到 `phone/outputs/native-passkeys/`。
+
+没有该权限的签名可以单独构建兼容包。它使用 `phone/build/compat-project` 和 `phone/outputs/compat/`，不会修改主工程的权限声明或签名配置。
 
 ```sh
-python3 phone/build.py --native-passkeys --build-profile /path/to/build-profile.json5
+python3 phone/build.py --reuse-phone-engine --without-native-passkeys --build-profile /path/to/build-profile.json5
 ```
 
-该配置输出到 `phone/outputs/native-passkeys/`。权限由系统授予，签名配置和设备能力仍需匹配。普通 HTTPS 页面可调用系统注册或验证通行密钥。条件式登录需要用户在建议栏点选「此设备」才会拉起系统验证。无痕页由 ArkWeb 处理。
+最终权限以系统检查结果为准。普通模式下，使用 HTTPS 的网站可调用鸿蒙系统注册或验证通行密钥。在支持多种方式的网站上，选择「每次询问」后，创建时可选择「鸿蒙系统通行密钥」「Google 密码管理工具」或「其他设备或安全密钥」。仅接受外接安全密钥的请求不会显示鸿蒙系统选项。条件式登录需要用户在建议栏点选「鸿蒙系统通行密钥」才会拉起系统验证。无痕页由 ArkWeb 处理。
+
+验证系统流程时请使用证书有效的 HTTPS 站点。部分鸿蒙设备允许在 `localhost` 上创建通行密钥，登录时却拒绝该域名。为避免保存无法使用的凭据，回环地址的创建和登录均使用 Chromium 自带的流程。

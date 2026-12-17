@@ -20,7 +20,9 @@
 #include "crypto/hash.h"
 #include "device/fido/attestation_object.h"
 #include "device/fido/authenticator_data.h"
+#include "net/base/url_util.h"
 #include "third_party/blink/public/mojom/webauthn/authenticator.mojom.h"
+#include "url/origin.h"
 
 namespace content::phone_passkeys {
 
@@ -62,18 +64,39 @@ struct Provider {
   }
 };
 
-inline const Provider* GetProvider() {
+inline bool HasPermission() {
   if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
-    return nullptr;
+    return false;
   static void* const access =
       dlopen("libability_access_control.so", RTLD_NOW | RTLD_LOCAL);
   using CheckPermission = bool (*)(const char*);
   static const auto check = access ? reinterpret_cast<CheckPermission>(
       dlsym(access, "OH_AT_CheckSelfPermission")) : nullptr;
-  if (!check || !check("ohos.permission.ACCESS_FIDO2_ONLINEAUTH"))
-    return nullptr;
+  return check && check("ohos.permission.ACCESS_FIDO2_ONLINEAUTH");
+}
+
+// Only the public platform query is allowed without the web FIDO2 grant.
+// The settings UI can thus distinguish a working authenticator from an ACL
+// missing in the signing profile. Neither query lists or selects credentials.
+inline const Provider* ForCapabilityCheck() {
   static const Provider provider;
   return provider.Ready() ? &provider : nullptr;
+}
+
+inline const Provider* GetProvider() {
+  return HasPermission() ? ForCapabilityCheck() : nullptr;
+}
+
+// HarmonyOS accepts registration for localhost but rejects the same RP during
+// authentication. Keep both operations on Chromium's regular WebAuthn path
+// for loopback sites, even when the development server uses HTTPS.
+inline const Provider* ProviderForSite(const url::Origin& origin,
+                                       std::string_view rp_id) {
+  if (origin.scheme() != "https" || net::HostStringIsLocalhost(rp_id) ||
+      net::HostStringIsLocalhost(origin.host())) {
+    return nullptr;
+  }
+  return GetProvider();
 }
 
 inline bool Available(const Provider* provider) {
@@ -149,10 +172,14 @@ inline bool Supported(int32_t algorithm) {
   }
 }
 
+// AuthenticatorCommonImpl validates appidExclude and appid before dispatch.
+// They enable additional checks on legacy U2F authenticators, not a requirement
+// for U2F. The HarmonyOS platform provider uses the validated WebAuthn RP ID
+// and the full exclude/allow lists. Keep U2F handling in Chromium's USB path.
 inline bool CanCreate(const Create& options) {
   return !options.is_conditional && !options.is_payment_credential_creation &&
          !options.remote_desktop_client_override &&
-         !options.remote_client_data_json && !options.appid_exclude &&
+         !options.remote_client_data_json &&
          !options.enforce_protection_policy &&
          options.large_blob_enable != device::LargeBlobSupport::kRequired &&
          (!options.authenticator_selection ||
@@ -165,7 +192,7 @@ inline bool CanCreate(const Create& options) {
 inline bool CanGet(const Get& options) {
   const auto& ext = options.extensions;
   return !ext->remote_desktop_client_override && !ext->remote_client_data_json &&
-         !ext->appid && !ext->large_blob_write && !ext->large_blob_read &&
+         !ext->large_blob_write && !ext->large_blob_read &&
          (options.allow_credentials.empty() ||
           std::ranges::any_of(options.allow_credentials, [](const auto& d) {
             return d.transports.empty() ||
@@ -191,7 +218,8 @@ inline blink::mojom::CommonCredentialInfoPtr CheckResponse(
   const auto* nonce = client->FindString("challenge");
   if (!type || *type != (create ? "webauthn.create" : "webauthn.get") ||
       !site || *site != origin || !nonce || *nonce != Encode(challenge) ||
-      client->FindBool("crossOrigin").value_or(false))
+      (client->contains("crossOrigin") &&
+       client->FindBool("crossOrigin") != false))
     return nullptr;
   auto parsed = device::AuthenticatorData::DecodeAuthenticatorData(auth_data);
   if (!parsed || parsed->application_parameter() != crypto::hash::Sha256(rp) ||
@@ -204,14 +232,46 @@ inline blink::mojom::CommonCredentialInfoPtr CheckResponse(
   return info;
 }
 
+// Never expose platform diagnostics to the website, or use them as a
+// reason to retry against a different password manager.
+inline const char* FailureNotice(FIDO2_ErrorCode code) {
+  switch (code) {
+    case FIDO2_USER_ABORT:
+    case FIDO2_USER_REJECTS:
+    case FIDO2_USER_CANCELLED_SWITCHED:
+    case FIDO2_NOT_ALLOWED:
+      return nullptr;
+    case FIDO2_PERMISSION_DENIED:
+      return "systemPermission";
+    case FIDO2_INTEGRITY_CHECK_FAILED:
+      return "systemIntegrity";
+    case FIDO2_TIMEOUT:
+      return "systemTimeout";
+    case FIDO2_MAX_CRED_NUM_REACHED:
+      return "systemFull";
+    case FIDO2_INVALID_CREDENTIALS:
+      return "systemNoMatch";
+    default:
+      return "systemFailed";
+  }
+}
+
 struct RegistrationResult {
   Status status = Status::NOT_ALLOWED_ERROR;
   blink::mojom::MakeCredentialAuthenticatorResponsePtr response;
+  const char* notice = "systemFailed";
+};
+
+struct AssertionResult {
+  blink::mojom::GetAssertionAuthenticatorResponsePtr response;
+  const char* notice = "systemFailed";
 };
 
 inline RegistrationResult Register(
     const Provider* provider, std::string origin,
     blink::mojom::PublicKeyCredentialCreationOptionsPtr options) {
+  if (!HasPermission())
+    return {Status::NOT_ALLOWED_ERROR, nullptr, "systemPermission"};
   FIDO2_CredentialCreationOptions input{};
   provider->initCreationOptions_fn(&input);
   input.mediation = FIDO2_MEDIATION_REQUIRED;
@@ -254,9 +314,10 @@ inline RegistrationResult Register(
                   decltype(provider->PublicKeyAttestationCredential_Destroy_fn)>
       owner(result, provider->PublicKeyAttestationCredential_Destroy_fn);
   if (code == FIDO2_INVALID_STATE)
-    return {Status::CREDENTIAL_EXCLUDED, nullptr};
-  if (code != FIDO2_SUCCESS || !result ||
-      result->authenticatorAttachment != FIDO2_PLATFORM)
+    return {Status::CREDENTIAL_EXCLUDED, nullptr, "systemExists"};
+  if (code != FIDO2_SUCCESS)
+    return {Status::NOT_ALLOWED_ERROR, nullptr, FailureNotice(code)};
+  if (!result || result->authenticatorAttachment != FIDO2_PLATFORM)
     return {};
   // Erase identifying attestation and derive key material from the actual CBOR.
   auto fields = device::AttestationObject::ParseForResponseFields(
@@ -282,12 +343,14 @@ inline RegistrationResult Register(
     response->has_cred_props_rk = true;
     response->cred_props_rk = true;
   }
-  return {Status::SUCCESS, std::move(response)};
+  return {Status::SUCCESS, std::move(response), "systemSaved"};
 }
 
-inline blink::mojom::GetAssertionAuthenticatorResponsePtr Authenticate(
+inline AssertionResult Authenticate(
     const Provider* provider, std::string origin,
     blink::mojom::PublicKeyCredentialRequestOptionsPtr options) {
+  if (!HasPermission())
+    return {nullptr, "systemPermission"};
   FIDO2_CredentialRequestOptions input{};
   provider->initRequestOptions_fn(&input);
   input.mediation = FIDO2_MEDIATION_REQUIRED;
@@ -305,8 +368,10 @@ inline blink::mojom::GetAssertionAuthenticatorResponsePtr Authenticate(
   std::unique_ptr<FIDO2_PublicKeyAssertionCredential,
                   decltype(provider->PublicKeyAssertionCredential_Destroy_fn)>
       owner(result, provider->PublicKeyAssertionCredential_Destroy_fn);
-  if (code != FIDO2_SUCCESS || !result)
-    return nullptr;
+  if (code != FIDO2_SUCCESS)
+    return {nullptr, FailureNotice(code)};
+  if (!result)
+    return {};
   auto response = Assertion::New();
   response->info = CheckResponse(
       origin, options->relying_party_id, options->challenge,
@@ -317,24 +382,30 @@ inline blink::mojom::GetAssertionAuthenticatorResponsePtr Authenticate(
        !std::ranges::any_of(options->allow_credentials, [&](const auto& d) {
          return d.id == response->info->raw_id;
        })))
-    return nullptr;
+    return {};
   response->signature = Copy(result->response.signature);
   if (response->signature.empty())
-    return nullptr;
+    return {};
   if (result->response.userHandle.length) {
     auto handle = Copy(result->response.userHandle);
     if (handle.empty() || handle.size() > 64)
-      return nullptr;
+      return {};
     response->user_handle = std::move(handle);
   } else if (options->allow_credentials.empty()) {
-    return nullptr;
+    return {};
   }
   response->authenticator_attachment =
       result->authenticatorAttachment == FIDO2_PLATFORM
           ? device::AuthenticatorAttachment::kPlatform
           : device::AuthenticatorAttachment::kCrossPlatform;
   response->extensions = blink::mojom::AuthenticationExtensionsClientOutputs::New();
-  return response;
+  // CheckResponse requires the RP ID hash. An AppID-based assertion would
+  // have failed that check and must never be reported as a platform login.
+  if (options->extensions->appid) {
+    response->extensions->echo_appid_extension = true;
+    response->extensions->appid_extension = false;
+  }
+  return {std::move(response), nullptr};
 }
 
 }  // namespace content::phone_passkeys

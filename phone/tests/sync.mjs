@@ -6,14 +6,15 @@ import { test } from 'node:test';
 
 const read = name => readFileSync(new URL('../ets/' + name + '.ets', import.meta.url), 'utf8');
 const browser = read('PhoneBrowser');
-const methods = ['setGoogleOption', 'updateSyncProblem', 'resolveSyncProblem'].map(name => {
+const methods = ['setGoogleOption', 'updateSyncProblem', 'resolveSyncProblem',
+  'readPasskeySettings', 'passkeyProviderLabel', 'passkeySystemDetail'].map(name => {
   const start = browser.indexOf('  private ' + name + '(');
   const end = browser.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
   return browser.slice(start, end + 4);
 });
 const code = stripTypeScriptTypes(read('PhoneSync') + '\nexport class Page {\n' + methods.join('\n') + '\n}');
-const { Page, syncIssue, syncMessageDue } = await import('data:text/javascript,' + encodeURIComponent(code));
+const { Page, passkeySyncSummary, syncIssue, syncMessageDue } = await import('data:text/javascript,' + encodeURIComponent(code));
 
 function page() {
   const calls = [];
@@ -133,10 +134,10 @@ test('vault tickets are app-private, expire, and cannot be reused or forged with
       createVault(io, {generateRandomUUID: () => token});
   const context = { cacheDir: '/cache', abilityInfo: {bundleName: 'test'},
     getApplicationContext: () => ({restartApp: value => { want = value; }}) };
-  for (const invalid of ['3', '1:0', '2:0', '7:0', '3:-1', '3:01/xyz', '3:2 --foo', 'https://example.org/']) {
+  for (const invalid of ['3', '1:0', '2:0', '7:0', 'b:', 'b:0/other', 'b:-1', 'b:012345', 'p:0/other', 'p:', 'P:0', 'p:-1', 'p:012345', '3:-1', '3:01/xyz', '3:2 --foo', 'https://example.org/']) {
     assert.equal(validVaultRequest(invalid), false);
   }
-  for (const action of ['3:0', '4:2', '5:1', '6:3']) {
+  for (const action of ['3:0', '4:2', '5:1', '6:3', 'p:0', 'p:2', 'b:0', 'b:4']) {
     restartForVault(context, action);
     assert.deepEqual(want.parameters, {phoneVaultNonce: token});
     assert.equal(consumeVaultRequest('/cache', '0'.repeat(36)), '');
@@ -187,4 +188,99 @@ test('only a current, confirmed action can hand off a saved session, once', () =
   p.finishVaultPreparation('3:1');
   p.finishVaultPreparation('3:1');
   assert.deepEqual(actions, ['3:1']);
+
+  // Unlocking passkeys is an independent operation. Neither action should
+  // accept a ticket for the other, even for the same primary account.
+  const sent = [];
+  p.send = (...args) => sent.push(args);
+  p.account.passkeySync = 'active';
+  p.account.syncError = 0;
+  p.confirmVaultRestart({revision: 9, error: 0, passkeys: true});
+  dialog.primaryButton.action();
+  assert.deepEqual(sent, []);
+  dialog.secondaryButton.action();
+  assert.deepEqual(sent, [['unlockPasskeys', '9']]);
+  p.finishVaultPreparation('3:1');
+  dialog.secondaryButton.action();
+  p.account.revision++;
+  p.finishVaultPreparation('p:1');
+  p.account.revision--;
+  dialog.secondaryButton.action();
+  p.account.passkeySync = 'off';
+  p.finishVaultPreparation('p:1');
+  p.account.passkeySync = 'active';
+  p.privateMode = true;
+  dialog.secondaryButton.action();
+  p.finishVaultPreparation('p:1');
+  assert.deepEqual(actions, ['3:1']);
+  p.privateMode = false;
+  dialog.secondaryButton.action();
+  p.finishVaultPreparation('p:1');
+  p.finishVaultPreparation('p:1');
+  assert.deepEqual(actions, ['3:1', 'p:1']);
+  p.confirmVaultRestart({revision:9, error:0, passkeys:true, biometricUpgrade:true});
+  dialog.primaryButton.action();
+  p.finishVaultPreparation('p:1');
+  assert.deepEqual(actions, ['3:1', 'p:1']);
+  dialog.secondaryButton.action();
+  p.finishVaultPreparation('p:1');
+  p.finishVaultPreparation('p:1');
+  assert.deepEqual(actions, ['3:1', 'p:1', 'b:1']);
+});
+
+test('unavailable passkey providers cannot be selected and pending changes wait for confirmation', () => {
+  const p = page();
+  p.send = (...args) => p.calls.push(args);
+  p.passkeyPlatform = 'permission';
+  p.passkeyGoogle = false;
+  p.readPasskeySettings('system');
+  p.readPasskeySettings('google');
+  assert.deepEqual(p.calls, []);
+  assert.match(p.passkeySystemDetail(), /未获得/);
+  p.passkeyGoogle = true;
+  p.passkeyProvider = 'google';
+  p.readPasskeySettings('ask');
+  p.readPasskeySettings('google');
+  assert.deepEqual(p.calls, [['phonePasskeySettings', 'ask']]);
+  assert.equal(p.passkeyProviderLabel(), 'Google 密码管理工具');
+  p.passkeyProvider = 'ask';
+  p.passkeyPending = false;
+  assert.equal(p.passkeyProviderLabel(), '每次询问');
+  p.readPasskeySettings('reset');
+  assert.deepEqual(p.calls.at(-1), ['phonePasskeySettings', 'reset']);
+});
+
+test('a ready system provider can be selected independently of Google sync', () => {
+  const p = page();
+  p.send = (...args) => p.calls.push(args);
+  p.passkeyPlatform = 'ready';
+  p.passkeyGoogle = false;
+  p.readPasskeySettings('system');
+  assert.deepEqual(p.calls, [['phonePasskeySettings', 'system']]);
+  p.passkeyProvider = 'system';
+  assert.equal(p.passkeyProviderLabel(), '鸿蒙系统通行密钥');
+});
+
+test('an enabled password toggle never implies a running WebAuthn data type', () => {
+  const pending = [undefined, 'signedOut', 'off', 'disabled', 'starting', 'error', 'reauth', 'unknown'];
+  for (const state of pending) {
+    assert.doesNotMatch(passkeySyncSummary(state, true), /同步已开启/);
+  }
+  assert.match(passkeySyncSummary('active', false), /验证身份/);
+  assert.match(passkeySyncSummary('active', true), /通行密钥同步已开启/);
+  assert.match(passkeySyncSummary('off'), /密码和通行密钥/);
+  assert.match(passkeySyncSummary('error'), /问题/);
+});
+
+test('a working system authenticator without the web permission remains disabled', () => {
+  const p = page();
+  p.send = (...args) => p.calls.push(args);
+  p.passkeyPlatform = 'deviceOnly';
+  assert.match(p.passkeySystemDetail(), /设备支持.*未获得/);
+  p.readPasskeySettings('system');
+  assert.deepEqual(p.calls, []);
+  p.passkeyPlatform = 'unavailable';
+  assert.match(p.passkeySystemDetail(), /暂时无法/);
+  p.readPasskeySettings('system');
+  assert.deepEqual(p.calls, []);
 });

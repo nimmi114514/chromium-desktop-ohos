@@ -1,9 +1,53 @@
 --- a/ohos/adapter/browser/browser_adapter.cc
 +++ b/ohos/adapter/browser/browser_adapter.cc
-@@ -43,6 +43,12 @@
- 
+@@ -29,6 +29,8 @@
+
+ #include "ohos/adapter/browser/browser_adapter.h"
+ #include <chrono>
++#include <functional>
++#include <unordered_map>
+ #include <memory>
+ #include <mutex>
+ #include <string>
+@@ -43,6 +45,47 @@
+
  namespace ohos::adapter {
- 
+
++// PINs never go through ExecuteCommand, its URL field, or the JSON UI state.
++// The request owns the endpoint. Taking it is atomic with respect to cancel.
++namespace {
++using PinHandler = std::function<void(std::string)>;
++std::mutex& PinMutex() {
++  static std::mutex mutex;
++  return mutex;
++}
++std::unordered_map<int, PinHandler>& PinHandlers() {
++  static auto* handlers = new std::unordered_map<int, PinHandler>;
++  return *handlers;
++}
++}  // namespace
++
++ADAPTER_EXPORT_API void SetPhonePinHandler(int id, PinHandler handler) {
++  std::lock_guard<std::mutex> lock(PinMutex());
++  if (handler)
++    PinHandlers().insert_or_assign(id, std::move(handler));
++  else
++    PinHandlers().erase(id);
++}
++
++bool SubmitPhonePin(int id, std::string value) {
++  PinHandler handler;
++  {
++    std::lock_guard<std::mutex> lock(PinMutex());
++    auto entry = PinHandlers().extract(id);
++    if (!entry)
++      return false;
++    handler = std::move(entry.mapped());
++  }
++  handler(std::move(value));
++  return true;
++}
++
 +ADAPTER_EXPORT_API void PublishPhoneBrowserState(int widget, std::string state) {
 +  if (auto* callback = GetJSFunction("PhoneBrowser.State")) {
 +    callback->InvokeAsync<void>(widget, std::move(state));
@@ -13,10 +57,10 @@
  BrowserAdapter& BrowserAdapter::GetInstance() {
    static BrowserAdapter helper;
    return helper;
-@@ -61,14 +67,15 @@
+@@ -61,14 +104,15 @@
    static std::mutex command_mutex;
    std::lock_guard<std::mutex> lock(command_mutex);
- 
+
 -  CommandParameter param;
 +  CommandParameter param{};
 +  param.force_open = false;
@@ -29,9 +73,17 @@
 -       param.ToString().c_str());
 +  if (param.type != CommandType::kOpenURL)
 +    LOGI("[ohoswindow] BrowserAdapter::ExecuteCommand param: %{public}s", param.ToString().c_str());
- 
+
    auto result = std::make_shared<CommandResult>();
    if (param.type == CommandType::kGetWidget) {
+@@ -164,6 +208,7 @@
+
+ JSBIND_GLOBAL() {
+   JSBIND_FUNCTION(ExecuteCommand);
++  JSBIND_FUNCTION(SubmitPhonePin);
+   JSBIND_FUNCTION(GetBrowserCloseResponse);
+   JSBIND_FUNCTION(GetAppCloseResponse);
+ }
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -2181,11 +2181,17 @@
@@ -201,11 +253,12 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,234 @@
+@@ -2,17 +2,243 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
 +#include <set>
++#include "device/fido/cable/phone_cable.h"
  #include "chrome/browser/ui/ohos/execute_command_singleton.h"
 
  #include "base/command_line.h"
@@ -291,6 +344,12 @@
 +#include "chrome/browser/sessions/tab_restore_service_factory.h"
 +#include "chrome/browser/ui/browser_live_tab_context.h"
 +#include "chrome/browser/sync/session_sync_service_factory.h"
++#include "chrome/browser/webauthn/enclave_manager_factory.h"
++#include "chrome/browser/webauthn/phone_gpm_uv.h"
++#include "chrome/browser/webauthn/enclave_manager_interface.h"
++#include "chrome/browser/webauthn/passkey_model_factory.h"
++#include "components/webauthn/core/browser/passkey_model.h"
++#include "chrome/browser/ui/webauthn/authenticator_request_window.h"
 +#include "components/sessions/core/tab_restore_service.h"
 +#include "components/sync_sessions/session_sync_service.h"
 +#include "components/sync_sessions/open_tabs_ui_delegate.h"
@@ -411,6 +470,8 @@
 +#include "chrome/browser/ui/ohos/phone_autofill_view.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
 +#include "chrome/browser/ui/ohos/phone_passwords.h"
++#include "chrome/browser/ui/ohos/phone_passkey_policy.h"
++#include "content/public/browser/phone_passkey_offer.h"
 +#include "chrome/browser/ui/ohos/phone_theme_colors.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -436,7 +497,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +244,22 @@
+@@ -27,10 +253,28 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -446,9 +507,15 @@
 
 +namespace ohos::adapter {
 +ADAPTER_EXPORT_API void PublishPhoneBrowserState(int widget, std::string state);
++ADAPTER_EXPORT_API void SetPhonePinHandler(int id, std::function<void(std::string)> handler);
 +}
 +
  namespace chrome {
++namespace phone_gpm {
++namespace {
++void Complete(const std::string& id, int widget, std::string result);
++}
++}
 +namespace {
 +DEFINE_UI_CLASS_PROPERTY_KEY(int, kPhoneBottomToolbarInset, 0)
 +}
@@ -459,7 +526,7 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +284,4294 @@
+@@ -55,6 +299,4576 @@
  }
  }
 
@@ -1376,9 +1443,9 @@
 +  const int tab_id_;
 +};
 +
-+void PreparePhoneVault(BrowserWindowInterface* browser,
-+                       const CoreAccountId& account,
-+                       syncer::SyncService::UserActionableError error);
++void PreparePhoneVault(
++    BrowserWindowInterface* browser, const CoreAccountId& account,
++    std::optional<syncer::SyncService::UserActionableError> error);
 +
 +// One regular phone profile feeds both the NTP avatar and account settings.
 +class PhoneAccount : public base::SupportsUserData::Data,
@@ -1402,6 +1469,12 @@
 +      identity_.Observe(identity);
 +    if (auto* service = SyncServiceFactory::GetForProfile(profile))
 +      sync_.Observe(service);
++  }
++
++  void OfferPasskeyUnlock() {
++    Publish(true);
++    if (!last_account_.empty())
++      SendPhoneMessage(widget_, base::DictValue().Set("passkeyUnlock", revision_));
 +  }
 +
 +  void Handle(BrowserWindowInterface* browser, const std::string& action, const std::string& value) {
@@ -1433,6 +1506,17 @@
 +      else if (MatchesAccount(service, info) && !service->HasSyncConsent() &&
 +               !syncer::IsReplaceSyncPromosWithSignInPromosEnabled())
 +        signin_ui_util::EnableSyncFromSingleAccountPromo(profile_, info, signin_metrics::AccessPoint::kSettings);
++    } else if (action == "unlockPasskeys") {
++      if (content::RenderProcessHost::run_renderer_in_process() &&
++          MatchesAccount(service, info) && info.account_id == last_account_ &&
++          value == base::NumberToString(revision_) &&
++          service->GetActiveDataTypes().Has(syncer::WEBAUTHN_CREDENTIAL) &&
++          service->GetUserSettings()->GetSelectedTypes().Has(
++              syncer::UserSelectableType::kPasswords)) {
++        PreparePhoneVault(browser, info.account_id, std::nullopt);
++      } else {
++        SendPhoneMessage(widget_, base::DictValue().Set("vaultRestart", ""));
++      }
 +    } else if (action == "resolveSyncError" && MatchesAccount(service, info) &&
 +               info.account_id == last_account_) {
 +      auto request = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
@@ -1522,6 +1606,10 @@
 +  void OnRefreshTokensLoaded() override { Publish(false); }
 +  void OnRefreshTokenUpdatedForAccount(const CoreAccountInfo&) override { Publish(false); }
 +  void OnRefreshTokenRemovedForAccount(const CoreAccountId&) override { Publish(false); }
++  void OnSyncCycleCompleted(syncer::SyncService* service) override {
++    OnStateChanged(service);
++  }
++
 +  void OnStateChanged(syncer::SyncService*) override {
 +    // SetSelectedType() can notify synchronously, including halfway through
 +    // the history + tabs opt-in. Read back the final state like ManageSyncSettings.
@@ -1687,6 +1775,33 @@
 +    }
 +  }
 +
++  // Passwords and passkeys share a user preference but are separate Sync
++  // types. A running type alone says nothing about GPM device enrollment.
++  const char* PasskeySyncStatus(syncer::SyncService* service, bool paused) {
++    using Download = syncer::SyncService::DataTypeDownloadStatus;
++    using Transport = syncer::SyncService::TransportState;
++    constexpr auto type = syncer::WEBAUTHN_CREDENTIAL;
++    if (paused)
++      return "reauth";
++    if (!service || service->GetTransportState() == Transport::DISABLED)
++      return "disabled";
++    if (!service->GetUserSettings()->GetSelectedTypes().Has(
++            syncer::UserSelectableType::kPasswords))
++      return "off";
++    if (service->GetTransportState() != Transport::ACTIVE)
++      return "starting";
++    if (!service->GetPreferredDataTypes().Has(type))
++      return "disabled";
++    const auto download = service->GetDownloadStatusFor(type);
++    if (download == Download::kError)
++      return "error";
++    if (download != Download::kUpToDate ||
++        !service->GetActiveDataTypes().Has(type))
++      return "starting";
++    auto* model = PasskeyModelFactory::GetForProfile(profile_);
++    return model && model->IsReady() ? "active" : "starting";
++  }
++
 +  void Publish(bool force) {
 +    if (!widget_ || !identity_.IsObserving())
 +      return;
@@ -1788,6 +1903,14 @@
 +        status = "starting";
 +    }
 +    state.Set("status", status);
++    const std::string_view passkeys = info.IsEmpty() ? "signedOut" :
++        PasskeySyncStatus(available ? service : nullptr, paused);
++    state.Set("passkeySync", passkeys);
++    if (passkeys == "active") {
++      auto* enclave = EnclaveManagerFactory::GetForProfile(profile_);
++      if (enclave && enclave->IsLoaded())
++        state.Set("passkeyReady", enclave->IsReady());
++    }
 +    base::ListValue rows;
 +    if (available) {
 +      auto* settings = service->GetUserSettings();
@@ -2185,9 +2308,31 @@
 +          &PhoneSiteDialogs::Finish, base::Unretained(this), id,
 +          std::string("dismiss"), true));
 +    }
++    if (kind && *kind == "passkeySheet" && model.FindInt("pinDigits")) {
++      if (model.contains("pinForgot") && web_contents()) {
++        auto* manager = EnclaveManagerFactory::GetAsEnclaveManagerForProfile(
++            Profile::FromBrowserContext(web_contents()->GetBrowserContext()));
++        if (manager && manager->IsReady() && manager->has_wrapped_pin() &&
++            manager->uv_key_state(EnclaveManager::PlatformUvSupport::kUvKeyWithBiometrics) ==
++                EnclaveManager::UvKeyState::kNone) {
++          model.Set("offerBiometrics", true);
++        }
++      }
++      ohos::adapter::SetPhonePinHandler(
++          id, [runner = base::SingleThreadTaskRunner::GetCurrentDefault(),
++               weak = weak_.GetWeakPtr(), id](std::string pin) {
++            runner->PostTask(FROM_HERE, base::BindOnce(
++                &PhoneSiteDialogs::SubmitPin, weak, id, std::move(pin)));
++          });
++    }
 +    answers_.emplace(id, std::move(answer));
 +    SendPhoneMessage(widget_, base::DictValue().Set("siteDialog", std::move(model)));
 +    return id;
++  }
++  void CableAdvert(int id, const std::string& data) {
++    if (answers_.contains(id) && web_contents() &&
++        web_contents()->GetVisibility() == content::Visibility::VISIBLE)
++      device::cablev2::phone::OnServiceData(id, data);
 +  }
 +  void Finish(int id, const std::string& result, bool notify_delegate) {
 +    auto it = answers_.find(id);
@@ -2198,6 +2343,7 @@
 +      vault_timeout_.Stop();
 +      vault_id_ = 0;
 +    }
++    ohos::adapter::SetPhonePinHandler(id, {});
 +    auto answer = std::move(it->second);
 +    answers_.erase(it);
 +    SendPhoneMessage(widget_, base::DictValue().Set("siteDialogClosed", id));
@@ -2220,6 +2366,16 @@
 +  }
 +  void WebContentsDestroyed() override { CancelAll(); }
 + private:
++  void SubmitPin(int id, std::string pin) {
++    auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
++    if (!tab || !tab->IsActivated() ||
++        web_contents()->GetVisibility() != content::Visibility::VISIBLE) {
++      Finish(id, "dismiss", true);
++      return;
++    }
++    // Finish consumes the callback only if the same dialog still exists.
++    Finish(id, "pin:" + std::move(pin), true);
++  }
 +  void CancelAll(bool preserve_vault = false) {
 +    // Do not post a delayed cancellation against a future pending reload.
 +    if (repost_id_)
@@ -2232,6 +2388,7 @@
 +      vault_id_ = 0;
 +    }
 +    for (auto& [id, callback] : pending) {
++      ohos::adapter::SetPhonePinHandler(id, {});
 +      SendPhoneMessage(widget_, base::DictValue().Set("siteDialogClosed", id));
 +      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 +          FROM_HERE, base::BindOnce(std::move(callback), std::string("dismiss")));
@@ -2242,6 +2399,7 @@
 +  int vault_id_ = 0;
 +  base::OneShotTimer vault_timeout_;
 +  std::map<int, base::OnceCallback<void(const std::string&)>> answers_;
++  base::WeakPtrFactory<PhoneSiteDialogs> weak_{this};
 +};
 +
 +// Keep the phone's Backdrop requests separate from desktop theme sync.
@@ -2651,7 +2809,8 @@
 +  auto* contents = tab->GetContents();
 +  const GURL& url = contents->GetVisibleURL();
 +  const auto* signin = DiceTabHelper::FromWebContents(contents);
-+  if (contents->GetBrowserContext()->IsOffTheRecord() || (signin && signin->IsChromeSigninPage()) ||
++  if (IsPhonePasskeyRecoveryTab(contents) ||
++      contents->GetBrowserContext()->IsOffTheRecord() || (signin && signin->IsChromeSigninPage()) ||
 +      (!url.SchemeIsHTTPOrHTTPS() && !PhoneStartPage(url)))
 +    return {};
 +  return PhonePreviewId::Get(tab)->token.ToString() + "-" +
@@ -2667,6 +2826,7 @@
 +    auto* contents = tabs->GetWebContentsAt(i);
 +    auto* signin = DiceTabHelper::FromWebContents(contents);
 +    if (PendingPhoneClose(contents) || IsEmptyPhoneHubSlot(contents) ||
++        IsPhonePasskeyRecoveryTab(contents) ||
 +        (signin && signin->IsChromeSigninPage()))
 +      continue;
 +    if (i == tabs->active_index())
@@ -2895,9 +3055,9 @@
 +// The singleton renderer cannot be repurposed for GAIA. Wait for the
 +// regular session to reach disk, then recheck the account and the error.
 +// No identity, credentials, URLs or key data travel through ArkUI.
-+void PreparePhoneVault(BrowserWindowInterface* browser,
-+                       const CoreAccountId& account,
-+                       syncer::SyncService::UserActionableError error) {
++void PreparePhoneVault(
++    BrowserWindowInterface* browser, const CoreAccountId& account,
++    std::optional<syncer::SyncService::UserActionableError> error) {
 +  Profile* profile = browser->GetProfile();
 +  if (profile->IsOffTheRecord() || !PhoneRegularSession::Get(profile)) {
 +    SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("vaultRestart", ""));
@@ -2909,15 +3069,19 @@
 +        return data && base::ImportantFileWriter::WriteFileAtomically(file, data->AsStringView());
 +      }, PhoneSessionFile(profile), SnapshotPhoneTabs(browser)),
 +      base::BindOnce([](base::WeakPtr<BrowserWindowInterface> window, CoreAccountId expected,
-+                        syncer::SyncService::UserActionableError error, bool saved) {
++                        std::optional<syncer::SyncService::UserActionableError> error, bool saved) {
 +        if (!window) return;
 +        auto* identity = IdentityManagerFactory::GetForProfile(window->GetProfile());
 +        auto* sync = SyncServiceFactory::GetForProfile(window->GetProfile());
 +        std::string request;
 +        if (saved && identity && sync && sync->GetAccountInfo().account_id == expected &&
 +            identity->GetPrimaryAccountId(signin::ConsentLevel::kSignin) == expected &&
-+            sync->GetUserActionableError() == error) {
-+          request = base::NumberToString(static_cast<int>(error)) + ":" +
++            (error ? sync->GetUserActionableError() == *error
++                   : sync->GetActiveDataTypes().Has(syncer::WEBAUTHN_CREDENTIAL) &&
++                     sync->GetUserSettings()->GetSelectedTypes().Has(
++                         syncer::UserSelectableType::kPasswords))) {
++          const std::string action = error ? base::NumberToString(static_cast<int>(*error)) : "p";
++          request = action + ":" +
 +              base::NumberToString(identity->GetSessionIndexForPrimaryAccount().value_or(0));
 +        }
 +        // A just-completed web sign-in may still have pending cookie writes.
@@ -3133,6 +3297,11 @@
 +    GURL::Replacements redacted;
 +    redacted.ClearUsername();
 +    redacted.ClearPassword();
++    if (IsPhonePasskeyRecoveryTab(contents)) {
++      // Never send a Google reauthentication token to the ArkUI omnibox.
++      redacted.ClearQuery();
++      redacted.ClearRef();
++    }
 +    tab.Set("url", page ? page->url :
 +        contents->GetVisibleURL().ReplaceComponents(redacted).possibly_invalid_spec());
 +    entries.Append(std::move(tab));
@@ -3216,6 +3385,66 @@
 +    manager->SetCanonicalCookie(cookie, url, net::CookieOptions::MakeAllInclusive(),
 +        base::BindOnce([](base::RepeatingClosure next, net::CookieAccessResult) { next.Run(); }, ready));
 +  }
++}
++
++void PhonePasskeySettings(BrowserWindowInterface* browser,
++                          const std::string& value) {
++  using Platform = content::PhonePasskeyChooser::Platform;
++  auto* profile = browser->GetProfile();
++  // GPM is lazily loaded. Opening Settings can precede the first WebAuthn
++  // request by minutes. Never classify an unloaded registration as new.
++  if (auto* manager = EnclaveManagerFactory::GetAsEnclaveManagerForProfile(profile);
++      manager && !manager->IsLoaded()) {
++    manager->Load(base::BindOnce(
++        [](base::WeakPtr<BrowserWindowInterface> window, std::string choice) {
++          if (window)
++            PhonePasskeySettings(window.get(), choice);
++        }, browser->GetWeakPtr(), value));
++    return;
++  }
++  content::PhonePasskeyChooser::CheckBrowser(
++      profile, base::BindOnce(
++          [](base::WeakPtr<BrowserWindowInterface> window,
++             std::string value, bool google) {
++            if (!window)
++              return;
++            content::PhonePasskeyChooser::CheckPlatform(base::BindOnce(
++                [](base::WeakPtr<BrowserWindowInterface> window,
++                   std::string value, bool google, Platform platform) {
++                  if (!window)
++                    return;
++                  using namespace chrome::phone_passkeys;
++                  auto* prefs = window->GetProfile()->GetPrefs();
++                  const bool system = platform == Platform::kReady;
++                  google = google &&
++                      prefs->GetBoolean(password_manager::prefs::kCredentialsEnableService) &&
++                      prefs->GetBoolean(password_manager::prefs::kCredentialsEnablePasskeys);
++                  if (value == "reset")
++                    prefs->ClearPref(kProviderPref);
++                  else if (value == "ask" || (value == "system" && system) ||
++                      (value == "google" && google)) {
++                    prefs->SetString(kProviderPref, value);
++                  }
++                  auto current = EffectiveProvider(prefs->GetString(kProviderPref),
++                                                   system, google);
++                  auto* manager = EnclaveManagerFactory::GetAsEnclaveManagerForProfile(
++                      window->GetProfile());
++                  const bool ready = google && manager && manager->IsLoaded() &&
++                                     manager->IsReady();
++                  const bool has_uv = ready && manager->uv_key_state(
++                      EnclaveManager::PlatformUvSupport::kUvKeyWithBiometrics) !=
++                          EnclaveManager::UvKeyState::kNone;
++                  SendPhoneMessage(PhoneWidget(window.get()), base::DictValue()
++                      .Set("googleUvState", !ready ? "new" : !has_uv ? "pin" :
++                           manager->has_wrapped_pin() ? "both" : "biometric")
++                      .Set("passkeyProvider", std::string(current))
++                      .Set("passkeyPlatform", system ? "ready" :
++                           platform == Platform::kDeviceOnly ? "deviceOnly" :
++                           platform == Platform::kNotPermitted ? "permission" : "unavailable")
++                      .Set("passkeyCustom", prefs->HasPrefPath(kProviderPref))
++                      .Set("passkeyGoogle", google));
++                }, window, std::move(value), google));
++          }, browser->GetWeakPtr(), value));
 +}
 +
 +void PublishPhonePasswordAuth(BrowserWindowInterface* browser, bool available) {
@@ -3586,6 +3815,13 @@
 +
 +void RunPhoneAction(BrowserWindowInterface* browser, const std::string& action,
 +                    const std::string& value) {
++  if (action == "phoneGpmReply") {
++    if (value.size() >= 32 && value.size() <= 288 &&
++        !browser->GetProfile()->IsOffTheRecord()) {
++      phone_gpm::Complete(value.substr(0, 32), PhoneWidget(browser), value.substr(32));
++    }
++    return;
++  }
 +  if (phone_vault::IsVaultProcess()) {
 +    // No normal browser commands, including opening a supplied URL, are
 +    // accepted while the profile is dedicated to account verification.
@@ -3622,7 +3858,12 @@
 +      chrome::PhoneKeyboardShown(contents);
 +    return;
 +  }
-+  if (action == "siteDialogReply" || action == "autofillEvent") {
++  if (action == "phoneCable") {
++    device::cablev2::phone::SetSupported(value == "available");
++    return;
++  }
++  if (action == "siteDialogReply" || action == "autofillEvent" ||
++      action == "phoneCableAdvert") {
 +    auto reply = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
 +    auto id = reply ? reply->FindInt("id") : std::nullopt;
 +    const auto* decision = reply ? reply->FindString("decision") : nullptr;
@@ -3632,7 +3873,13 @@
 +      return;
 +    }
 +    auto* dialogs = static_cast<PhoneSiteDialogs*>(contents->GetUserData(&PhoneSiteDialogs::kKey));
-+    if (dialogs && id && decision) dialogs->Finish(*id, *decision, true);
++    if (action == "phoneCableAdvert") {
++      if (dialogs && id && decision)
++        dialogs->CableAdvert(*id, *decision);
++      return;
++    }
++    if (dialogs && id && decision && !decision->starts_with("pin:"))
++      dialogs->Finish(*id, *decision, true);
 +    return;
 +  }
 +  if (action == "watchBookmark") {
@@ -3695,6 +3942,7 @@
 +  }
 +  if (action == "account" || action == "accountSignin" || action == "accountSelect" ||
 +      action == "googlePreference" || action == "accountSignout" || action == "resolveSyncError" ||
++      action == "unlockPasskeys" ||
 +      action == "phoneSignin" || action == "signinTerms" || action == "historySyncOptIn" || action == "syncEncryption") {
 +    if (!browser->GetProfile()->IsOffTheRecord())
 +      PhoneAccount::For(browser->GetProfile(), PhoneWidget(browser)).Handle(browser, action, value);
@@ -4157,6 +4405,8 @@
 +        }, widget));
 +  } else if (action == "phoneLanguages" && !browser->GetProfile()->IsOffTheRecord()) {
 +    PhoneLanguages(browser->GetProfile(), PhoneWidget(browser), value);
++  } else if (action == "phonePasskeySettings" && !browser->GetProfile()->IsOffTheRecord()) {
++    PhonePasskeySettings(browser, value);
 +  } else if (action == "phonePasswordAuth" && !browser->GetProfile()->IsOffTheRecord()) {
 +    PhonePasswordAuth(browser, value);
 +  } else if (action == "phoneSafety" && !browser->GetProfile()->IsOffTheRecord()) {
@@ -4582,6 +4832,92 @@
 +}
 +}  // namespace
 +
++namespace phone_gpm {
++namespace {
++struct Pending {
++  int widget;
++  base::WeakPtr<content::WebContents> page;
++  bool signing;
++  Reply callback;
++};
++
++auto& PendingRequests() {
++  static base::NoDestructor<std::map<std::string, Pending>> requests;
++  return *requests;
++}
++
++void Complete(const std::string& id, int widget, std::string result) {
++  auto& requests = PendingRequests();
++  auto it = requests.find(id);
++  if (it == requests.end() || it->second.widget != widget)
++    return;
++  auto pending = std::move(it->second);
++  requests.erase(it);
++  if (pending.signing &&
++      (!pending.page || pending.page->GetVisibility() != content::Visibility::VISIBLE)) {
++    result.clear();
++  }
++  std::move(pending.callback).Run(std::move(result));
++}
++}  // namespace
++
++void Request(std::string operation, std::string alias, std::string data,
++             Reply callback) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto* window = GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
++  const int widget = PhoneWidget(window);
++  auto* page = window ? window->GetTabStripModel()->GetActiveWebContents() : nullptr;
++  const bool signing = operation == "sign";
++  if (!widget || window->GetProfile()->IsOffTheRecord() ||
++      (signing && (!page || page->GetVisibility() != content::Visibility::VISIBLE)) ||
++      PendingRequests().size() >= 32) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback), std::string()));
++    return;
++  }
++  std::string id = base::Token::CreateRandom().ToString();
++  PendingRequests().emplace(id, Pending{widget, page ? page->GetWeakPtr() : nullptr,
++                                        signing, std::move(callback)});
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce(&Complete, id, widget, std::string()),
++      signing ? base::Seconds(65) : base::Seconds(8));
++  SendPhoneMessage(widget, base::DictValue().Set("googleVerification",
++      base::DictValue().Set("id", id).Set("operation", operation)
++                       .Set("alias", alias).Set("data", data)));
++}
++}  // namespace phone_gpm
++
++bool NotifyPhonePasskeyChange(content::WebContents* contents, const char* event) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    return false;
++  }
++  // This is a completed operation, not another WebAuthn dialog. Publish just
++  // its outcome so a same-tab redirect cannot dismiss a pending prompt or
++  // leave a desktop bubble anchored to the hidden location bar.
++  auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  if (!tab || !tab->IsActivated() ||
++      contents->GetVisibility() != content::Visibility::VISIBLE ||
++      contents->GetBrowserContext()->IsOffTheRecord() || phone_vault::IsVaultProcess()) {
++    return true;
++  }
++  if (const int widget = PhoneWidget(tab->GetBrowserWindowInterface())) {
++    SendPhoneMessage(widget, base::DictValue()
++        .Set("passkeyNotice", event)
++        .Set("passkeyTab", static_cast<int>(tab->GetHandle().raw_value())));
++  }
++  return true;
++}
++
++void RequestPhonePasskeyUnlock(content::WebContents* contents) {
++  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  if (!tab || !tab->IsActivated() || contents->GetBrowserContext()->IsOffTheRecord() ||
++      contents->GetVisibility() != content::Visibility::VISIBLE || phone_vault::IsVaultProcess())
++    return;
++  auto* window = tab->GetBrowserWindowInterface();
++  if (window && PhoneWidget(window))
++    PhoneAccount::For(window->GetProfile(), PhoneWidget(window)).OfferPasskeyUnlock();
++}
++
 +void DispatchPhoneContextLink(content::WebContents* contents, const GURL& url, bool in_private) {
 +  auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
 +  if (!tab || !tab->IsActivated() || !url.SchemeIsHTTPOrHTTPS())
@@ -4704,11 +5040,24 @@
 +      auto* settings = service->GetUserSettings();
 +      const auto request = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +          phone_vault::kVaultSwitch);
-+      const bool retrieval = request.starts_with("3:") || request.starts_with("4:");
-+      done = !settings->IsTrustedVaultKeyRequired() &&
-+          (retrieval ? (!request.starts_with("3:") ||
-+                        service->GetActiveDataTypes().Has(syncer::PASSWORDS))
-+                     : !settings->IsTrustedVaultRecoverabilityDegraded());
++      if (request.starts_with("p:") || request.starts_with("b:")) {
++        // A password sync success must not finish a GPM device enrolment.
++        auto* identity = IdentityManagerFactory::GetForProfile(browser->GetProfile());
++        auto* enclave = EnclaveManagerFactory::GetAsEnclaveManagerForProfile(browser->GetProfile());
++        done = identity && enclave && enclave->IsLoaded() && enclave->IsReady() &&
++               (!request.starts_with("b:") || enclave->uv_key_state(
++                    EnclaveManager::PlatformUvSupport::kUvKeyWithBiometrics) !=
++                        EnclaveManager::UvKeyState::kNone) &&
++               identity->GetPrimaryAccountId(signin::ConsentLevel::kSignin) ==
++                   service->GetAccountInfo().account_id &&
++               service->GetActiveDataTypes().Has(syncer::WEBAUTHN_CREDENTIAL);
++      } else {
++        const bool retrieval = request.starts_with("3:") || request.starts_with("4:");
++        done = !settings->IsTrustedVaultKeyRequired() &&
++            (retrieval ? (!request.starts_with("3:") ||
++                          service->GetActiveDataTypes().Has(syncer::PASSWORDS))
++                       : !settings->IsTrustedVaultRecoverabilityDegraded());
++      }
 +    }
 +    SendPhoneMessage(widget, base::DictValue().Set("vaultState",
 +        done ? "done" : ready ? "ready" : active->IsLoading() ? "loading" :
@@ -4754,7 +5103,7 @@
  // static
  ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
    static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +4620,32 @@
+@@ -103,12 +4917,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -4779,7 +5128,9 @@
 +          RunPhoneAction(item, action, param.url);
 +          if (action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
 +              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
-+              action != "keyboardShown" && action != "privatePasswords" && action != "library" &&
++              action != "keyboardShown" && action != "phoneGpmReply" &&
++              action != "phoneCable" && action != "phoneCableAdvert" &&
++              action != "phonePasskeySettings" && action != "privatePasswords" && action != "library" &&
 +              action != "find" && action != "findPrevious")
 +            PublishPhoneTabs(item);
 +          return false;
@@ -7167,16 +7518,24 @@
 --- a/ui/base/ime/ohos/input_method_ohos.cc
 +++ b/ui/base/ime/ohos/input_method_ohos.cc
 @@ -4,6 +4,7 @@
- 
+
  #include "ui/base/ime/ohos/input_method_ohos.h"
- 
+
 +#include <atomic>
  #include <cstdint>
  #include <functional>
  #include <iostream>
-@@ -40,6 +41,23 @@
+@@ -20,6 +21,7 @@
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/common/ohos_phone_vault.h"
+ #include "deviceinfo.h"
+ #include "ohos/adapter/device_info/device_info.h"
+ #include "ohos/adapter/ime_adapter/native_apis.h"
+@@ -40,6 +42,23 @@
  #include "ui/gfx/geometry/transform.h"
- 
+
  namespace ui {
 +namespace {
 +// The IME reports panel state on its own sequence. Only compare identities on
@@ -7198,9 +7557,9 @@
  const float kDefaultRatio = 1.0f;
  const gfx::PointF kInvalidPoint(-1.0f, -1.0f);
  const int kAttachVirtualKeyboardDelay = 100;
-@@ -174,6 +192,11 @@
+@@ -174,6 +193,11 @@
  }
- 
+
  void InputMethodOHOS::OnKeyboardStatusChanged(bool shown) {
 +  if (shown) {
 +    visible_panel_owner.store(this);
@@ -7210,7 +7569,32 @@
    if (is_keyboard_shown_ == shown) {
      return;
    }
-@@ -1279,7 +1302,7 @@
+@@ -256,6 +280,24 @@
+     return;
+   }
+
++  // GAIA's segmented PIN widget advances on a digit keydown. Sending
++  // PROCESSKEY + a text commit instead appends every digit to the first box.
++  // Restrict the conversion to a single non-composing keypad keystroke in
++  // the dedicated verification process. Leave paste and composition intact.
++  if (inputText.size() == 1 && inputText[0] >= u'0' && inputText[0] <= u'9' &&
++      preview_text_.empty() && GetCurrentTextInputMode() == TEXT_INPUT_MODE_NUMERIC &&
++      phone_vault::IsVaultProcess()) {
++    constexpr DomCode kDigits[] = {
++        DomCode::DIGIT0, DomCode::DIGIT1, DomCode::DIGIT2, DomCode::DIGIT3,
++        DomCode::DIGIT4, DomCode::DIGIT5, DomCode::DIGIT6, DomCode::DIGIT7,
++        DomCode::DIGIT8, DomCode::DIGIT9};
++    const int digit = inputText[0] - u'0';
++    if (IsDispatchedPressAndReleaseKeyEvents(
++            1, static_cast<KeyboardCode>(VKEY_0 + digit), kDigits[digit])) {
++      return;
++    }
++  }
++
+   ui::KeyEvent key_down_event{EventType::kKeyPressed, ui::VKEY_PROCESSKEY,
+                               ui::DomCode::NONE,      ui::EF_IS_SYNTHESIZED,
+                               ui::DomKey::PROCESS,    ui::EventTimeForNow()};
+@@ -1279,7 +1321,7 @@
      CheckAndReleaseApiResources();
    }
    is_attach_ = false;
@@ -7219,7 +7603,7 @@
    ResetAttachConfig();
    preview_text_.clear();
    preview_cursor_ = 0;
-@@ -1686,7 +1709,7 @@
+@@ -1686,7 +1728,7 @@
      ime_instance.DetachTextInput();
    }
    is_attach_ = false;
@@ -9169,7 +9553,7 @@
    const gfx::RectF element_bounds_in_screen_space =
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_passwords.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,36 @@
 +#ifndef CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
 +#define CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
 +
@@ -9195,6 +9579,10 @@
 +base::OnceClosure GetPhoneVaultAction(content::WebContents* contents);
 +void PhonePasswordFocusChanged(content::WebContents* contents, bool focused);
 +void PhoneKeyboardShown(content::WebContents* contents);
++// Returns true when the phone shell owns the notification, even for a
++// background tab where no UI should be shown.
++bool NotifyPhonePasskeyChange(content::WebContents* contents, const char* event);
++void PhonePasskeysChanged(content::WebContents* contents);
 +bool RefreshPhonePasswordBar(content::WebContents* contents);
 +void ShowPhoneLoginSuggestions(
 +    content::WebContents* contents,
@@ -9204,7 +9592,7 @@
 +#endif
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_passwords.cc
-@@ -0,0 +1,1115 @@
+@@ -0,0 +1,1178 @@
 +#include "chrome/browser/ui/ohos/phone_passwords.h"
 +
 +#include <algorithm>
@@ -9227,6 +9615,9 @@
 +#include "chrome/browser/password_manager/chrome_password_manager_client.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
 +#include "components/autofill/content/browser/content_autofill_driver.h"
++#include "components/autofill/core/browser/autofill_field.h"
++#include "components/autofill/core/browser/form_structure.h"
++#include "components/autofill/core/browser/foundations/autofill_manager.h"
 +#include "components/autofill/core/browser/suggestions/suggestion.h"
 +#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 +#include "components/device_reauth/device_authenticator.h"
@@ -10024,6 +10415,53 @@
 +             autofill::FieldRendererId(frame->GetFocusedDOMNodeId().value());
 +}
 +
++// A conditional WebAuthn request survives dismissal of the transport
++// chooser. Ask its delegate again for the *currently focused* field. Never
++// replay a previous request's credential IDs after the keyboard reopens.
++bool AcceptsConditionalPasskeys(content::RenderFrameHost* frame) {
++  if (!frame || !frame->GetFocusedDOMNodeId())
++    return false;
++  auto* autofill_driver = autofill::ContentAutofillDriver::GetForRenderFrameHost(frame);
++  const autofill::FieldGlobalId field(
++      autofill::LocalFrameToken(frame->GetFrameToken().value()),
++      autofill::FieldRendererId(frame->GetFocusedDOMNodeId().value()));
++  const auto* form = autofill_driver ?
++      autofill_driver->GetAutofillManager().FindCachedFormById(field) : nullptr;
++  const auto* input = form ? form->GetFieldById(field) : nullptr;
++  return input && input->parsed_autocomplete() &&
++         input->parsed_autocomplete()->webauthn;
++}
++
++std::vector<PasskeyAction> LivePasskeys(content::WebContents* tab) {
++  auto* frame = GetLoginFrame(tab);
++  if (!AcceptsConditionalPasskeys(frame) ||
++      !frame->GetLastCommittedOrigin().IsSameOriginWith(
++          tab->GetPrimaryMainFrame()->GetLastCommittedOrigin()))
++    return {};
++  auto* driver = password_manager::ContentPasswordManagerDriver::
++      GetForRenderFrameHost(frame);
++  auto* client = ChromePasswordManagerClient::FromWebContents(tab);
++  auto* delegate = client && driver && driver->CanShowAutofillUi()
++      ? client->GetWebAuthnCredentialsDelegateForDriver(driver) : nullptr;
++  if (!delegate || delegate->HasPendingPasskeySelection())
++    return {};
++  const auto available = delegate->GetPasskeys();
++  if (!available.has_value())
++    return {};
++  std::vector<PasskeyAction> actions;
++  for (const auto& key : *available.value()) {
++    if (key.credential_id().empty())
++      continue;
++    const std::string& label =
++        key.username().empty() ? key.display_name() : key.username();
++    if (!label.empty())
++      actions.push_back({label, base::Base64Encode(key.credential_id())});
++  }
++  if (delegate->IsSecurityKeyOrHybridFlowAvailable())
++    actions.push_back({{}, {}});
++  return actions;
++}
++
 +void AcceptPasskey(content::WebContents* tab, const PasskeyAction& action) {
 +  auto* frame = GetLoginFrame(tab);
 +  auto* client = ChromePasswordManagerClient::FromWebContents(tab);
@@ -10178,16 +10616,16 @@
 +  std::erase_if(actions, [](const auto& action) {
 +    return !action.platform_token.is_empty();
 +  });
-+  if (target || !actions.empty()) {
++  if (AcceptsConditionalPasskeys(GetLoginFrame(contents))) {
 +    auto* frame = GetLoginFrame(contents);
 +    if (frame && frame->GetLastCommittedOrigin().IsSameOriginWith(
 +                     contents->GetPrimaryMainFrame()->GetLastCommittedOrigin())) {
 +      if (auto* offer = content::PhonePasskeyOffer::For(frame))
-+        actions.insert(actions.begin(), {"此设备", {}, offer->token()});
++        actions.insert(actions.begin(), {"鸿蒙系统通行密钥", {}, offer->token()});
 +    }
 +  }
 +  if (!target && actions.empty()) {
-+    if (bar.id && (!bar.MatchesField(contents) || bar.target))
++    if (bar.id)
 +      bar.Close(contents);
 +    return false;
 +  }
@@ -10231,10 +10669,7 @@
 +}  // namespace
 +
 +bool RefreshPhonePasswordBar(content::WebContents* contents) {
-+  auto& bar = PasswordBar::For(contents);
-+  if (bar.id && bar.MatchesField(contents))
-+    return OfferCredentials(contents, bar.passkeys);
-+  return OfferCredentials(contents, {});
++  return OfferCredentials(contents, LivePasskeys(contents));
 +}
 +
 +void ShowPhoneLoginSuggestions(
@@ -10269,7 +10704,19 @@
 +  }
 +  if (hybrid)
 +    actions.push_back({{}, {}});
++  // A later password-only result must not evict a live conditional offer.
++  if (actions.empty())
++    actions = LivePasskeys(contents);
 +  OfferCredentials(contents, std::move(actions));
++}
++
++void PhonePasskeysChanged(content::WebContents* contents) {
++  // A site can cancel or replace a request without changing focus. Only
++  // update an existing accessory, never resurrect one the user dismissed.
++  auto* bar = static_cast<PasswordBar*>(contents->GetUserData(&PasswordBar::kKey));
++  if (bar && bar->id && bar->MatchesField(contents) &&
++      (!bar->passkeys.empty() || AcceptsConditionalPasskeys(GetLoginFrame(contents))))
++    RefreshPhonePasswordBar(contents);
 +}
 +
 +void PhoneKeyboardShown(content::WebContents* contents) {
@@ -10285,7 +10732,11 @@
 +    return;
 +  auto& bar = PasswordBar::For(contents);
 +  bar.dismissed = false;
-+  if (RefreshPhonePasswordBar(contents) || !frame->HasTransientUserActivation())
++  const bool offered = RefreshPhonePasswordBar(contents);
++  // Autofill also owns asynchronous WebAuthn discovery. A password-only
++  // offer may have won the race, so allow the renderer to query it again.
++  if (!frame->HasTransientUserActivation() ||
++      (offered && (!bar.passkeys.empty() || !AcceptsConditionalPasskeys(frame))))
 +    return;
 +  autofill::AutofillDriver* driver =
 +      autofill::ContentAutofillDriver::GetForRenderFrameHost(frame);
@@ -11664,7 +12115,7 @@
 
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_vault.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,62 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -11685,11 +12136,23 @@
 +  const auto request = base::CommandLine::ForCurrentProcess()
 +                           ->GetSwitchValueASCII(kVaultSwitch);
 +  size_t index = 0;
-+  if (request.size() < 3 || request[0] < '3' || request[0] > '6' ||
++  if (request.size() < 3 || request.size() > 7 ||
++      (request[0] != 'p' && request[0] != 'b' && (request[0] < '3' || request[0] > '6')) ||
 +      request[1] != ':' || !base::StringToSizeT(request.substr(2), &index)) {
 +    return {};
 +  }
 +  const auto* urls = GaiaUrls::GetInstance();
++  if (request[0] == 'p' || request[0] == 'b') {
++    const GURL url = urls->SigninChromePasskeyUnlockUrl(index);
++    if (!IsVaultURL(url) || !urls->gaia_origin().IsSameOriginWith(url))
++      return {};
++    if (!sign_in)
++      return url;
++    return net::AppendQueryParameter(
++        net::AppendQueryParameter(urls->gaia_url().Resolve("/ServiceLogin"),
++                                  "authuser", base::NumberToString(index)),
++        "continue", url.spec());
++  }
 +  const GURL url = request[0] <= '4'
 +      ? urls->SigninChromeSyncKeysRetrievalUrl(index)
 +      : urls->SigninChromeSyncKeysRecoverabilityDegradedUrl(index);
@@ -11775,6 +12238,1033 @@
 +}  // namespace phone_vault
 +
 +#endif  // CONTENT_PUBLIC_COMMON_OHOS_PHONE_VAULT_H_
+--- a/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
++++ b/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
+@@ -3,12 +3,16 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate.h"
+-#include "content/public/browser/phone_passkey_offer.h"
+
+ #include <optional>
+
+ #include "base/base64.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/task/single_thread_task_runner.h"
++#include "chrome/browser/ui/ohos/phone_passwords.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "base/location.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/time/time.h"
+@@ -67,34 +71,6 @@
+   if (!authenticator_delegate) {
+     return;
+   }
+-  // A conditional request can offer HarmonyOS only after an explicit click.
+-  // Preserve the current offer on dismissal, and never reuse a stale request.
+-  auto* chooser = content::PhonePasskeyChooser::For(web_contents_);
+-  auto* offer = content::PhonePasskeyOffer::For(frame_host_);
+-  if (offer && chooser) {
+-    using Destination = content::PhonePasskeyChooser::Destination;
+-    offer->picker = chooser->Choose(
+-        web_contents_, authenticator_delegate->dialog_model()->relying_party_id,
+-        false, true, false, security_key_or_hybrid_flow_available_.value(),
+-        base::BindOnce([](base::WeakPtr<ChromeWebAuthnCredentialsDelegate> self,
+-                          base::UnguessableToken token, Destination choice) {
+-          if (!self)
+-            return;
+-          auto* current = content::PhonePasskeyOffer::For(self->frame_host_);
+-          if (!current || current->token() != token)
+-            return;
+-          current->picker.RunAndReset();
+-          if (choice == Destination::kSystem) {
+-            current->Select(token);
+-          } else if (choice == Destination::kExternal) {
+-            auto* request = AuthenticatorRequestScheduler::GetRequestDelegate(
+-                self->web_contents_);
+-            if (request)
+-              request->dialog_controller()->TransitionToModalWebAuthnRequest();
+-          }
+-        }, weak_ptr_factory_.GetWeakPtr(), offer->token()));
+-    return;
+-  }
+   authenticator_delegate->dialog_controller()
+       ->TransitionToModalWebAuthnRequest();
+ #else
+@@ -230,8 +206,7 @@
+
+ bool ChromeWebAuthnCredentialsDelegate::IsSecurityKeyOrHybridFlowAvailable()
+     const {
+-  return content::PhonePasskeyOffer::For(frame_host_) ||
+-         security_key_or_hybrid_flow_available_.value();
++  return security_key_or_hybrid_flow_available_.value();
+ }
+
+ void ChromeWebAuthnCredentialsDelegate::RequestNotificationWhenPasskeysReady(
+@@ -292,6 +267,19 @@
+ }
+
+ void ChromeWebAuthnCredentialsDelegate::NotifyClientsOfPasskeyAvailability() {
++  if (!web_contents_->IsBeingDestroyed() &&
++      web_contents_->GetFocusedFrame() == frame_host_ &&
++      frame_host_->IsActive() && frame_host_->GetFocusedDOMNodeId()) {
++    // Allow password-manager callbacks and the request restart to finish
++    // before reading the current conditional request. Never cross documents.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce([](content::WeakDocumentPtr document) {
++          auto* frame = document.AsRenderFrameHostIfValid();
++          auto* tab = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
++          if (tab && !tab->IsBeingDestroyed() && tab->GetFocusedFrame() == frame)
++            chrome::PhonePasskeysChanged(tab);
++        }, frame_host_->GetWeakDocumentPtr()));
++  }
+   std::vector<base::OnceClosure> callbacks;
+   callbacks.swap(passkeys_available_callbacks_);
+
+--- a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
++++ b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
+@@ -20,6 +20,9 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/timer/timer.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_OHOS)
++#include "chrome/browser/ui/ohos/phone_passwords.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
+@@ -681,18 +684,34 @@
+
+ void ManagePasswordsUIController::OnPasskeySaved(bool gpm_pin_created,
+                                                  std::string passkey_rp_id) {
++#if BUILDFLAG(IS_OHOS)
++  if (chrome::NotifyPhonePasskeyChange(
++          web_contents(), gpm_pin_created ? "savedWithPin" : "saved")) {
++    return;
++  }
++#endif
+   passwords_data_.OnPasskeySaved(gpm_pin_created, std::move(passkey_rp_id));
+   bubble_status_ = BubbleStatus::SHOULD_POP_UP;
+   UpdateBubbleAndIconVisibility();
+ }
+
+ void ManagePasswordsUIController::OnPasskeyDeleted() {
++#if BUILDFLAG(IS_OHOS)
++  if (chrome::NotifyPhonePasskeyChange(web_contents(), "deleted")) {
++    return;
++  }
++#endif
+   passwords_data_.OnPasskeyDeleted();
+   bubble_status_ = BubbleStatus::SHOULD_POP_UP;
+   UpdateBubbleAndIconVisibility();
+ }
+
+ void ManagePasswordsUIController::OnPasskeyUpdated(std::string passkey_rp_id) {
++#if BUILDFLAG(IS_OHOS)
++  if (chrome::NotifyPhonePasskeyChange(web_contents(), "updated")) {
++    return;
++  }
++#endif
+   passwords_data_.OnPasskeyUpdated(std::move(passkey_rp_id));
+   bubble_status_ = BubbleStatus::SHOULD_POP_UP;
+   UpdateBubbleAndIconVisibility();
+@@ -700,12 +719,22 @@
+
+ void ManagePasswordsUIController::OnPasskeyNotAccepted(
+     std::string passkey_rp_id) {
++#if BUILDFLAG(IS_OHOS)
++  if (chrome::NotifyPhonePasskeyChange(web_contents(), "notAccepted")) {
++    return;
++  }
++#endif
+   passwords_data_.OnPasskeyNotAccepted(std::move(passkey_rp_id));
+   bubble_status_ = BubbleStatus::SHOULD_POP_UP;
+   UpdateBubbleAndIconVisibility();
+ }
+
+ void ManagePasswordsUIController::OnPasskeyUpgrade(std::string passkey_rp_id) {
++#if BUILDFLAG(IS_OHOS)
++  if (chrome::NotifyPhonePasskeyChange(web_contents(), "upgraded")) {
++    return;
++  }
++#endif
+   passwords_data_.OnPasskeyUpgrade(std::move(passkey_rp_id));
+   bubble_status_ = BubbleStatus::SHOULD_POP_UP;
+   UpdateBubbleAndIconVisibility();
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
+@@ -36,6 +36,7 @@
+ #include "ui/views/bubble/bubble_frame_view.h"
+ #include "ui/views/controls/button/md_text_button.h"
+ #include "ui/views/controls/throbber.h"
++#include "base/command_line.h"
+ #include "ui/views/layout/box_layout_view.h"
+ #include "ui/views/layout/fill_layout.h"
+ #include "ui/views/layout/layout_manager.h"
+@@ -66,8 +67,15 @@
+
+   SetModalType(ui::mojom::ModalType::kChild);
+   SetShowCloseButton(false);
+-  set_fixed_width(views::LayoutProvider::Get()->GetDistanceMetric(
+-      views::DISTANCE_MODAL_DIALOG_PREFERRED_WIDTH));
++  int width = views::LayoutProvider::Get()->GetDistanceMetric(
++      views::DISTANCE_MODAL_DIALOG_PREFERRED_WIDTH);
++  // Constrain any remaining Views fallback in narrow or split windows.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    const int viewport = web_contents->GetContainerBounds().width();
++    if (viewport > 32)
++      width = std::min(width, viewport - 32);
++  }
++  set_fixed_width(width);
+
+   // Currently, all sheets have a label on top and controls at the bottom.
+   // Consider moving this to AuthenticatorRequestSheetView if this changes.
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
+@@ -3,11 +3,27 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.h"
++#include "device/fido/cable/phone_cable.h"
+
+ #include <memory>
+ #include <utility>
+
++#include "base/base64.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/command_line.h"
++#include "base/functional/bind.h"
+ #include "base/scoped_observation.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "chrome/browser/ui/webauthn/sheet_models.h"
++#include "chrome/browser/ui/webauthn/user_actions.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/qr_code_generator/bitmap_generator.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/gfx/image/image.h"
+ #include "chrome/browser/ui/views/extensions/security_dialog_tracker.h"
+ #include "chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.h"
+ #include "chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.h"
+@@ -46,8 +62,17 @@
+     AuthenticatorRequestDialogViewControllerViews(
+         content::WebContents* web_contents,
+         AuthenticatorRequestDialogModel* model)
+-    : model_(model),
+-      view_(new AuthenticatorRequestDialogView(web_contents, model_)) {
++    : model_(model) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    phone_contents_ = web_contents->GetWeakPtr();
++  else
++    CreateWidget(web_contents);
++  observation_.Observe(model_);
++}
++
++void AuthenticatorRequestDialogViewControllerViews::CreateWidget(
++    content::WebContents* web_contents) {
++  view_ = new AuthenticatorRequestDialogView(web_contents, model_);
+   CHECK(model_, base::NotFatalUntil::M162);
+   CHECK(!model_->should_dialog_be_closed(), base::NotFatalUntil::M162);
+
+@@ -55,23 +80,315 @@
+       view_, web_contents, views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+   extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
+       widget_.get());
+-
+-  observation_.Observe(model_);
+ }
+
+ AuthenticatorRequestDialogViewControllerViews::
+-    ~AuthenticatorRequestDialogViewControllerViews() = default;
++    ~AuthenticatorRequestDialogViewControllerViews() {
++  ClearPhoneSheet();
++}
++
++namespace {
++using Step = AuthenticatorRequestDialogModel::Step;
++using AcceptState = AuthenticatorRequestSheetModel::AcceptButtonState;
++
++bool IsNumericPin(Step step) {
++  return step == Step::kGPMCreatePin || step == Step::kGPMEnterPin ||
++         step == Step::kGPMChangePin;
++}
++
++bool IsPhonePin(Step step) {
++  return IsNumericPin(step) || step == Step::kGPMCreateArbitraryPin ||
++         step == Step::kGPMEnterArbitraryPin || step == Step::kGPMChangeArbitraryPin;
++}
++
++int PinDigits(Step step, AuthenticatorRequestSheetModel* sheet) {
++  return IsNumericPin(step)
++             ? static_cast<AuthenticatorGpmPinSheetModel*>(sheet)->pin_digits_count()
++             : 0;
++}
++
++void AddPhonePin(Step step, AuthenticatorRequestSheetModel* sheet,
++                 base::DictValue& prompt) {
++  const int digits = PinDigits(step, sheet);
++  prompt.Set("pinDigits", digits);
++  prompt.Set("pinHint", sheet->GetHint());
++  prompt.Set("positive", sheet->GetAcceptButtonLabel());
++  if (sheet->IsForgotGPMPinButtonVisible()) {
++    prompt.Set("pinForgot", l10n_util::GetStringUTF16(
++        IDS_WEBAUTHN_FORGOT_GPM_PIN_BUTTON));
++  }
++  if (sheet->IsGPMPinOptionsButtonVisible()) {
++    prompt.Set("pinSwitch", l10n_util::GetStringUTF16(
++        digits ? IDS_WEBAUTHN_GPM_PIN_OPTION_ALPHANUMERIC
++               : IDS_WEBAUTHN_GPM_PIN_OPTION_NUMBERS));
++  }
++}
++
++bool UsePhoneSheet(const AuthenticatorRequestDialogModel& model) {
++  if (IsPhonePin(model.step()))
++    return true;
++  switch (model.step()) {
++    case Step::kMechanismSelection:
++      return model.ui_presentation != UIPresentation::kModalImmediate;
++    case Step::kSelectPriorityMechanism:
++    case Step::kErrorNoAvailableTransports:
++    case Step::kErrorNoPasskeys:
++    case Step::kErrorInternalUnrecognized:
++    case Step::kTimedOut:
++    case Step::kKeyNotRegistered:
++    case Step::kKeyAlreadyRegistered:
++    case Step::kMissingCapability:
++    case Step::kStorageFull:
++    case Step::kUsbInsertAndActivate:
++    case Step::kBlePowerOnAutomatic:
++    case Step::kBlePowerOnManual:
++    case Step::kCableV2QRCode:
++    case Step::kCableV2Connecting:
++    case Step::kCableV2Connected:
++    case Step::kCableV2Error:
++    case Step::kGPMLockedPin:
++    case Step::kGPMCreatePasskey:
++    case Step::kGPMTrustThisComputerCreation:
++    case Step::kGPMTrustThisComputerAssertion:
++    case Step::kGPMError:
++    case Step::kGPMConnecting:
++      return true;
++    default:
++      return false;
++  }
++}
++
++void AddPhoneQr(const AuthenticatorRequestDialogModel& model,
++                AuthenticatorRequestSheetModel* sheet,
++                base::DictValue& prompt) {
++  if (!model.cable_qr_string)
++    return;
++  using namespace qr_code_generator;
++  auto bitmap = GenerateBitmap(base::as_byte_span(*model.cable_qr_string),
++                               ModuleStyle::kCircles, LocatorStyle::kRounded,
++                               CenterImage::kPasskey, QuietZone::kIncluded);
++  if (!bitmap.has_value())
++    return;
++  auto png = gfx::Image::CreateFrom1xBitmap(bitmap.value()).As1xPNGBytes();
++  if (!png || !png->size())
++    return;
++  // Use the same ephemeral QR as Chromium. No file, URL or plaintext
++  // pairing string is handed to the page or to the address bar.
++  prompt.Set("qrImage", "data:image/png;base64," + base::Base64Encode(base::span(*png)));
++  const bool create = model.request_type == device::FidoRequestType::kMakeCredential;
++  const auto rp = base::UTF8ToUTF16(model.relying_party_id);
++  prompt.Set("body", l10n_util::GetStringFUTF16(
++      create ? IDS_WEBAUTHN_USE_YOUR_PHONE_OR_TABLET_CREATE_DESCRIPTION
++             : IDS_WEBAUTHN_USE_YOUR_PHONE_OR_TABLET_SIGN_IN_DESCRIPTION, rp));
++  if (model.show_security_key_on_qr_sheet) {
++    auto text = l10n_util::GetStringFUTF16(
++        create ? IDS_WEBAUTHN_USE_YOUR_SECURITY_KEY_CREATE_DESCRIPTION
++               : IDS_WEBAUTHN_USE_YOUR_SECURITY_KEY_SIGN_IN_DESCRIPTION, rp);
++    auto warning = static_cast<AuthenticatorHybridAndSecurityKeySheetModel*>(
++        sheet)->GetAttestationWarning();
++    if (warning)
++      text += u"\n" + *warning;
++    prompt.Set("help", text);
++  }
++}
++}  // namespace
++
++void AuthenticatorRequestDialogViewControllerViews::ClearPhoneSheet() {
++  weak_.InvalidateWeakPtrs();
++  if (phone_dialog_ && phone_contents_)
++    chrome::ClosePhoneSiteDialog(phone_contents_.get(), phone_dialog_);
++  phone_dialog_ = 0;
++  phone_sheet_.reset();
++}
++
++void AuthenticatorRequestDialogViewControllerViews::PresentPhoneSheet() {
++  if (!phone_contents_ || !phone_sheet_)
++    return;
++  weak_.InvalidateWeakPtrs();
++  if (phone_dialog_)
++    chrome::ClosePhoneSiteDialog(phone_contents_.get(), phone_dialog_);
++  auto* sheet = phone_sheet_->model();
++  base::DictValue prompt;
++  prompt.Set("kind", "passkeySheet");
++  prompt.Set("origin", model_->relying_party_id);
++  const Step step = model_->step();
++  if (IsPhonePin(step) || step == Step::kGPMCreatePasskey ||
++      step == Step::kGPMTrustThisComputerCreation ||
++      step == Step::kGPMTrustThisComputerAssertion ||
++      step == Step::kGPMLockedPin || step == Step::kGPMError ||
++      step == Step::kGPMConnecting) {
++    prompt.Set("providerName", l10n_util::GetStringUTF16(
++        IDS_WEBAUTHN_SOURCE_GOOGLE_PASSWORD_MANAGER));
++  }
++  prompt.Set("title", sheet->GetStepTitle());
++  if (IsPhonePin(model_->step()) && !model_->ui_disabled_)
++    AddPhonePin(model_->step(), sheet, prompt);
++  // The create-user sheet normally adds a separate label for the RP's
++  // username. Keep it distinct from both the RP ID and the Google account.
++  if (model_->step() == Step::kGPMCreatePasskey ||
++      model_->step() == Step::kGPMTrustThisComputerCreation) {
++    prompt.Set("username", model_->user_entity.name.value_or(""));
++    prompt.Set("passkeyDisplayName", model_->user_entity.display_name.value_or(""));
++  }
++  std::u16string body = sheet->GetStepDescription();
++  for (const auto& info : sheet->GetAdditionalDescriptions())
++    body += u"\n" + info;
++  if (!sheet->GetError().empty())
++    prompt.Set("passkeyError", sheet->GetError());
++  prompt.Set("body", body);
++  prompt.Set("inProgress", sheet->IsActivityIndicatorVisible() ||
++      (IsPhonePin(model_->step()) && model_->ui_disabled_));
++  prompt.Set("allowDisabled", model_->ui_disabled_);
++  if (sheet->IsCancelButtonVisible())
++    prompt.Set("negative", sheet->GetCancelButtonLabel());
++  // Onboarding always leads to PIN setup. Keep the actual Create action
++  // distinct from advancing to that step for an empty GPM account.
++  if (model_->step() == Step::kGPMCreatePasskey && model_->in_onboarding_flow) {
++    prompt.Set("positive", l10n_util::GetStringUTF16(IDS_WEBAUTHN_PIN_ENTRY_NEXT));
++  } else if (sheet->GetAcceptButtonState() == AcceptState::kEnabled) {
++    prompt.Set("positive", sheet->GetAcceptButtonLabel());
++  }
++  if (sheet->IsOtherMechanismButtonVisible())
++    prompt.Set("alternate", sheet->GetOtherMechanismButtonLabel());
++  if (model_->step() == Step::kCableV2QRCode)
++    AddPhoneQr(*model_, sheet, prompt);
++  if (model_->step() == Step::kMechanismSelection ||
++      model_->step() == Step::kSelectPriorityMechanism) {
++    base::ListValue rows;
++    for (size_t i = 0; i < model_->mechanisms.size(); ++i) {
++      if (model_->step() == Step::kSelectPriorityMechanism &&
++          model_->priority_mechanism_index != i)
++        continue;
++      const auto& mechanism = model_->mechanisms[i];
++      rows.Append(base::DictValue()
++          .Set("google", std::holds_alternative<
++              AuthenticatorRequestDialogModel::Mechanism::Enclave>(mechanism.type))
++          .Set("title", mechanism.name)
++          .Set("subtitle", mechanism.description)
++          .Set("kind", model_->step() == Step::kMechanismSelection
++                           ? base::NumberToString(i) : ""));
++    }
++    prompt.Set("rows", std::move(rows));
++  }
++  phone_shown_ = base::TimeTicks::Now();
++  phone_dialog_ = chrome::ShowPhoneSiteDialog(
++      phone_contents_.get(), std::move(prompt),
++      base::BindOnce(&AuthenticatorRequestDialogViewControllerViews::AnswerPhoneSheet,
++                     weak_.GetWeakPtr()));
++  if (step == Step::kCableV2QRCode && model_->cable_qr_string)
++    device::cablev2::phone::BindSheet(phone_dialog_, *model_->cable_qr_string);
++}
++
++void AuthenticatorRequestDialogViewControllerViews::AnswerPhoneSheet(
++    const std::string& answer) {
++  phone_dialog_ = 0;
++  if (!phone_sheet_ || !phone_contents_)
++    return;
++  auto* sheet = phone_sheet_->model();
++  if (answer == "dismiss" || answer == "deny" ||
++      phone_contents_->GetVisibility() != content::Visibility::VISIBLE) {
++    sheet->OnCancel();
++    return;
++  }
++  // Protect a newly presented step from the tap that opened it.
++  if (!model_->ui_disabled_ &&
++      base::TimeTicks::Now() - phone_shown_ >= base::Milliseconds(300)) {
++    const Step step = model_->step();
++    if (IsPhonePin(step)) {
++      if (answer == "forgotPin" && sheet->IsForgotGPMPinButtonVisible()) {
++        sheet->OnForgotGPMPin();
++        return;
++      }
++      if (answer == "switchPin" && sheet->IsGPMPinOptionsButtonVisible()) {
++        sheet->OnGPMPinOptionChosen(IsNumericPin(step));
++        return;
++      }
++      if (!answer.starts_with("pin:")) {
++        sheet->OnCancel();
++        return;
++      }
++      auto input = std::string_view(answer).substr(4);
++      const int digits = PinDigits(step, sheet);
++      if (!base::IsStringUTF8(input) || input.empty() ||
++          (digits && (input.size() != static_cast<size_t>(digits) ||
++                      input.find_first_not_of("0123456789") != std::string_view::npos))) {
++        PresentPhoneSheet();
++        return;
++      }
++      auto* pin = static_cast<AuthenticatorGpmPinSheetModelBase*>(sheet);
++      // SetPin submits an existing numeric PIN itself. Other modes update
++      // the button state synchronously and expect a separate confirmation.
++      if (step == Step::kGPMEnterPin) {
++        pin->SetPin(base::UTF8ToUTF16(input));
++        return;
++      }
++      auto guard = weak_.GetWeakPtr();
++      updating_phone_pin_ = true;
++      pin->SetPin(base::UTF8ToUTF16(input));
++      if (!guard)
++        return;
++      updating_phone_pin_ = false;
++      if (sheet->GetAcceptButtonState() == AcceptState::kEnabled) {
++        sheet->OnAccept();
++        return;
++      }
++      PresentPhoneSheet();
++      return;
++    }
++    if (answer == "allow" && sheet->GetAcceptButtonState() == AcceptState::kEnabled) {
++      sheet->OnAccept();
++      return;
++    }
++    if (answer == "other" && sheet->IsOtherMechanismButtonVisible()) {
++      sheet->OnBack();
++      return;
++    }
++    size_t index;
++    if (model_->step() == Step::kMechanismSelection &&
++        base::StringToSizeT(answer, &index) && index < model_->mechanisms.size()) {
++      const auto& mechanism = model_->mechanisms[index];
++      webauthn::user_actions::RecordMechanismClick(mechanism);
++      auto activate = mechanism.callback;
++      activate.Run();
++      return;
++    }
++  }
++  PresentPhoneSheet();
++}
++
+
+ void AuthenticatorRequestDialogViewControllerViews::OnStepTransition() {
+   CHECK(!model_->should_dialog_be_closed(), base::NotFatalUntil::M162);
++  ClearPhoneSheet();
++  if (phone_contents_ && UsePhoneSheet(*model_)) {
++    view_ = nullptr;
++    widget_.reset();
++    // Reuse upstream localization and actions, but do not create the
++    // desktop modal widget. ArkUI supplies the protected input field.
++    phone_sheet_ = CreateSheetViewForCurrentStepOf(model_);
++    PresentPhoneSheet();
++    return;
++  }
++  if (!view_ && phone_contents_)
++    CreateWidget(phone_contents_.get());
++  if (!view_)
++    return;
+   view_->ReplaceCurrentSheetWith(CreateSheetViewForCurrentStepOf(model_));
+   view_->Show();
+ }
+
+ void AuthenticatorRequestDialogViewControllerViews::OnSheetModelChanged() {
+-  view_->UpdateUIForCurrentSheet();
++  if (phone_sheet_)
++    PresentPhoneSheet();
++  else if (view_)
++    view_->UpdateUIForCurrentSheet();
+ }
+
+ void AuthenticatorRequestDialogViewControllerViews::OnButtonsStateChanged() {
+-  view_->DialogModelChanged();
++  if (updating_phone_pin_)
++    return;
++  if (phone_sheet_)
++    PresentPhoneSheet();
++  else if (view_)
++    view_->DialogModelChanged();
+ }
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.h
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.h
+@@ -8,11 +8,14 @@
+ #include <memory>
+
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
++#include "base/time/time.h"
+ #include "chrome/browser/ui/webauthn/authenticator_request_dialog_view_controller.h"
+ #include "chrome/browser/webauthn/authenticator_request_dialog_model.h"
+
+ class AuthenticatorRequestDialogView;
++class AuthenticatorRequestSheetView;
+
+ namespace content {
+ class WebContents;
+@@ -39,12 +42,23 @@
+   AuthenticatorRequestDialogView* view_for_test() { return view_; }
+
+  private:
++  void CreateWidget(content::WebContents* contents);
++  void ClearPhoneSheet();
++  void PresentPhoneSheet();
++  void AnswerPhoneSheet(const std::string& answer);
++
++  base::WeakPtr<content::WebContents> phone_contents_;
++  std::unique_ptr<AuthenticatorRequestSheetView> phone_sheet_;
++  int phone_dialog_ = 0;
++  bool updating_phone_pin_ = false;
++  base::TimeTicks phone_shown_;
+   raw_ptr<AuthenticatorRequestDialogModel> model_;  // Owns us.
+   std::unique_ptr<views::Widget> widget_;
+-  raw_ptr<AuthenticatorRequestDialogView> view_;  // Owned by `widget_`.
++  raw_ptr<AuthenticatorRequestDialogView> view_ = nullptr;  // Owned by `widget_`.
+   base::ScopedObservation<AuthenticatorRequestDialogModel,
+                           AuthenticatorRequestDialogModel::Observer>
+       observation_{this};
++  base::WeakPtrFactory<AuthenticatorRequestDialogViewControllerViews> weak_{this};
+ };
+
+ #endif  // CHROME_BROWSER_UI_VIEWS_WEBAUTHN_AUTHENTICATOR_REQUEST_DIALOG_VIEW_CONTROLLER_VIEWS_H_
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.cc
+@@ -12,6 +12,7 @@
+ #include <utility>
+ #include <vector>
+
++#include "base/command_line.h"
+ #include "base/check.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "build/build_config.h"
+@@ -95,9 +96,13 @@
+       BoxLayout::Orientation::kVertical, gfx::Insets(),
+       0 /* between_child_spacing */));
+
+-  std::unique_ptr<views::View> upper_half = CreateIllustrationWithOverlays();
++  // Leave room for the IME and account selector on small displays.
++  const bool phone = base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui");
++  std::unique_ptr<views::View> upper_half =
++      phone ? nullptr : CreateIllustrationWithOverlays();
+   std::unique_ptr<views::View> lower_half = CreateContentsBelowIllustration();
+-  AddChildView(std::move(upper_half));
++  if (upper_half)
++    AddChildView(std::move(upper_half));
+   AddChildView(std::move(lower_half));
+   InvalidateLayout();
+ }
+--- a/chrome/browser/ui/webauthn/authenticator_request_window.cc
++++ b/chrome/browser/ui/webauthn/authenticator_request_window.cc
+@@ -10,6 +10,7 @@
+ #include <utility>
+
+ #include "base/command_line.h"
++#include "base/supports_user_data.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+@@ -37,6 +38,7 @@
+ #include "components/trusted_vault/trusted_vault_histograms.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "device/fido/enclave/metrics.h"
+ #include "device/fido/public/features.h"
+@@ -179,6 +181,9 @@
+   base::OnceCallback<void(bool)> callback_;
+ };
+
++constexpr char kPhoneRecoveryKey = 0;
++struct PhoneRecoveryMarker : public base::SupportsUserData::Data {};
++
+ // Shows a pop-up window containing some WebAuthn-related UI. This object
+ // owns itself.
+ class AuthenticatorRequestWindow
+@@ -196,8 +201,21 @@
+     Profile* const profile =
+         Profile::FromBrowserContext(caller_web_contents->GetBrowserContext())
+             ->GetOriginalProfile();
++    const bool phone =
++        base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui");
++    if (phone && content::RenderProcessHost::run_renderer_in_process() &&
++        step_ == AuthenticatorRequestDialogModel::Step::kGPMRecoverSecurityDomain) {
++      // The normal single-process renderer cannot expose GAIA's private
++      // API. Offer the existing isolated restart, without carrying an RP
++      // challenge, origin, or pending credentials across the restart.
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&AuthenticatorRequestWindow::OfferIsolatedUnlock,
++                                    weak_ptr_factory_.GetWeakPtr(),
++                                    caller_web_contents->GetWeakPtr()));
++      return;
++    }
+     // If the profile is shutting down, don't attempt to create a pop-up.
+-    if (GetBrowserWindowCreationStatusForProfile(*profile) !=
++    if (!phone && GetBrowserWindowCreationStatusForProfile(*profile) !=
+         BrowserWindowInterface::CreationStatus::kOk) {
+       return;
+     }
+@@ -207,30 +225,39 @@
+     BrowserWindowInterface* const caller_browser =
+         GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+             caller_web_contents);
+-    const gfx::Rect caller_bounds = caller_browser->GetWindow()->GetBounds();
+-    const gfx::Point caller_center = caller_bounds.CenterPoint();
+-
+-    BrowserWindowCreateParams browser_params(BrowserWindowInterface::TYPE_POPUP,
+-                                             profile,
+-                                             /*from_user_gesture=*/true);
+-    browser_params.omit_from_session_restore = true;
+-    browser_params.should_trigger_session_restore = false;
+-    // This is empirically a good size for the MagicArch UI. (Note that the UI
+-    // is much larger when the user needs to enter an unlock pattern, so don't
+-    // size this purely based on PIN entry.)
+-    constexpr int kWidth = 900;
+-    constexpr int kHeight = 750;
+-    browser_params.initial_bounds =
+-        gfx::Rect(caller_center.x() - kWidth / 2,
+-                  caller_center.y() - kHeight / 2, kWidth, kHeight);
+-    browser_params.initial_origin_specified =
+-        BrowserWindowCreateParams::ValueSpecified::kSpecified;
+-    BrowserWindowInterface* browser =
+-        CreateBrowserWindow(std::move(browser_params));
++    if (!caller_browser)
++      return;
++    BrowserWindowInterface* browser = caller_browser;
++    if (!phone) {
++      const gfx::Rect caller_bounds = caller_browser->GetWindow()->GetBounds();
++      const gfx::Point caller_center = caller_bounds.CenterPoint();
++
++      BrowserWindowCreateParams browser_params(BrowserWindowInterface::TYPE_POPUP,
++                                               profile,
++                                               /*from_user_gesture=*/true);
++      browser_params.omit_from_session_restore = true;
++      browser_params.should_trigger_session_restore = false;
++      // This is empirically a good size for the MagicArch UI. (Note that the UI
++      // is much larger when the user needs to enter an unlock pattern, so don't
++      // size this purely based on PIN entry.)
++      constexpr int kWidth = 900;
++      constexpr int kHeight = 750;
++      browser_params.initial_bounds =
++          gfx::Rect(caller_center.x() - kWidth / 2,
++                    caller_center.y() - kHeight / 2, kWidth, kHeight);
++      browser_params.initial_origin_specified =
++          BrowserWindowCreateParams::ValueSpecified::kSpecified;
++      browser =
++          CreateBrowserWindow(std::move(browser_params));
+
++    }
+     content::WebContents::CreateParams webcontents_params(profile);
+     std::unique_ptr<content::WebContents> web_contents =
+         content::WebContents::Create(webcontents_params);
++    if (phone) {
++      web_contents->SetUserData(&kPhoneRecoveryKey, std::make_unique<PhoneRecoveryMarker>());
++      caller_ = caller_web_contents->GetWeakPtr();
++    }
+     WebContentsObserver::Observe(web_contents.get());
+
+     signin::IdentityManager* identity_manager =
+@@ -283,10 +310,25 @@
+         NOTREACHED();
+     }
+
++    // Use the original profile, Google URL, observers and trusted-vault
++    // key delivery. The phone shell has one window; attach helpers before
++    // the navigation, including the TrustedVaultEncryptionKeysTabHelper.
++    auto target = web_contents->GetWeakPtr();
++    web_contents_weak_ptr_ = target;
++    auto self = weak_ptr_factory_.GetWeakPtr();
++    if (phone) {
++      browser->GetTabStripModel()->AddWebContents(
++          std::move(web_contents), /*index=*/-1,
++          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
++          AddTabTypes::ADD_ACTIVE);
++    }
++    if (!self || !target)
++      return;
+     content::NavigationController::LoadURLParams load_params(url);
+     base::WeakPtr<content::NavigationHandle> navigation_handle =
+-        web_contents->GetController().LoadURLWithParams(load_params);
+-    web_contents_weak_ptr_ = web_contents->GetWeakPtr();
++        target->GetController().LoadURLWithParams(load_params);
++    if (!self || !target)
++      return;
+
+     if (navigation_handle &&
+         step_ ==
+@@ -301,6 +343,8 @@
+       }
+     }
+
++    if (phone)
++      return;
+     browser->GetTabStripModel()->AddWebContents(
+         std::move(web_contents), /*index=*/0,
+         ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
+@@ -346,9 +390,31 @@
+   }
+
+  private:
++  void OfferIsolatedUnlock(base::WeakPtr<content::WebContents> caller) {
++    if (!model_ || model_->step() != step_)
++      return;
++    if (caller)
++      chrome::RequestPhonePasskeyUnlock(caller.get());
++    // The RP must initiate a new request after verification. Do not retry a
++    // stale challenge or switch providers when the user cancels.
++    model_->CancelAuthenticatorRequest();
++  }
++
+   void CloseWindowAndDeleteSelf() {
++    model_observation_.Reset();
++    WebContentsObserver::Observe(nullptr);
+     if (web_contents_weak_ptr_) {
+-      web_contents_weak_ptr_->Close();
++      if (caller_) {
++        auto* window = GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(caller_.get());
++        auto* tabs = window ? window->GetTabStripModel() : nullptr;
++        if (tabs && tabs->GetActiveWebContents() == web_contents_weak_ptr_.get()) {
++          const int index = tabs->GetIndexOfWebContents(caller_.get());
++          if (index >= 0)
++            tabs->ActivateTabAt(index);
++        }
++      }
++      if (web_contents_weak_ptr_)
++        web_contents_weak_ptr_->Close();
+     }
+     delete this;
+   }
+@@ -369,6 +435,7 @@
+   raw_ptr<AuthenticatorRequestDialogModel> model_;
+   std::unique_ptr<ReauthWebContentsObserver> reauth_observer_;
+   std::unique_ptr<PasskeyResetWebContentsObserver> passkey_reset_observer_;
++  base::WeakPtr<content::WebContents> caller_;
+   base::WeakPtr<content::WebContents> web_contents_weak_ptr_;
+   base::ScopedObservation<AuthenticatorRequestDialogModel,
+                           AuthenticatorRequestWindow>
+@@ -378,6 +445,10 @@
+
+ }  // namespace
+
++bool IsPhonePasskeyRecoveryTab(content::WebContents* contents) {
++  return contents && contents->GetUserData(&kPhoneRecoveryKey);
++}
++
+ void ShowAuthenticatorRequestWindow(content::WebContents* web_contents,
+                                     AuthenticatorRequestDialogModel* model) {
+   // This object owns itself.
+--- a/chrome/browser/ui/webauthn/authenticator_request_window.h
++++ b/chrome/browser/ui/webauthn/authenticator_request_window.h
+@@ -13,6 +13,13 @@
+
+ struct AuthenticatorRequestDialogModel;
+
++namespace chrome {
++void RequestPhonePasskeyUnlock(content::WebContents* contents);
++}  // namespace chrome
++
++// In-window reauthentication must not enter the phone session snapshot.
++bool IsPhonePasskeyRecoveryTab(content::WebContents* contents);
++
+ // Open a dialog window to render a step of the WebAuthn UI.
+ void ShowAuthenticatorRequestWindow(content::WebContents* web_contents,
+                                     AuthenticatorRequestDialogModel* model);
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -16,13 +16,12 @@
+ #include <vector>
+
+ #include "base/check.h"
+-#include "chrome/browser/ui/views/webauthn/ohos_passkey_picker.h"
+-#include "chrome/browser/webauthn/authenticator_request_scheduler.h"
+-#include "components/constrained_window/constrained_window_views.h"
++#include "base/command_line.h"
++#include "base/task/single_thread_task_runner.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "chrome/browser/ui/ohos/phone_passkey_policy.h"
++#include "chrome/browser/ui/ohos/phone_passwords.h"
+ #include "content/public/browser/phone_passkey_offer.h"
+-#include "ohos/adapter/device_user_auth/device_user_auth.h"
+-#include "ui/base/models/dialog_model.h"
+-#include "ui/views/widget/widget.h"
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+@@ -137,68 +136,87 @@
+
+ namespace {
+
+-// The UI never receives the challenge, credential IDs or authenticator output.
+-// Keep the chooser scoped to this tab and dismiss it when the request ends.
+-class OhosPasskeyChooser final : public content::PhonePasskeyChooser {
++class PhonePasskeyChooserImpl final : public content::PhonePasskeyChooser {
+  public:
+   void Notify(content::WebContents* tab, const char* event) override {
+-    ohos::adapter::device_user_auth::DeviceUserAuthAdapter::PasskeyNotice(event);
++    chrome::NotifyPhonePasskeyChange(tab, event);
+   }
+
+   base::ScopedClosureRunner Choose(content::WebContents* tab,
+-                                   const std::string& rp_id,
+-                                   bool create,
+-                                   bool system,
+-                                   bool google,
+-                                   bool external,
+-                                   Reply reply) override {
++                                    const std::string& rp_id,
++                                    bool create,
++                                    bool system,
++                                    bool google,
++                                    bool external,
++                                    Reply reply) override {
++    using namespace chrome::phone_passkeys;
+     auto* profile = Profile::FromBrowserContext(tab->GetBrowserContext());
++    auto* prefs = profile->GetPrefs();
+     if (create) {
+-      google = google && profile->GetPrefs()->GetBoolean(
+-          password_manager::prefs::kCredentialsEnableService) &&
+-          profile->GetPrefs()->GetBoolean(
+-              password_manager::prefs::kCredentialsEnablePasskeys);
++      google = google &&
++          prefs->GetBoolean(password_manager::prefs::kCredentialsEnableService) &&
++          prefs->GetBoolean(password_manager::prefs::kCredentialsEnablePasskeys);
+     } else if (google) {
++      // The signed-in account alone is not a credential for this site.
+       auto* model = PasskeyModelFactory::GetForProfile(profile);
+       if (model && model->IsReady()) {
+-        auto keys = model->GetPasskeys(
++        auto credentials = model->GetPasskeys(
+             rp_id, webauthn::PasskeyModel::ShadowedCredentials::kExclude);
+-        google = std::ranges::any_of(keys, [](const auto& credential) {
++        google = std::ranges::any_of(credentials, [](const auto& credential) {
+           return !credential.hidden();
+         });
+       }
+     }
+-    // Without a platform provider, leave device selection to Chromium.
+-    if (!system || (!google && !external)) {
+-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-          FROM_HERE, base::BindOnce(std::move(reply),
+-              system ? Destination::kSystem : Destination::kBrowser));
++    const auto route = SelectRoute(create, prefs->GetString(kProviderPref),
++                                   system, google, external);
++    if (route != Route::kAsk) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(std::move(reply), route == Route::kSystem
++              ? Destination::kSystem : Destination::kBrowser));
+       return {};
+     }
+-    auto finish = base::BindRepeating(
+-        [](std::shared_ptr<Reply> reply, Destination choice) {
+-          if (*reply) {
+-            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-                FROM_HERE, base::BindOnce(std::move(*reply), choice));
+-          }
+-        }, std::make_shared<Reply>(std::move(reply)));
+-    auto* request = AuthenticatorRequestScheduler::GetRequestDelegate(tab);
+-    if (!request || request->dialog_model()->relying_party_id != rp_id) {
+-      finish.Run(Destination::kCancel);
+-      return {};
++
++    base::ListValue rows;
++    if (system) {
++      rows.Append(base::DictValue().Set("kind", "system")
++          .Set("title", "鸿蒙系统通行密钥"));
++    }
++    if (google) {
++      rows.Append(base::DictValue().Set("kind", "google")
++          .Set("title", "Google 密码管理工具"));
+     }
+-    auto* widget = constrained_window::ShowWebModal(
+-        ohos_passkey_picker::Build(request->dialog_model(), create, google,
+-                                   external, finish),
+-        tab);
++    if (external) {
++      rows.Append(base::DictValue().Set("kind", "external")
++          .Set("title", "其他设备或安全密钥"));
++    }
++    auto prompt = base::DictValue()
++        .Set("kind", "passkeySheet")
++        .Set("origin", rp_id)
++        .Set("title", create ? "选择通行密钥的保存位置" : "使用通行密钥登录")
++        .Set("rows", std::move(rows))
++        .Set("negative", "取消");
++    int id = chrome::ShowPhoneSiteDialog(
++        tab, std::move(prompt), base::BindOnce(
++            [](Reply callback, bool system, bool google, bool external,
++               const std::string& choice) {
++              auto result = Destination::kCancel;
++              if (choice == "system" && system)
++                result = Destination::kSystem;
++              else if (choice == "google" && google)
++                result = Destination::kBrowser;
++              else if (choice == "external" && external)
++                result = Destination::kExternal;
++              std::move(callback).Run(result);
++            }, std::move(reply), system, google, external));
+     return base::ScopedClosureRunner(base::BindOnce(
+-        [](base::WeakPtr<views::Widget> widget) {
+-          if (widget && !widget->IsClosed())
+-            widget->Close();
+-        }, widget->GetWeakPtr()));
++        [](base::WeakPtr<content::WebContents> tab, int id) {
++          if (tab && id)
++            chrome::ClosePhoneSiteDialog(tab.get(), id);
++        }, tab->GetWeakPtr(), id));
+   }
+ };
+
++
+ ChromeAuthenticatorRequestDelegate::TestObserver* g_observer = nullptr;
+
+ static constexpr char kGoogleRpId[] = "google.com";
+@@ -458,6 +476,7 @@
+ // static
+ void ChromeAuthenticatorRequestDelegate::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
++  registry->RegisterStringPref(chrome::phone_passkeys::kProviderPref, "");
+   registry->RegisterListPref(prefs::kSecurityKeyPermitAttestation);
+   registry->RegisterIntegerPref(
+       webauthn::pref_names::kEnclaveDeclinedGPMCredentialCreationCount, 0);
+@@ -503,10 +522,12 @@
+           GetRenderFrameHost())),
+       barrier_(
+           std::make_unique<UiReadinessBarrier>(this, dialog_model_.get())) {
+-  auto* tab = content::WebContents::FromRenderFrameHost(render_frame_host);
+-  if (tab && !content::PhonePasskeyChooser::For(tab)) {
+-    content::PhonePasskeyChooser::Install(
+-        tab, std::make_unique<OhosPasskeyChooser>());
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    auto* tab = content::WebContents::FromRenderFrameHost(render_frame_host);
++    if (tab && !content::PhonePasskeyChooser::For(tab)) {
++      content::PhonePasskeyChooser::Install(
++          tab, std::make_unique<PhonePasskeyChooserImpl>());
++    }
+   }
+   dialog_model_->observers.AddObserver(this);
+   if (g_observer) {
+@@ -783,8 +804,13 @@
+       request_source == RequestSource::kWebAuthentication) {
+     // Creating credentials in GPM can be disabled by policy, but get() is
+     // always allowed.
++    // Silent upgrades cannot ask where to save. Never override the device
++    // default or an explicit non-Google choice with a background creation.
++    const bool upgrade = dialog_controller_->ui_presentation() ==
++                         UIPresentation::kPasskeyUpgrade;
+     const bool enclave_create_enabled =
+-        dialog_controller_->ui_presentation() != UIPresentation::kPasskeyUpgrade &&
++        (!upgrade || profile()->GetPrefs()->GetString(
++             chrome::phone_passkeys::kProviderPref) == "google") &&
+         profile()->GetPrefs()->GetBoolean(
+             password_manager::prefs::kCredentialsEnableService) &&
+         profile()->GetPrefs()->GetBoolean(
 --- a/components/autofill/content/renderer/password_autofill_agent.cc
 +++ b/components/autofill/content/renderer/password_autofill_agent.cc
 @@ -899,7 +899,8 @@
@@ -11810,225 +13300,366 @@
    if (!focused_element) {
      return false;
    }
---- a/content/browser/webauth/authenticator_common_impl.cc
-+++ b/content/browser/webauth/authenticator_common_impl.cc
-@@ -125,6 +125,9 @@
- #include "content/browser/webauth/is_uvpaa.h"
- #endif
-
-+#include "content/browser/webauth/phone_passkeys.h"
-+#include "content/public/browser/phone_passkey_offer.h"
-+
- namespace content {
-
- // RequestExtension is a type of extension in a WebAuthn request that might
-@@ -838,6 +841,8 @@
-                GetCredentialCallback,
-                ReportCallback>
-       response_callback;
-+  base::ScopedClosureRunner phone_offer;
-+  bool phone_prompt = false;
-   std::string client_data_json;
-   url::Origin caller_origin;
-   std::string relying_party_id;
-@@ -1522,6 +1527,35 @@
-         device::AttestationConveyancePreference::kEnterpriseApprovedByBrowser;
+--- a/content/public/browser/phone_passkey_offer.h
++++ b/content/public/browser/phone_passkey_offer.h
+@@ -74,7 +74,6 @@
+                    offer->select_ ? offer : nullptr;
    }
-   ctap_make_credential_request->attestation_preference = attestation;
-+  // Keep the normal WebAuthn path for conditional requests, virtual
-+  // authenticators and non-web origins. All RP, TLS, policy and extension
-+  // checks above also apply when the operating system owns the prompt.
-+  if (ui_presentation == UIPresentation::kModal && !is_cross_origin_iframe &&
-+      RequestSource() == AuthenticatorRequestClientDelegate::RequestSource::kWebAuthentication &&
-+      caller_origin.scheme() == "https" && caller_origin.Serialize().size() <= 256 &&
-+      caller_origin == GetRenderFrameHost()->GetLastCommittedOrigin() &&
-+      !AuthenticatorEnvironment::GetInstance()->MaybeGetVirtualAuthenticatorManager(
-+          static_cast<RenderFrameHostImpl*>(GetRenderFrameHost())->frame_tree_node()) &&
-+      !GetBrowserContext()->IsOffTheRecord() && IsFocused() &&
-+      phone_passkeys::CanCreate(*options)) {
-+    if (const auto* provider = phone_passkeys::GetProvider()) {
-+      req_state_->phone_prompt = true;
-+      base::ThreadPool::PostTaskAndReplyWithResult(
-+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
-+          base::BindOnce(&phone_passkeys::Register, provider,
-+                         caller_origin.Serialize(), std::move(options)),
-+          base::BindOnce(
-+              [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
-+                 phone_passkeys::RegistrationResult result) {
-+                if (!self || !self->CheckRequestKey(key))
-+                  return;
-+                self->CompleteMakeCredentialRequest(result.status,
-+                    std::move(result.response), nullptr, Focus::kDoCheck);
-+              },
-+              weak_factory_.GetWeakPtr(), GetRequestKey()));
+
+-  base::ScopedClosureRunner picker;
+   const base::UnguessableToken& token() const { return token_; }
+   void Select(const base::UnguessableToken& expected) {
+     if (token_ == expected && select_) {
+--- a/chrome/browser/webauthn/enclave_manager.cc
++++ b/chrome/browser/webauthn/enclave_manager.cc
+@@ -58,8 +58,7 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/webauthn/enclave_manager_interface.h"
+ #include "chrome/browser/webauthn/phone_gpm_uv.h"
+-#include "ohos/adapter/device_user_auth/device_user_auth.h"
+-#include "base/task/bind_post_task.h"
++#include "content/public/common/ohos_phone_vault.h"
+ #include "chrome/browser/webauthn/proto/enclave_local_state.pb.h"
+ #include "chrome/browser/webauthn/unexportable_key_utils.h"
+ #include "chrome/browser/webauthn/webauthn_metrics_util.h"
+@@ -131,30 +130,6 @@
+ using trusted_vault::TrustedVaultKeyAndVersion;
+ using webauthn_pb::EnclaveLocalState;
+
+-namespace chrome::phone_gpm {
+-
+-void Request(std::string operation, std::string alias, std::string data,
+-             Reply callback) {
+-  // AKI callbacks run on the ArkUI thread. Only resolve or dispose of the
+-  // Chromium callback on its owning sequence, including the timeout path.
+-  auto pending = std::make_shared<Reply>(std::move(callback));
+-  auto deliver = base::BindRepeating(
+-      [](std::shared_ptr<Reply> pending, std::string response) {
+-        if (*pending)
+-          std::move(*pending).Run(std::move(response));
+-      }, pending);
+-  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+-      FROM_HERE, base::BindOnce(deliver, std::string()), base::Seconds(90));
+-  ohos::adapter::device_user_auth::DeviceUserAuthAdapter::VerifyPasskey(
+-      base::Token::CreateRandom().ToString(), std::move(operation),
+-      std::move(alias), std::move(data),
+-      [reply = base::BindPostTaskToCurrentDefault(deliver)](std::string value) {
+-        reply.Run(std::move(value));
+-      });
+-}
+-
+-}  // namespace chrome::phone_gpm
+-
+ namespace {
+
+ std::string ToString(EnclaveManager::ActionForUMA action) {
+@@ -366,6 +341,51 @@
+   return std::vector<uint8_t>(span.begin(), span.end());
+ }
+
++// Only the one-shot, isolated account verification process can replace a
++// PIN-only registration. A normal WebAuthn request must never do so.
++bool PhoneUpgradeRequested() {
++  return base::CommandLine::ForCurrentProcess()
++      ->GetSwitchValueASCII(phone_vault::kVaultSwitch).starts_with("b:");
++}
++
++void SignWithDeviceIdentity(std::string device_id,
++   enclave::SignedMessage message_to_be_signed,
++   base::OnceCallback<void(std::optional<enclave::ClientSignature>)>
++       result_callback,
++   scoped_refptr<
++       unexportable_keys::RefCountedUnexportableSigningKey> key) {
++  if (!key) {
++    std::move(result_callback).Run(std::nullopt);
++    return;
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      {base::TaskPriority::BEST_EFFORT, base::MayBlock()},
++      base::BindOnce(
++          [](std::string device_id,
++             enclave::SignedMessage message_to_be_signed,
++             scoped_refptr<unexportable_keys::
++                               RefCountedUnexportableSigningKey>
++                 key) -> std::optional<enclave::ClientSignature> {
++            std::optional<std::vector<uint8_t>> signature =
++                key->key().SignSlowly(message_to_be_signed);
++            if (!signature) {
++              return std::nullopt;
++            }
++            enclave::ClientSignature client_signature;
++            client_signature.device_id = ToVector(device_id);
++            client_signature.signature = std::move(*signature);
++            client_signature.key_type =
++                key->key().IsHardwareBacked()
++                    ? enclave::ClientKeyType::kHardware
++                    : enclave::ClientKeyType::kSoftware;
++            return std::move(client_signature);
++          },
++          std::move(device_id), std::move(message_to_be_signed),
++          key),
++      std::move(result_callback));
++}
++
+ std::string VecToString(base::span<const uint8_t> v) {
+   return std::string(base::as_string_view(v));
+ }
+@@ -1228,6 +1248,10 @@
+   }
+
+   ~StateMachine() {
++    if (staged_uv_) {
++      chrome::phone_gpm::Provider().DeleteUserVerifyingKey(
++          staged_uv_->key().GetKeyLabel(), base::DoNothing());
++    }
+     if (action_->callback) {
+       std::move(action_->callback)
+           .Run(ActionOutcome::kStateMachineHasBeenDestroyed);
+@@ -1938,7 +1962,7 @@
+     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+     state_ = State::kGeneratingKeys;
+
+-    manager_->user_verifying_key_.reset();
++    RegistrationUv().reset();
+
+     AreUserVerifyingKeysSupported(base::BindOnce(
+         [](base::WeakPtr<StateMachine> state_machine,
+@@ -2072,7 +2096,7 @@
+     if (std::holds_alternative<UVSigningKey>(maybe_uv_key)) {
+       auto uv_key = std::move(std::get<UVSigningKey>(maybe_uv_key));
+       if (uv_key) {
+-        manager_->user_verifying_key_ =
++        RegistrationUv() =
+             base::MakeRefCounted<crypto::RefCountedUserVerifyingSigningKey>(
+                 std::move(uv_key));
+         user_->set_deferred_uv_key_creation(false);
+@@ -2082,38 +2106,42 @@
+       user_->set_deferred_uv_key_creation(true);
+     }
+
+-    manager_->identity_key_ =
++    if (phone_upgrade_ && !staged_uv_) {
++      Stop(ActionOutcome::kGenericError);
 +      return;
 +    }
-+  }
-   GetWebAuthenticationDelegate()->BrowserProvidedPasskeysAvailable(
-       GetBrowserContext(),
-       base::BindOnce(
-@@ -2071,6 +2105,11 @@
++    RegistrationIdentity() =
+         unexportable_keys::MakeRefCountedUnexportableSigningKey(
+             std::move(std::get_if<KeyReady>(&event)->value().second));
 
-   req_state_->request_delegate->SetCredentialIdFilter(
-       public_key_options->allow_credentials);
-+  // Chromium clears allowCredentials for discovery. The platform service
-+  // still needs the original list when the user explicitly chooses it.
-+  auto conditional_options =
-+      options->mediation == Mediation::CONDITIONAL && phone_passkeys::GetProvider()
-+          ? options->public_key.Clone() : nullptr;
-   if (options->mediation == Mediation::CONDITIONAL) {
-     // Conditional mediation requests can only be fulfilled by discoverable
-     // credentials. The provided allowCredentials list is stripped and will be
-@@ -2157,6 +2196,60 @@
-   ctap_get_assertion_options->large_blob_write =
-       public_key_options->extensions->large_blob_write;
-   ctap_get_assertion_options->hints = std::move(public_key_options->hints);
-+  if ((ui_presentation == UIPresentation::kModal ||
-+       ui_presentation == UIPresentation::kAutofill) &&
-+      !is_cross_origin_iframe &&
-+      RequestSource() == AuthenticatorRequestClientDelegate::RequestSource::kWebAuthentication &&
-+      caller_origin.scheme() == "https" && caller_origin.Serialize().size() <= 256 &&
-+      caller_origin == GetRenderFrameHost()->GetLastCommittedOrigin() &&
-+      !AuthenticatorEnvironment::GetInstance()->MaybeGetVirtualAuthenticatorManager(
-+          static_cast<RenderFrameHostImpl*>(GetRenderFrameHost())->frame_tree_node()) &&
-+      !GetBrowserContext()->IsOffTheRecord() && !options->password &&
-+      phone_passkeys::CanGet(conditional_options ? *conditional_options
-+                                                 : *public_key_options)) {
-+    if (const auto* provider = phone_passkeys::GetProvider()) {
-+      auto launch = base::BindOnce(
-+          [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
-+             const phone_passkeys::Provider* provider, std::string origin,
-+             blink::mojom::PublicKeyCredentialRequestOptionsPtr request) {
-+            if (!self || !self->CheckRequestKey(key) || !self->IsFocused() ||
-+                self->GetRenderFrameHost()->GetLastCommittedOrigin().Serialize() != origin)
-+              return;
-+            self->req_state_->phone_prompt = true;
-+            if (!self->req_state_->timer->IsRunning())
-+              self->BeginRequestTimeout(request->timeout);
-+            base::ThreadPool::PostTaskAndReplyWithResult(
-+                FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
-+                base::BindOnce(&phone_passkeys::Authenticate, provider,
-+                               std::move(origin), std::move(request)),
-+                base::BindOnce(
-+                    [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
-+                       blink::mojom::GetAssertionAuthenticatorResponsePtr response) {
-+                      if (!self || !self->CheckRequestKey(key))
-+                        return;
-+                      if (!response || !self->IsFocused()) {
-+                        self->CompleteGetAssertionRequest(
-+                            blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
-+                        return;
-+                      }
-+                      self->CompleteGetAssertionRequest(
-+                          blink::mojom::AuthenticatorStatus::SUCCESS,
-+                          std::move(response));
-+                    }, self, key));
-+          },
-+          weak_factory_.GetWeakPtr(), GetRequestKey(), provider,
-+          caller_origin.Serialize(), conditional_options
-+              ? std::move(conditional_options) : options->public_key.Clone());
-+      if (options->mediation == Mediation::CONDITIONAL) {
-+        // Let regular discovery continue alongside the dormant platform offer.
-+        req_state_->phone_offer = PhonePasskeyOffer::Attach(
-+            GetRenderFrameHost(), std::move(launch));
-+      } else if (options->mediation == Mediation::MODAL && IsFocused()) {
-+        std::move(launch).Run();
+-    if (manager_->user_verifying_key_) {
++    if (RegistrationUv()) {
+       const std::vector<uint8_t> uv_public_key =
+-          manager_->user_verifying_key_->key().GetPublicKey();
++          RegistrationUv()->key().GetPublicKey();
+       const std::string uv_public_key_str = VecToString(uv_public_key);
+       if (user_->uv_public_key() != uv_public_key_str) {
+         user_->set_uv_public_key(uv_public_key_str);
+         user_->set_wrapped_uv_private_key(UserVerifyingLabelToString(
+-            manager_->user_verifying_key_->key().GetKeyLabel()));
++            RegistrationUv()->key().GetKeyLabel()));
+         state_dirty = true;
+       }
+     }
+
+     const std::vector<uint8_t> spki =
+-        manager_->identity_key_->key().GetSubjectPublicKeyInfo();
++        RegistrationIdentity()->key().GetSubjectPublicKeyInfo();
+     const std::string spki_str = VecToString(spki);
+     if (user_->identity_public_key() != spki_str) {
+       std::array<uint8_t, crypto::hash::kSha256Size> device_id =
+           crypto::hash::Sha256(spki);
+       user_->set_identity_public_key(spki_str);
+       user_->set_wrapped_identity_private_key(
+-          VecToString(manager_->identity_key_->key().GetWrappedKey()));
++          VecToString(RegistrationIdentity()->key().GetWrappedKey()));
+       user_->set_identity_key_is_software_backed(
+-          !manager_->identity_key_->key().IsHardwareBacked());
++          !RegistrationIdentity()->key().IsHardwareBacked());
+       user_->set_device_id(VecToString(device_id));
+       state_dirty = true;
+     }
+
+-    if (state_dirty) {
++    if (state_dirty && !phone_upgrade_) {
+       manager_->WriteState(&local_state_);
+     }
+
+@@ -2140,8 +2168,8 @@
+         std::move(token),
+         /*reauthentication_token=*/std::nullopt,
+         BuildRegistrationMessage(
+-            user_->device_id(), manager_->identity_key_->key(),
+-            manager_->user_verifying_key_, user_->deferred_uv_key_creation()),
++            user_->device_id(), RegistrationIdentity()->key(),
++            RegistrationUv(), user_->deferred_uv_key_creation()),
+         enclave::EnclaveTransactionTypeForUMA::kDeviceRegister,
+         enclave::SigningCallback(),
+         base::BindOnce(&StateMachine::OnEnclaveResponse,
+@@ -2178,7 +2206,8 @@
+     }
+
+     user_->set_registered(true);
+-    manager_->WriteState(&local_state_);
++    if (!phone_upgrade_)
++      manager_->WriteState(&local_state_);
+     state_ = State::kNextAction;
+   }
+
+@@ -2202,7 +2231,7 @@
+         cbor::Value(
+             BuildSecretWrappingEnclaveRequest(new_security_domain_secrets_)),
+         enclave::EnclaveTransactionTypeForUMA::kKeysWrapSecrets,
+-        manager_->IdentityKeySigningCallback(),
++        WrappingSignature(),
+         base::BindOnce(
+             [](base::WeakPtr<StateMachine> machine,
+                base::expected<cbor::Value, enclave::TransactError> response) {
+@@ -2277,11 +2306,16 @@
+       case trusted_vault::TrustedVaultRegistrationStatus::kSuccess:
+       case trusted_vault::TrustedVaultRegistrationStatus::kAlreadyRegistered:
+         user_->set_joined(true);
++        if (phone_upgrade_) {
++          manager_->identity_key_ = std::move(staged_identity_);
++          manager_->user_verifying_key_ = std::move(staged_uv_);
++        }
+         manager_->WriteState(&local_state_);
+         state_ = State::kNextAction;
+         break;
+       default:
+-        manager_->ClearRegistration();
++        if (!phone_upgrade_)
++          manager_->ClearRegistration();
+         Stop(
+             ActionOutcome::kDoJoiningDomainFailedTrustedVaultRegistrationError);
+         break;
+@@ -3039,6 +3073,20 @@
+         return;
+       }
+     }
++    if (user_->registered()) {
++      // Only stage after fresh GAIA keys and a valid PIN fallback are available.
++      // Work on StateMachine's copy. Persist nothing until the new device joins.
++      const auto& keys = action_->opportunistic_store_keys_args;
++      if (!PhoneUpgradeRequested() || system_uv != SystemUv::kSupported ||
++          !wrapped_pin || !user_->joined() || !user_->wrapped_uv_private_key().empty() ||
++          !keys || keys->gaia_id != primary_account_info_->gaia || keys->keys.empty() ||
++          !user_->wrapped_security_domain_secrets().contains(keys->keys.back().version)) {
++        Stop(ActionOutcome::kGenericError);
 +        return;
 +      }
++      phone_upgrade_ = true;
++      user_->Clear();
 +    }
+     // As next steps we are adding the current device to account and registering
+     // the GPM PIN.
+     action_->store_keys_args =
+@@ -3215,6 +3263,31 @@
+   bool processing_ = false;
+
+   const std::unique_ptr<EnclaveManager::PendingAction> action_;
++  bool phone_upgrade_ = false;
++  scoped_refptr<crypto::RefCountedUserVerifyingSigningKey> staged_uv_;
++  scoped_refptr<unexportable_keys::RefCountedUnexportableSigningKey> staged_identity_;
++
++  scoped_refptr<unexportable_keys::RefCountedUnexportableSigningKey>& RegistrationIdentity() {
++    return phone_upgrade_ ? staged_identity_ : manager_->identity_key_;
 +  }
-   GetWebAuthenticationDelegate()->BrowserProvidedPasskeysAvailable(
-       GetBrowserContext(),
-       base::BindOnce(
-@@ -2319,6 +2412,14 @@
- #elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
-   IsUVPlatformAuthenticatorAvailable(std::move(uma_decorated_callback));
- #else
-+  if (const auto* provider = phone_passkeys::GetProvider();
-+      provider && !GetBrowserContext()->IsOffTheRecord()) {
-+    base::ThreadPool::PostTaskAndReplyWithResult(
-+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-+        base::BindOnce(&phone_passkeys::Available, provider),
-+        std::move(uma_decorated_callback));
-+    return;
++
++  scoped_refptr<crypto::RefCountedUserVerifyingSigningKey>& RegistrationUv() {
++    return phone_upgrade_ ? staged_uv_ : manager_->user_verifying_key_;
 +  }
-   std::move(uma_decorated_callback).Run(false);
- #endif
- }
-@@ -2991,6 +3092,10 @@
++
++  enclave::SigningCallback WrappingSignature() {
++    if (!phone_upgrade_)
++      return manager_->IdentityKeySigningCallback();
++    return base::BindOnce(
++        [](std::string device_id,
++           scoped_refptr<unexportable_keys::RefCountedUnexportableSigningKey> key,
++           enclave::SignedMessage message,
++           base::OnceCallback<void(std::optional<enclave::ClientSignature>)> reply) {
++          SignWithDeviceIdentity(std::move(device_id), std::move(message),
++                                 std::move(reply), std::move(key));
++        }, user_->device_id(), staged_identity_);
++  }
++
+
+   std::unique_ptr<StoreKeysArgs> store_keys_args_for_joining_;
+   base::flat_map<int32_t, std::vector<uint8_t>> new_security_domain_secrets_;
+@@ -3744,43 +3817,7 @@
+         DCHECK_CALLED_ON_VALID_SEQUENCE(enclave_manager->sequence_checker_);
+
+         auto signing_callback = base::BindOnce(
+-            [](std::string device_id,
+-               enclave::SignedMessage message_to_be_signed,
+-               base::OnceCallback<void(std::optional<enclave::ClientSignature>)>
+-                   result_callback,
+-               scoped_refptr<
+-                   unexportable_keys::RefCountedUnexportableSigningKey> key) {
+-              if (!key) {
+-                std::move(result_callback).Run(std::nullopt);
+-                return;
+-              }
+-              base::ThreadPool::PostTaskAndReplyWithResult(
+-                  FROM_HERE,
+-                  {base::TaskPriority::BEST_EFFORT, base::MayBlock()},
+-                  base::BindOnce(
+-                      [](std::string device_id,
+-                         enclave::SignedMessage message_to_be_signed,
+-                         scoped_refptr<unexportable_keys::
+-                                           RefCountedUnexportableSigningKey>
+-                             key) -> std::optional<enclave::ClientSignature> {
+-                        std::optional<std::vector<uint8_t>> signature =
+-                            key->key().SignSlowly(message_to_be_signed);
+-                        if (!signature) {
+-                          return std::nullopt;
+-                        }
+-                        enclave::ClientSignature client_signature;
+-                        client_signature.device_id = ToVector(device_id);
+-                        client_signature.signature = std::move(*signature);
+-                        client_signature.key_type =
+-                            key->key().IsHardwareBacked()
+-                                ? enclave::ClientKeyType::kHardware
+-                                : enclave::ClientKeyType::kSoftware;
+-                        return std::move(client_signature);
+-                      },
+-                      std::move(device_id), std::move(message_to_be_signed),
+-                      key),
+-                  std::move(result_callback));
+-            },
++            &SignWithDeviceIdentity,
+             enclave_manager->user_->device_id(),
+             std::move(message_to_be_signed), std::move(result_callback));
+
+@@ -4377,7 +4414,11 @@
+     bool is_registered) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+-  if (is_registered) {
++  const bool upgrade = PhoneUpgradeRequested() && IsReady() &&
++      user_->wrapped_uv_private_key().empty() && user_->has_wrapped_pin() &&
++      primary_account_info_ && primary_account_info_->gaia == pending_keys->gaia_id &&
++      !pending_keys->keys.empty() && !state_machine_ && pending_actions_.empty();
++  if (is_registered && !upgrade) {
+     FIDO_LOG(EVENT) << "Redundant opportunistic keys provided for version "
+                     << pending_keys->keys.back().version;
+     NotifyObserversAboutOutOfContextRecoveryOutcome(
+--- a/device/fido/cable/v2_discovery.cc
++++ b/device/fido/cable/v2_discovery.cc
+@@ -4,7 +4,6 @@
+
+ #include "device/fido/cable/v2_discovery.h"
+ #include "device/fido/cable/phone_cable.h"
+-#include "ohos/adapter/device_user_auth/device_user_auth.h"
+
+ #include <map>
+
+@@ -90,7 +89,7 @@
  }
 
- void AuthenticatorCommonImpl::OnTimeout() {
-+  if (req_state_->phone_prompt) {
-+    CancelWithStatus(blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
-+    return;
-+  }
-   if (!req_state_->request_delegate) {
-     // If no UI has been shown yet (likely because we timed out waiting for RP
-     // ID validation) then simply cancel the request.
---- /dev/null
-+++ b/content/public/browser/phone_passkey_offer.h
-@@ -0,0 +1,63 @@
-+// One conditional passkey offer per phone tab. Only the label and row index
-+// reach ArkUI. The challenge and the single-use selection stay in content.
-+#ifndef CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
-+#define CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
-+
-+#include "base/functional/bind.h"
-+#include "base/functional/callback_helpers.h"
-+#include "base/supports_user_data.h"
-+#include "base/unguessable_token.h"
-+#include "content/public/browser/render_frame_host.h"
-+#include "content/public/browser/weak_document_ptr.h"
-+#include "content/public/browser/web_contents.h"
-+
-+namespace content {
-+
-+class PhonePasskeyOffer final : public base::SupportsUserData::Data {
-+ public:
-+  static base::ScopedClosureRunner Attach(RenderFrameHost* frame,
-+                                          base::OnceClosure select) {
-+    auto* tab = WebContents::FromRenderFrameHost(frame);
-+    auto offer = std::make_unique<PhonePasskeyOffer>();
-+    offer->document_ = frame->GetWeakDocumentPtr();
-+    offer->select_ = std::move(select);
-+    auto token = offer->token_;
-+    tab->SetUserData(&key_, std::move(offer));
-+    return base::ScopedClosureRunner(base::BindOnce(
-+        [](base::WeakPtr<WebContents> tab, base::UnguessableToken token) {
-+          auto* current = tab ? Lookup(tab.get()) : nullptr;
-+          if (current && current->token_ == token)
-+            tab->RemoveUserData(&key_);
-+        },
-+        tab->GetWeakPtr(), token));
-+  }
-+
-+  static PhonePasskeyOffer* For(RenderFrameHost* frame) {
-+    if (!frame || !frame->IsActive())
-+      return nullptr;
-+    auto* offer = Lookup(WebContents::FromRenderFrameHost(frame));
-+    return offer && offer->document_.AsRenderFrameHostIfValid() == frame &&
-+                   offer->select_ ? offer : nullptr;
-+  }
-+
-+  const base::UnguessableToken& token() const { return token_; }
-+  void Select(const base::UnguessableToken& expected) {
-+    if (token_ == expected && select_) {
-+      auto select = std::move(select_);
-+      std::move(select).Run();
-+    }
-+  }
-+
-+ private:
-+  static constexpr char key_ = 0;
-+  static PhonePasskeyOffer* Lookup(WebContents* tab) {
-+    return static_cast<PhonePasskeyOffer*>(tab->GetUserData(&key_));
-+  }
-+  base::UnguessableToken token_ = base::UnguessableToken::Create();
-+  WeakDocumentPtr document_;
-+  base::OnceClosure select_;
-+};
-+
-+}  // namespace content
-+
-+#endif  // CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
+ bool IsSupported() {
+-  return supported || ohos::adapter::device_user_auth::DeviceUserAuthAdapter::SupportsHybrid();
++  return supported;
+ }
+
+ void BindSheet(int id, const std::string& qr_string) {

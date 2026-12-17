@@ -22,6 +22,8 @@ unshare -Urnm bash -euc '
   # Keep the SDK header and phone provider inside the disposable overlay.
   cp "$5" content/browser/webauth/phone_fido2_sdk.h
   cp "$phone/native/phone_passkeys.h" content/browser/webauth/
+  cp "$phone/native/phone_gpm_uv.h" chrome/browser/webauthn/
+  cp "$phone/native/phone_passkey_policy.h" chrome/browser/ui/ohos/
   "$port/tools/ninja" -C out/OHOS -j3 chrome_main_web resources.pak
   cp out/OHOS/resources.pak out/OHOS/lib{adapter,chrome_main_web}.so "$phone/build/runtime/"
 ' bash "$src" "$scratch" "$port" "$phone" "$fido"

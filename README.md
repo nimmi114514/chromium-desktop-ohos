@@ -18,6 +18,7 @@
 
 ## 核心特性与版本说明
 
+- **桌面版通行密钥**支持鸿蒙系统认证器、Google 密码管理工具和其他设备扫码。可选方式取决于网站请求、设备能力和已有凭据。扫码界面只在蓝牙扫描启动后显示二维码，关闭弹窗即停止扫描。
 - **手机版**：
   - 提供独立手机版界面（新标签页、标签总览、历史、书签、下载），包名为 `com.example.ohos.chromium.phone`，输出路径 `phone/outputs/`（详见 [手机版构建说明](phone/README.md)）。
   - 支持 Google 账号登录与同步、系统分享、图片选择、密码自动填充及冷启动标签恢复。
@@ -66,6 +67,8 @@ python3 scripts/build_native.py --stage chrome --jobs 4 --keep-going 1
 ### 3. 配置本地签名
 
 使用 DevEco Studio 打开 `chromium-2in1-hap`，在 **Project Structure → Signing Configs** 中为包名 `com.example.ohos.chromium` 配置个人签名证书（勿将私钥或密码提交至 Git）。
+
+桌面版的 `chromium/src/main/module.json5` 已声明 `ohos.permission.ACCESS_FIDO2_ONLINEAUTH`。签名 Profile 的 `allowed-acls` 也要包含这项权限。若更新前的 Profile 没有该项，请在 DevEco Studio 中为桌面包名更新授权和签名配置。手机版的授权不能代替桌面版的授权。
 
 > **提示**：可执行 `git update-index --skip-worktree build-profile.json5` 避免本地签名修改污染 Git 状态。
 

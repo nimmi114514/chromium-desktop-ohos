@@ -47,3 +47,19 @@ export function syncIssue(error: number): SyncIssue | undefined {
 export function syncMessageDue(lastShown: number, now: number): boolean {
   return lastShown <= 0 || now < lastShown || now - lastShown >= 24 * 60 * 60 * 1000;
 }
+
+// Download status describes the encrypted Sync records. Device enrollment
+// can still require a Google Password Manager PIN on the next WebAuthn call.
+export function passkeySyncSummary(status?: string, ready?: boolean): string {
+  switch (status) {
+    case 'signedOut': return '登录 Google 账号即可同步通行密钥';
+    case 'off': return '如要同步通行密钥，请开启“密码和通行密钥”';
+    case 'disabled': return '通行密钥同步不可用';
+    case 'reauth': return '请重新登录以继续同步通行密钥';
+    case 'error': return '通行密钥同步遇到问题，请检查账号设置';
+    case 'starting': return '正在同步通行密钥…';
+    case 'active':
+      return ready === false ? '通行密钥同步已开启，首次使用时可能需要验证身份' : '通行密钥同步已开启';
+    default: return '正在检查通行密钥同步状态…';
+  }
+}

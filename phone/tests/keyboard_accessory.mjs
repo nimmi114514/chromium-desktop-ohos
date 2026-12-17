@@ -6,13 +6,13 @@ import { test } from 'node:test';
 
 const source = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
 const methods = ['updateKeyboardHeight', 'canFillPrivate', 'schedulePrivateFill', 'canOfferAccessory', 'offerAccessory', 'acceptAccessory',
-  'autofillEvent', 'finishSiteDialog', 'removeSiteDialog'].map(name => {
+  'autofillEvent', 'finishSiteDialog', 'removeSiteDialog', 'submitPasskeyPin', 'showPasskeyNotice'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
   return source.slice(start, end + 4);
 });
-const code = stripTypeScriptTypes('const deviceInfo = { sdkApiVersion: 26 }; export class Bar {\n' +
+const code = stripTypeScriptTypes('const deviceInfo = { sdkApiVersion: 26 }; const $r = name => name; export class Bar {\n' +
   methods.join('\n') + '\n}');
 const { Bar } = await import('data:text/javascript,' + encodeURIComponent(code));
 
@@ -92,9 +92,32 @@ test('the chooser passes through just one response to the original dialog', () =
   }
 });
 
+test('canceling a passkey sheet allows a fresh offer on the same field, never the previous one', () => {
+  const p = page({ keyboardHeight: 300 });
+  const offer = { ...login, passkeys: [''] };
+  p.offerAccessory(offer);
+  p.acceptAccessory(offer, 'passkey:0');
+  p.updateKeyboardHeight(0);
+  p.sitePromptId = 73;
+  p.siteDialogQueue = [{ tab: 4, id: 73, kind: 'passkeySheet' }];
+  p.finishSiteDialog(73, 'dismiss');
+  p.updateKeyboardHeight(300);
+  const fresh = { ...offer, id: 74 };
+  p.offerAccessory(fresh);
+  p.acceptAccessory(offer, 'passkey:0');
+  assert.equal(p.fillingBar, fresh);
+  p.acceptAccessory(fresh, 'passkey:0');
+  assert.deepEqual(p.sent, [
+    ['siteDialogReply', { id: 2, decision: 'passkey:0' }],
+    ['siteDialogReply', { id: 73, decision: 'dismiss' }],
+    ['keyboardShown', 4],
+    ['siteDialogReply', { id: 74, decision: 'passkey:0' }]
+  ]);
+});
+
 test('returning after a tab change or backgrounding cannot select or manage a password', () => {
   for (const stale of [{pageVisible:false}, {activeId:6}, {sitePromptId:99}, {privateMode:true}]) {
-    for (const [kind, decision] of [['passwordSources','manage'], ['allPasswords', '3']]) {
+    for (const [kind, decision] of [['passwordSources','manage'], ['allPasswords', '3'], ['passkeySheet', '0']]) {
       const p = page({sitePromptId: 19, siteDialogQueue: [{tab: 4, id: 19, kind}], ...stale});
       p.finishSiteDialog(19, decision);
       assert.deepEqual(p.sent, [['siteDialogReply', {id: 19, decision: 'dismiss'}]]);
@@ -107,4 +130,96 @@ test('manage passwords closes the original offer and opens phone settings', () =
   p.action = (action, address) => p.sent.push([action, address]);
   p.finishSiteDialog(19, 'manage');
   assert.deepEqual(p.sent, [['siteDialogReply', {id:19,decision:'dismiss'}],['open','chrome://settings/passwords']]);
+});
+
+test('a PIN reply goes only to its active native request, never to a URL or JSON command', () => {
+  const model = { id: 31, tab: 4, kind: 'passkeySheet', pinDigits: 6 };
+  for (const state of [{}, { privateMode: true }, { pageVisible: false }, { activeId: 6 },
+                        { sitePromptId: 55 }, { siteDialogQueue: [] }]) {
+    const replies = [];
+    const p = page({
+      sitePromptId: 31, siteDialogQueue: [model],
+      nativeContext: { SubmitPhonePin(id, value) { replies.push([id, value.length]); return true; } },
+      ...state
+    });
+    p.submitPasskeyPin(model, '012345');
+    assert.deepEqual(replies, Object.keys(state).length ? [] : [[31, 6]]);
+    assert.ok(p.sent.every(([name, data]) => name === 'siteDialogReply' && data.decision === 'dismiss'));
+  }
+});
+
+const sheet = readFileSync(new URL('../ets/PhoneSiteDialog.ets', import.meta.url), 'utf8');
+const pinMethods = ['resizePinSheet', 'editPin', 'confirmPin'].map(name => {
+  const start = sheet.indexOf('  private ' + name + '(');
+  const end = sheet.indexOf('\n  }', start);
+  assert.ok(start >= 0 && end > start);
+  return sheet.slice(start, end + 4);
+});
+const pinClass = stripTypeScriptTypes('export class Pin {\n' + pinMethods.join('\n') + '\n}');
+const { Pin } = await import('data:text/javascript,' + encodeURIComponent(pinClass));
+
+test('PIN sheet clears the whole IME and counts gesture navigation only once', () => {
+  const sheet = new Pin();
+  for (const [room, keyboard, navigation] of [[743, 383, 28], [540, 231, 12], [350, 172, 0]]) {
+    sheet.resizePinSheet(room, keyboard, navigation);
+    assert.equal(sheet.pinBottom, keyboard);
+    assert.equal(sheet.pinRoom + sheet.pinBottom, room - 8);
+    sheet.resizePinSheet(room, 0, navigation);
+    assert.equal(sheet.pinBottom, 0);
+    assert.equal(sheet.pinRoom, room - navigation - 8);
+  }
+});
+
+test('numeric and alphanumeric PIN fields submit only after confirmation and only once', () => {
+  for (const [pinDigits, bad, valid] of [[6, ['12345', '1234567', '12345a'], '012345'],
+                                        [0, ['', 'abc'], 'A.42']]) {
+    const replies = [];
+    const field = Object.assign(new Pin(), {
+      shown: 0, model: { pinDigits }, submitPin: text => replies.push(text)
+    });
+    for (const value of bad) {
+      field.editPin(value);
+      field.confirmPin();
+    }
+    field.editPin(valid);
+    field.model.allowDisabled = true;
+    field.confirmPin();
+    assert.deepEqual(replies, []);
+    field.model.allowDisabled = false;
+    field.confirmPin();
+    field.confirmPin();
+    assert.deepEqual(replies, [valid]);
+    assert.equal(field.pinValue, '');
+  }
+});
+
+test('passkey outcomes use a non-modal message only in the originating visible tab', () => {
+  const shown = [];
+  const p = page({showNotice: text => shown.push(text)});
+  for (const event of ['saved', 'savedWithPin', 'updated', 'deleted', 'notAccepted', 'upgraded']) {
+    p.showPasskeyNotice(4, event);
+  }
+  assert.deepEqual(shown, ['saved', 'saved_with_pin', 'updated', 'deleted', 'not_accepted', 'upgraded']
+    .map(name => 'app.string.phone_passkey_' + name));
+  p.showPasskeyNotice(4, 'cancel');
+  p.showPasskeyNotice(5, 'saved');
+  for (const opts of [{pageVisible:false}, {privateMode:true}, {tabSheet:true}, {library:'settings'}]) {
+    page({...opts, showNotice: text => shown.push(text)}).showPasskeyNotice(4, 'saved');
+  }
+  assert.equal(shown.length, 6);
+  assert.deepEqual(p.siteDialogQueue, []);
+  assert.deepEqual(p.sent, []);
+});
+
+test('HarmonyOS status messages distinguish a saved system key from cancellation and failures', () => {
+  const shown = [];
+  const p = page({showNotice: text => shown.push(text)});
+  p.showPasskeyNotice(4, 'systemCancelled');
+  p.showPasskeyNotice(7, 'systemSaved');
+  assert.deepEqual(shown, []);
+  for (const event of ['systemSaved', 'systemPermission', 'systemIntegrity', 'systemTimeout', 'systemFull', 'systemNoMatch', 'systemExists', 'systemFailed']) {
+    p.showPasskeyNotice(4, event);
+  }
+  assert.deepEqual(shown, ['system_saved', 'system_permission', 'system_integrity', 'system_timeout', 'system_full', 'system_no_match', 'system_exists', 'system_failed'].map(name => 'app.string.phone_passkey_' + name));
+  assert.deepEqual(p.sent, []);
 });

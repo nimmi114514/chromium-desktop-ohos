@@ -7,7 +7,7 @@ import { fileIo } from '@kit.CoreFileKit';
 const ticketName = '/phone-vault-start';
 
 export function validVaultRequest(request: string): boolean {
-  return /^[3-6]:[0-9]{1,5}$/.test(request);
+  return /^[3-6pb]:[0-9]{1,5}$/.test(request);
 }
 
 export function consumeVaultRequest(directory: string, nonce: string): string {

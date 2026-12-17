@@ -6,7 +6,8 @@ import { test } from 'node:test';
 
 // Exercise the actual decision handlers without loading ArkUI's native DSL.
 const source = readFileSync(new URL('../ets/PhoneSiteDialog.ets', import.meta.url), 'utf8');
-const methods = ['refreshDevices', 'pickDevice', 'canSubmitDevices', 'choose', 'filterPasswords'].map(name => {
+const methods = ['refreshDevices', 'pickDevice', 'canSubmitDevices', 'choose', 'filterPasswords',
+  'resizePinSheet', 'editPin', 'confirmPin'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
@@ -127,4 +128,49 @@ test('an empty store and a password without a username can both be searched', ()
   picker.model.rows = [{title:'https://demo.example', subtitle:'', kind:'local'}];
   picker.filterPasswords('DEMO');
   assert.deepEqual(picker.matches, [0]);
+});
+
+test('passkey PIN controls clear the entire keyboard including the gesture area', () => {
+  const sheet = dialog('passkey', {pinDigits: 6});
+  sheet.resizePinSheet(780, 382, 24);
+  assert.equal(sheet.pinBottom, 382);
+  assert.equal(sheet.pinRoom, 390);
+  sheet.resizePinSheet(780, 0, 24);
+  assert.equal(sheet.pinBottom, 0);
+  assert.equal(sheet.pinRoom, 748);
+  sheet.resizePinSheet(256, 260, 0);
+  assert.equal(sheet.pinRoom, 0);
+});
+
+test('passkey PIN submission validates digits and handles Done plus a button tap once', () => {
+  const sheet = dialog('passkey', {pinDigits: 6});
+  const sent = [];
+  sheet.submitPin = value => sent.push(value);
+  for (const input of ['', '00123', '00123X', '0012345']) {
+    sheet.editPin(input);
+    sheet.confirmPin();
+  }
+  assert.deepEqual(sent, []);
+  sheet.editPin('001234');
+  sheet.confirmPin();
+  sheet.confirmPin();
+  assert.deepEqual(sent, ['001234']);
+  assert.equal(sheet.pinValue, '');
+  assert.equal(sheet.pinReady, false);
+  assert.deepEqual(sheet.answers, []);
+});
+
+test('arbitrary passkey PIN follows the active model and respects disabled submission', () => {
+  const sheet = dialog('passkey', {pinDigits: 0});
+  const sent = [];
+  sheet.submitPin = value => sent.push(value);
+  sheet.editPin('abc');
+  sheet.confirmPin();
+  sheet.model.allowDisabled = true;
+  sheet.editPin('abCD');
+  sheet.confirmPin();
+  assert.deepEqual(sent, []);
+  sheet.model.allowDisabled = false;
+  sheet.confirmPin();
+  assert.deepEqual(sent, ['abCD']);
 });

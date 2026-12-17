@@ -1,6 +1,38 @@
 {
   "string": [
     {
+      "name": "phone_cable_permission",
+      "value": "Use Bluetooth to check that the device scanning the passkey QR code is nearby."
+    },
+    {
+      "name": "phone_cable_explain",
+      "value": "Allow Bluetooth to show a QR code and verify that the other device is nearby."
+    },
+    {
+      "name": "phone_cable_denied",
+      "value": "Allow Chromium to use Bluetooth in system settings, then try again."
+    },
+    {
+      "name": "phone_cable_off",
+      "value": "Turn on Bluetooth on both devices, then try again."
+    },
+    {
+      "name": "phone_cable_failed",
+      "value": "Couldn’t start Bluetooth scanning. Check Bluetooth and permissions, then try again."
+    },
+    {
+      "name": "phone_cable_expired",
+      "value": "Scanning paused. Try again to show the QR code."
+    },
+    {
+      "name": "phone_cable_allow",
+      "value": "Allow Bluetooth"
+    },
+    {
+      "name": "phone_cable_retry",
+      "value": "Try again"
+    },
+    {
       "name": "phone_site_camera",
       "value": "%s wants to use your camera"
     },
@@ -119,6 +151,62 @@
     {
       "name": "phone_passkey_another_device",
       "value": "Use a passkey from another device"
+    },
+    {
+      "name": "phone_passkey_saved",
+      "value": "Passkey saved"
+    },
+    {
+      "name": "phone_passkey_saved_with_pin",
+      "value": "Passkey saved and PIN created"
+    },
+    {
+      "name": "phone_passkey_updated",
+      "value": "Passkey updated"
+    },
+    {
+      "name": "phone_passkey_deleted",
+      "value": "Passkey deleted"
+    },
+    {
+      "name": "phone_passkey_not_accepted",
+      "value": "This site no longer accepts this passkey"
+    },
+    {
+      "name": "phone_passkey_upgraded",
+      "value": "A passkey was automatically created"
+    },
+    {
+      "name": "phone_passkey_system_saved",
+      "value": "Passkey saved to HarmonyOS"
+    },
+    {
+      "name": "phone_passkey_system_permission",
+      "value": "Chromium needs permission to use system passkeys"
+    },
+    {
+      "name": "phone_passkey_system_integrity",
+      "value": "HarmonyOS couldn’t verify this site for system passkeys"
+    },
+    {
+      "name": "phone_passkey_system_timeout",
+      "value": "Passkey request timed out. Try again."
+    },
+    {
+      "name": "phone_passkey_system_full",
+      "value": "The system passkey limit has been reached"
+    },
+    {
+      "name": "phone_passkey_system_no_match",
+      "value": "No matching system passkey"
+    },
+    {
+      "name": "phone_passkey_system_exists",
+      "value": "A passkey for this account already exists"
+    },
+    {
+      "name": "phone_passkey_system_failed",
+      "value": "Couldn’t complete the system passkey request"
     }
   ]
 }

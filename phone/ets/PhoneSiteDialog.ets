@@ -1,3 +1,5 @@
+import { common } from '@kit.AbilityKit';
+import { PhoneCable, CableState } from './PhoneCable';
 import deviceInfo from '@ohos.deviceInfo';
 import { PhoneColors } from './PhoneThemeColors';
 import { LengthMetrics } from '@kit.ArkUI';
@@ -23,6 +25,7 @@ export interface PhoneFieldBounds {
 }
 
 export interface PhoneAutofillRow {
+  google?: boolean;
   kind: string;
   title: string;
   subtitle: string;
@@ -56,6 +59,18 @@ export interface SiteDialogModel {
   hasLoginForm?: boolean;
   accounts?: string[];
   passkeys?: string[];
+  qrImage?: string;
+  // 0 is an alphanumeric PIN. Missing means this is not a PIN sheet.
+  providerName?: string;
+  passkeyDisplayName?: string;
+  passkeyError?: string;
+  updatePinViewport?: (room: number, keyboard: number, navigation: number) => void;
+  pinDigits?: number;
+  pinHint?: string;
+  pinForgot?: string;
+  offerBiometrics?: boolean;
+  pinSwitch?: string;
+  alternate?: string;
   privateLogin?: boolean;
   privateRepost?: DataResubmissionHandler;
   username?: string;
@@ -99,6 +114,25 @@ export struct PhoneSiteDialog {
   model: SiteDialogModel = { id: 0, tab: -1, kind: '', title: '', body: '', positive: '', negative: '' };
   mode: ThemeColorMode = ThemeColorMode.SYSTEM;
   answer: (choice: string) => void = () => {};
+  submitPin: (value: string) => void = () => {};
+  pinMounted: () => void = () => {};
+  cableAdvert: (advert: string) => void = () => {};
+  private cable?: PhoneCable;
+  @State private cableState: CableState = 'starting';
+
+  private startCable(ask: boolean): void {
+    if (!this.cable) { this.cable = new PhoneCable(); }
+    this.cable.start(this.getUIContext().getHostContext() as common.UIAbilityContext, ask,
+      (state: CableState) => { this.cableState = state; }, this.cableAdvert);
+  }
+
+  @State private pinRoom: number = 600;
+  @State private pinBottom: number = 0;
+  @State private pinFocused: boolean = false;
+  @State private hasPin: boolean = false;
+  private pinValue: string = '';
+  @State private pinReady: boolean = false;
+  @State private pinSubmitted: boolean = false;
   @State precise: boolean = false;
   @State private editedUsername: string = '';
   @State private replacement: string = '';
@@ -113,6 +147,7 @@ export struct PhoneSiteDialog {
   private shown: number = 0;
 
   aboutToAppear(): void {
+    if (this.model.kind === 'passkeySheet' && this.model.qrImage) { this.startCable(false); }
     this.precise = this.model.precise === true;
     this.editedUsername = this.model.username ?? '';
     this.inputText = this.model.defaultText ?? '';
@@ -125,10 +160,21 @@ export struct PhoneSiteDialog {
       this.model.updateDevices = (devices: PhoneDeviceList) => this.refreshDevices(devices);
     }
     if (this.model.kind === 'allPasswords') { this.filterPasswords(''); }
+    if (this.model.pinDigits !== undefined) {
+      // Move the entire sheet above the IME. Only the description may shrink.
+      this.model.updatePinViewport = (room: number, keyboard: number, navigation: number) =>
+        this.resizePinSheet(room, keyboard, navigation);
+      this.pinMounted();
+    }
     this.shown = Date.now();
   }
 
   aboutToDisappear(): void {
+    this.cable?.stop();
+    this.cable = undefined;
+    this.model.updatePinViewport = undefined;
+    this.pinValue = '';
+    this.pinReady = false;
     this.matches = [];
     this.passwordQuery = '';
     this.model.updateSavedUser = undefined;
@@ -499,6 +545,223 @@ export struct PhoneSiteDialog {
       .onClick(() => this.choose(String(index)))
   }
 
+  private resizePinSheet(room: number, keyboard: number, navigation: number): void {
+    // DialogAlignment.Bottom in the edge-to-edge window uses the physical
+    // bottom. The IME height already spans the gesture area.
+    this.pinBottom = Math.max(0, keyboard);
+    this.pinRoom = Math.max(0, room - Math.max(this.pinBottom, navigation) - 8);
+  }
+
+  private editPin(value: string): void {
+    if (this.pinSubmitted || this.model.pinDigits === undefined) { return; }
+    this.pinValue = value;
+    this.hasPin = value.length > 0;
+    const digits = this.model.pinDigits;
+    // Chromium's AuthenticatorGpmArbitraryPinSheetModel requires at least four
+    // UTF-16 code units. The original sheet model also checks before accepting.
+    this.pinReady = digits > 0 ? value.length === digits && /^[0-9]+$/.test(value) : value.length >= 4;
+  }
+
+  private confirmPin(): void {
+    if (this.pinSubmitted || !this.pinReady || this.model.allowDisabled || Date.now() - this.shown < 500) { return; }
+    this.pinSubmitted = true;
+    this.pinReady = false;
+    const value = this.pinValue;
+    this.pinValue = '';
+    this.submitPin(value);
+  }
+
+  @Builder
+  passkeyPinField() {
+    Column({space: 6}) {
+      TextInput({ placeholder: this.model.pinDigits ? this.model.pinDigits + ' 位数字 PIN 码' : 'PIN 码' })
+        .id('phonePasskeyPin').type(this.model.pinDigits ? InputType.NUMBER_PASSWORD : InputType.Password)
+        .maxLength(this.model.pinDigits || undefined)
+        .showPasswordIcon(false).showPassword(false).enableAutoFill(false)
+        .copyOption(CopyOptions.None).enablePreviewText(false)
+        .defaultFocus(true).enableKeyboardOnFocus(true).enterKeyType(EnterKeyType.Done)
+        .enabled(!this.model.allowDisabled && !this.pinSubmitted)
+        .width('100%').height(54).borderRadius(6).fontSize(20).placeholderFont({size:16})
+        .textAlign(TextAlign.Center).letterSpacing(this.model.pinDigits && this.hasPin ? 9 : 0)
+        .backgroundColor(Color.Transparent).fontColor(this.colors.ink)
+        .border({color: this.pinFocused ? this.colors.accent : this.colors.outline, width: this.pinFocused ? 2 : 1})
+        .placeholderColor(this.colors.subtle).caretColor(this.colors.accent)
+        .accessibilityText('Google 密码管理工具 PIN 码')
+        .onFocus(() => { this.pinFocused = true; }).onBlur(() => { this.pinFocused = false; })
+        .onChange((value: string) => this.editPin(value))
+        .onSubmit(() => this.confirmPin())
+      if (this.model.passkeyError || this.model.pinHint) {
+        Text(this.model.passkeyError || this.model.pinHint || '').width('100%').fontSize(13)
+          .fontColor(this.model.passkeyError ? $r('sys.color.ohos_id_color_warning') : this.colors.subtle)
+      }
+    }.width('100%').constraintSize({maxWidth:360}).padding({left:24,right:24,top:8}).flexShrink(0)
+  }
+
+  @Builder
+  passkeyHeading() {
+    if (this.model.providerName && this.pinRoom >= 280) {
+      Image($r('app.media.phone_gpm_key')).width(32).height(16).draggable(false)
+      Text(this.model.providerName).fontSize(14).lineHeight(20).fontColor(this.colors.ink)
+        .textAlign(TextAlign.Center).margin({top:8})
+    }
+    Text(this.model.title).fontSize(this.pinRoom < 280 ? 18 : 24)
+      .lineHeight(this.pinRoom < 280 ? 24 : 32).fontWeight(FontWeight.Normal)
+      .textAlign(TextAlign.Center).width('100%').fontColor(this.colors.ink)
+      .margin({top:this.model.providerName && this.pinRoom >= 280 ? 16 : 0})
+    if (this.model.origin && !this.model.title.includes(this.model.origin) &&
+        !this.model.body?.includes(this.model.origin)) {
+      Text(this.model.origin).id('phonePasskeyOrigin').textAlign(TextAlign.Center).fontSize(15)
+        .fontWeight(FontWeight.Medium).fontColor(this.colors.ink).wordBreak(WordBreak.BREAK_ALL)
+        .width('100%').margin({top:8})
+    }
+    if (this.model.inProgress) {
+      LoadingProgress().width(32).height(32).color(this.colors.accent).margin({top:12})
+    }
+    if (this.model.body) {
+      Text(this.model.body).width('100%').fontSize(15).lineHeight(21)
+        .textAlign(this.model.pinDigits !== undefined ? TextAlign.Center : TextAlign.Start)
+        .fontColor(this.colors.subtle).margin({top:14}).privacySensitive(!!this.model.providerName)
+    }
+    if (this.model.passkeyError && this.model.pinDigits === undefined) {
+      Text(this.model.passkeyError).fontSize(14).margin({top:12}).fontColor($r('sys.color.ohos_id_color_warning'))
+    }
+  }
+
+  @Builder
+  passkeyAccount() {
+    Row({space:14}) {
+      Image($r('app.media.phone_passkey')).width(24).height(24).fillColor(this.colors.ink)
+      Column({space:2}) {
+        Text(this.model.passkeyDisplayName || this.model.username || '').fontSize(16)
+          .fontColor(this.colors.ink).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+          .wordBreak(WordBreak.BREAK_ALL).privacySensitive(true)
+        if (this.model.username && this.model.passkeyDisplayName && this.model.passkeyDisplayName !== this.model.username) {
+          Text(this.model.username).fontSize(14).fontColor(this.colors.subtle)
+            .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).wordBreak(WordBreak.BREAK_ALL).privacySensitive(true)
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding(16).constraintSize({minHeight:64}).borderRadius(24)
+      .backgroundColor(this.colors.field).margin({top:20})
+  }
+
+  @Builder
+  passkeyChoices() {
+    Column({space:2}) {
+      ForEach(this.model.rows || [], (row: PhoneAutofillRow, index: number) => {
+        Button({type:ButtonType.Normal}) {
+          Row({space:14}) {
+            if (row.google || row.kind === 'google') {
+              Image($r('app.media.phone_gpm_key')).width(24).height(12)
+            } else {
+              Image($r('app.media.phone_passkey')).width(24).height(24).fillColor(this.colors.ink)
+            }
+            Column({space: 2}) {
+              Text(row.title).fontSize(16).fontColor(this.colors.ink).wordBreak(WordBreak.BREAK_WORD)
+              if (row.subtitle) {
+                Text(row.subtitle).fontSize(14).fontColor(this.colors.subtle).wordBreak(WordBreak.BREAK_WORD)
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').constraintSize({minHeight:56}).padding({top:14,bottom:14,left:18,right:18})
+        }.id('phonePasskeyOption' + index).width('100%').borderRadius(0)
+          .backgroundColor(this.colors.field).enabled(!!row.kind && !this.model.allowDisabled)
+          .onClick(() => this.choose(row.kind))
+      })
+    }.width('100%').borderRadius(24).clip(true).margin({top:20})
+  }
+
+  @Builder
+  passkeyActions() {
+    Column() {
+      if (this.model.pinForgot || this.model.pinSwitch) {
+        Row({space: 4}) {
+          if (this.model.offerBiometrics) {
+            Button('启用生物验证').id('phonePinBiometrics').fontSize(14).fontColor(this.colors.accent)
+              .backgroundColor(Color.Transparent).height(40).layoutWeight(1)
+              .enabled(!this.pinSubmitted && !this.model.allowDisabled)
+              .onClick(() => this.choose('enableBiometrics'))
+          }
+          Button(this.model.pinForgot || this.model.pinSwitch || '')
+            .id('phonePasskeyPinOption').fontSize(14).fontColor(this.colors.accent)
+            .backgroundColor(Color.Transparent).height(40).layoutWeight(1)
+            .enabled(!this.pinSubmitted && !this.model.allowDisabled)
+            .onClick(() => this.choose(this.model.pinForgot ? 'forgotPin' : 'switchPin'))
+        }.width('100%')
+      }
+      Row({space:8}) {
+        if (this.model.alternate) {
+          Button(this.model.alternate).id('phonePasskeyAlternate').fontSize(14)
+            .constraintSize({maxWidth:'60%'}).height(44).padding({left:10,right:10})
+            .backgroundColor(Color.Transparent).fontColor(this.colors.accent)
+            .enabled(!this.model.allowDisabled).onClick(() => this.choose('other'))
+        } else if (this.model.negative || this.model.pinDigits !== undefined) {
+          Button(this.model.negative || '取消').id('phonePasskeyCancel').fontSize(14)
+            .constraintSize({maxWidth:'50%'}).height(44).padding({left:12,right:12})
+            .backgroundColor(Color.Transparent).fontColor(this.colors.accent)
+            .enabled(!this.pinSubmitted).onClick(() => this.choose('dismiss'))
+        }
+        Blank()
+        if (this.model.positive) {
+          Button(this.model.positive).id('phonePasskeyContinue').fontSize(14).fontWeight(FontWeight.Medium)
+            .height(42).constraintSize({minWidth:88,maxWidth:'52%'}).padding({left:20,right:20})
+            .backgroundColor(this.colors.accent).fontColor(this.colors.onSelected)
+            .enabled(!this.model.allowDisabled && !this.pinSubmitted &&
+              (this.model.pinDigits === undefined || this.pinReady))
+            .onClick(() => {
+              if (this.model.pinDigits !== undefined) { this.confirmPin(); }
+              else { this.choose('allow'); }
+            })
+        }
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({left:14,right:24,top:8,bottom:this.pinBottom > 0 ? 8 : 22}).flexShrink(0)
+  }
+
+  @Builder
+  passkeySheet() {
+    Flex({direction:FlexDirection.Column,alignItems:ItemAlign.Center}) {
+      Scroll() {
+        Column() {
+          this.passkeyHeading()
+          if (this.model.username || this.model.passkeyDisplayName) {
+            this.passkeyAccount()
+          }
+          if (this.model.qrImage && this.cableState === 'scanning') {
+            Image(this.model.qrImage).id('phonePasskeyQR').width(224).constraintSize({maxWidth:'100%'})
+              .aspectRatio(1).objectFit(ImageFit.Contain).borderRadius(12).backgroundColor(Color.White)
+              .draggable(false).privacySensitive(true).accessibilityText($r('app.string.phone_passkey'))
+              .margin({top:16})
+          } else if (this.model.qrImage && this.cableState === 'starting') {
+            LoadingProgress().height(40).width(40).margin({top:16})
+          } else if (this.model.qrImage) {
+            Text(this.cableState === 'off' ? $r('app.string.phone_cable_off') :
+              this.cableState === 'permission' ? $r('app.string.phone_cable_explain') :
+              this.cableState === 'denied' ? $r('app.string.phone_cable_denied') :
+              this.cableState === 'expired' ? $r('app.string.phone_cable_expired') :
+              $r('app.string.phone_cable_failed')).id('phoneCableState').fontSize(14).lineHeight(20)
+              .fontColor(this.colors.subtle).width('100%').margin({top:16})
+            Button(this.cableState === 'permission' ? $r('app.string.phone_cable_allow') :
+              $r('app.string.phone_cable_retry')).id('phoneCableStart')
+              .backgroundColor(this.colors.accent).fontColor(this.colors.onSelected)
+              .height(44).margin({top:16}).onClick(() => this.startCable(true))
+          }
+          if (this.model.help) {
+            Text(this.model.help).width('100%').fontSize(14).lineHeight(20)
+              .fontColor(this.colors.subtle).margin({top:12})
+          }
+          if (this.model.rows?.length) {
+            this.passkeyChoices()
+          }
+        }.width('100%').padding({left:24,right:24,top:this.pinRoom < 280 ? 10 : 28,bottom:12})
+      }.width('100%').scrollBar(BarState.Auto).flexShrink(1)
+      if (this.model.pinDigits !== undefined) {
+        this.passkeyPinField()
+      }
+      this.passkeyActions()
+    }.id('phonePasskeySheet').width('100%').height('auto')
+      .constraintSize({maxWidth:560,maxHeight:this.model.pinDigits === undefined ? '88%' : this.pinRoom})
+      .margin({bottom:this.pinBottom}).borderRadius({topLeft:28,topRight:28}).clip(true).backgroundColor(this.colors.module)
+  }
+
   @Builder
   passwordSheet() {
     Flex({direction: FlexDirection.Column}) {
@@ -580,7 +843,9 @@ export struct PhoneSiteDialog {
 
   build() {
     WithTheme({colorMode:this.mode,theme:this.colors.arkTheme}) {
-      if (this.model.kind === 'passwordSources' || this.model.kind === 'allPasswords') {
+      if (this.model.kind === 'passkeySheet') {
+        this.passkeySheet()
+      } else if (this.model.kind === 'passwordSources' || this.model.kind === 'allPasswords') {
         this.passwordSheet()
       } else if (this.model.kind === 'passwordSave') {
         this.passwordEditor()

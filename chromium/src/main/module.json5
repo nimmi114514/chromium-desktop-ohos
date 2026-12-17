@@ -12,6 +12,9 @@
     ],
     "requestPermissions": [
       {
+        "name": "ohos.permission.ACCESS_FIDO2_ONLINEAUTH"
+      },
+      {
         "name": "ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY"
       }
     ],

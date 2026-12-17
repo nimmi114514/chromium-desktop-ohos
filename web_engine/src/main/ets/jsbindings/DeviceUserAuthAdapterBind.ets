@@ -27,6 +27,10 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+import { common } from '@kit.AbilityKit';
+import { ContextAdapter } from '../adapter/ContextAdapter';
+import { cableAvailable, PhoneCable } from '../passkeys/PhoneCable';
+import { PhoneGpmVerification } from '../passkeys/PhoneGpmVerification';
 import JsBindingUtils from '../utils/JsBindingUtils';
 import Inject from '../common/InjectModule';
 import lazy { DeviceUserAuthAdapter } from '../adapter/DeviceUserAuthAdapter';
@@ -43,8 +47,59 @@ function checkBiometricAvailable(callback: (result: boolean, authType: number) =
   implDeviceUserAuthAdapter().checkBiometricAvailable(callback);
 }
 
+const verification = new PhoneGpmVerification();
+const activeScans = new Map<number, PhoneCable>();
+
+function notice(event: string): void {
+  let message = '未能使用鸿蒙系统通行密钥';
+  switch (event) {
+    case 'systemSaved': message = '通行密钥已保存到鸿蒙系统'; break;
+    case 'systemPermission': message = '此版本未获得系统通行密钥授权'; break;
+    case 'systemTimeout': message = '验证已超时，请重试'; break;
+    case 'systemFull': message = '系统通行密钥存储空间不足'; break;
+    case 'systemNoMatch': message = '没有与此网站匹配的系统通行密钥'; break;
+    case 'systemExists': message = '此通行密钥已保存在鸿蒙系统中'; break;
+    case 'systemIntegrity': message = '设备未通过系统完整性检查'; break;
+  }
+  const ui = Inject.getOrCreate(ContextAdapter).getActiveProxy()?.getWindow()?.getUIContext();
+  ui?.getPromptAction().showToast({ message });
+}
+
+function verify(id: string, operation: string, alias: string, data: string,
+  reply: (result: string) => void): void {
+  const foreground = (): boolean => !!Inject.getOrCreate(ContextAdapter).getActiveContext();
+  verification.run({ id, operation, alias, data }, true, foreground)
+    .then(reply, () => reply(''));
+}
+
+function stopScan(id: number): void {
+  activeScans.get(id)?.stop();
+  activeScans.delete(id);
+}
+
+function scan(id: number, receive: (value: string) => void): void {
+  stopScan(id);
+  const context = Inject.getOrCreate(ContextAdapter).getActiveContext() as common.UIAbilityContext;
+  if (!context) {
+    receive('failed');
+    return;
+  }
+  const scanner = new PhoneCable();
+  activeScans.set(id, scanner);
+  const send = (value: string): void => {
+    if (activeScans.get(id) === scanner) { receive(value); }
+  };
+  scanner.start(context, true, send, send);
+}
+
 export class DeviceUserAuthAdapterBind {
   static bind() {
+    JsBindingUtils.bindFunction('Passkey.Verify', verify);
+    JsBindingUtils.bindFunction('Passkey.Notice', notice);
+    if (cableAvailable()) {
+      JsBindingUtils.bindFunction('Passkey.Scan', scan);
+      JsBindingUtils.bindFunction('Passkey.StopScan', stopScan);
+    }
     JsBindingUtils.bindFunction("DeviceUserAuthAdapter.StartUserAuth", startUserAuth);
     JsBindingUtils.bindFunction("DeviceUserAuthAdapter.CheckBiometricAvailable", checkBiometricAvailable);
     JsBindingUtils.bindFunction("DeviceUserAuthAdapter.CheckScreenLockAvailable",

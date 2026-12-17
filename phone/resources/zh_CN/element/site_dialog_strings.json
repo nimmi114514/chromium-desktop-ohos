@@ -1,6 +1,38 @@
 {
   "string": [
     {
+      "name": "phone_cable_permission",
+      "value": "用于确认扫描通行密钥二维码的设备就在附近。"
+    },
+    {
+      "name": "phone_cable_explain",
+      "value": "允许使用蓝牙后即可显示二维码，并确认另一台设备就在附近。"
+    },
+    {
+      "name": "phone_cable_denied",
+      "value": "请在系统设置中允许 Chromium 使用蓝牙，然后重试。"
+    },
+    {
+      "name": "phone_cable_off",
+      "value": "请打开两台设备的蓝牙，然后重试。"
+    },
+    {
+      "name": "phone_cable_failed",
+      "value": "无法开始扫描，请检查蓝牙和权限后重试。"
+    },
+    {
+      "name": "phone_cable_expired",
+      "value": "扫描已暂停，请重试以显示二维码。"
+    },
+    {
+      "name": "phone_cable_allow",
+      "value": "允许使用蓝牙"
+    },
+    {
+      "name": "phone_cable_retry",
+      "value": "重试"
+    },
+    {
       "name": "phone_site_camera",
       "value": "%s 想使用您的摄像头"
     },
@@ -119,6 +151,62 @@
     {
       "name": "phone_passkey_another_device",
       "value": "使用其他设备上的通行密钥"
+    },
+    {
+      "name": "phone_passkey_saved",
+      "value": "已保存通行密钥"
+    },
+    {
+      "name": "phone_passkey_saved_with_pin",
+      "value": "已保存通行密钥并创建 PIN 码"
+    },
+    {
+      "name": "phone_passkey_updated",
+      "value": "已更新通行密钥"
+    },
+    {
+      "name": "phone_passkey_deleted",
+      "value": "已删除通行密钥"
+    },
+    {
+      "name": "phone_passkey_not_accepted",
+      "value": "此网站不再接受该通行密钥"
+    },
+    {
+      "name": "phone_passkey_upgraded",
+      "value": "已自动创建通行密钥"
+    },
+    {
+      "name": "phone_passkey_system_saved",
+      "value": "通行密钥已保存到鸿蒙系统"
+    },
+    {
+      "name": "phone_passkey_system_permission",
+      "value": "此版本未获得鸿蒙网页通行密钥权限"
+    },
+    {
+      "name": "phone_passkey_system_integrity",
+      "value": "鸿蒙未能验证此网站的身份，无法使用系统通行密钥"
+    },
+    {
+      "name": "phone_passkey_system_timeout",
+      "value": "通行密钥请求超时，请重试"
+    },
+    {
+      "name": "phone_passkey_system_full",
+      "value": "系统保存的通行密钥数量已达上限"
+    },
+    {
+      "name": "phone_passkey_system_no_match",
+      "value": "系统中没有匹配的通行密钥"
+    },
+    {
+      "name": "phone_passkey_system_exists",
+      "value": "系统中已有此账号的通行密钥"
+    },
+    {
+      "name": "phone_passkey_system_failed",
+      "value": "无法完成系统通行密钥请求，请重试"
     }
   ]
 }

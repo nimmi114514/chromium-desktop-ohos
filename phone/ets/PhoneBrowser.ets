@@ -3,8 +3,10 @@ import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, The
 import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
 import { PhoneSites, PhonePrivacy, PhoneRuleList, PhoneSafety } from './PhonePrivacy';
+import { biometricAvailable, GoogleVerification, PhoneGpmVerification } from './PhoneGpmVerification';
+import { cableAvailable } from './PhoneCable';
 import { restartForVault, validVaultRequest } from './PhoneVault';
-import { SyncIssue, syncIssue, syncMessageDue } from './PhoneSync';
+import { SyncIssue, passkeySyncSummary, syncIssue, syncMessageDue } from './PhoneSync';
 import { SiteData, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
 import { picker } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
@@ -107,10 +109,12 @@ const selectionMenuPadding = 6;
 const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
 const advancedSettings: string[] = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium'];
 const settingsIndex: string[] = ['账号', 'Google 服务'].concat(basicSettings, advancedSettings,
-  ['主题', '工具栏中的快捷方式', '所有网站', '添加语言', 'Google 密码管理工具', '删除浏览数据', '支付方式', '联系信息', '法律信息'],
+  ['主题', '工具栏中的快捷方式', '所有网站', '添加语言', 'Google 密码管理工具', '通行密钥', '删除浏览数据', '支付方式', '联系信息', '法律信息'],
   privacyPages.filter((page:string) => !basicSettings.includes(page) && page !== '已移除的权限'));
 
 interface SyncResolution {
+  biometricUpgrade?: boolean;
+  passkeys?: boolean;
   revision: number;
   error: number;
 }
@@ -122,6 +126,8 @@ interface SyncTypeRow {
 interface PhoneSigninRequest { firstRun: boolean; key: string }
 interface PhraseInput { revision: number; create: boolean; phrase: string }
 interface PhoneAccount {
+  passkeySync?: string;
+  passkeyReady?: boolean;
   accounts?: PhoneSigninAccount[];
   syncError?: number;
   vaultRestartRequired?: boolean;
@@ -155,7 +161,7 @@ interface SyncSelection {
   enabled: boolean;
 }
 const syncNames = new Map<string, string>([
-  ['bookmarks', '书签'], ['preferences', '设置'], ['passwords', '密码'], ['autofill', '地址及更多信息'],
+  ['bookmarks', '书签'], ['preferences', '设置'], ['passwords', '密码和通行密钥'], ['autofill', '地址及更多信息'],
   ['typedUrls', '历史记录'], ['tabs', '打开的标签页'], ['savedTabGroups', '标签页组'],
   ['readingList', '阅读清单'], ['payments', '付款方式'], ['themes', '主题'],
   ['extensions', '扩展程序'], ['apps', '应用'], ['productComparison', '商品比较'], ['cookies', 'Cookie']
@@ -252,6 +258,9 @@ interface BrowserState extends PhoneSiteDetails {
   translationTo?: string;
   translationLanguages?: SearchEngine[];
   regularModelReady?: boolean;
+  passkeyUnlock?: number;
+  passkeyNotice?: string;
+  passkeyTab?: number;
   vaultRestart?: string;
   vaultState?: string;
   doodle?: DoodleReply;
@@ -304,6 +313,12 @@ interface BrowserState extends PhoneSiteDetails {
   siteData?: SiteData[];
   siteAdded?: boolean;
   rulesTruncated?: boolean;
+  googleVerification?: GoogleVerification;
+  googleUvState?: string;
+  passkeyProvider?: string;
+  passkeyPlatform?: string;
+  passkeyGoogle?: boolean;
+  passkeyCustom?: boolean;
   passwordAuthEnabled?: boolean;
   passwordAuthAvailable?: boolean;
   passwordAuthEditable?: boolean;
@@ -361,6 +376,7 @@ PersistentStorage.persistProp('phoneFirstRunSigninStarted', false);
 PersistentStorage.persistProp('phoneNotificationPromptHandled', false);
 PersistentStorage.persistProp('phoneShowHome', true);
 PersistentStorage.persistProp('phonePrivateLock', false);
+PersistentStorage.persistProp('phoneGoogleBiometrics', true);
 PersistentStorage.persistProp('phoneShowZoom', false);
 PersistentStorage.persistProp('phoneCustomHome', '');
 PersistentStorage.persistProp('phoneToolbarShortcutEnabled', false);
@@ -543,6 +559,15 @@ struct PhoneBrowser {
   @State searchingSettings: boolean = false;
   @State settingsQuery: string = '';
   @State preferences: SiteSetting[] = [];
+  private googleVerification: PhoneGpmVerification = new PhoneGpmVerification();
+  @StorageLink('phoneGoogleBiometrics') googleBiometrics: boolean = true;
+  @State googleUvState: string = '';
+  @State googleBiometricAvailable: boolean = false;
+  @State passkeyProvider: string = '';
+  @State passkeyPlatform: string = '';
+  @State passkeyGoogle: boolean = false;
+  @State passkeyCustom: boolean = false;
+  @State passkeyPending: boolean = false;
   @State passwordAuthEnabled: boolean = false;
   @State passwordAuthAvailable: boolean = false;
   @State passwordAuthEditable: boolean = false;
@@ -759,6 +784,7 @@ struct PhoneBrowser {
   private nextPrivateId: number = 1;
   private activePrivate: number = -1;
   private regularState?: BrowserState;
+  private cableAnnounced: boolean = false;
   private requestedRegular: boolean = false;
   private searchTemplate: string = '';
   @State languages: SearchEngine[] = [];
@@ -839,6 +865,10 @@ struct PhoneBrowser {
         bound = true;
       }
       listeners.set(this.widget, (state: BrowserState) => {
+        if (state.googleVerification) {
+          this.answerGoogleVerification(state.googleVerification);
+          return;
+        }
         if (state.vaultState && this.vaultPhase !== 'done') {
           if (!this.vaultAttached) {
             this.vaultAttached = true;
@@ -896,8 +926,27 @@ struct PhoneBrowser {
       bound = true;
     }
     listeners.set(this.widget, (state: BrowserState) => {
+      if (state.googleVerification) {
+        this.answerGoogleVerification(state.googleVerification);
+        return;
+      }
       if (state.privatePasswords) {
         this.receivePrivatePasswords(state.privatePasswords);
+        return;
+      }
+      if (state.passkeyNotice !== undefined) {
+        this.showPasskeyNotice(state.passkeyTab, state.passkeyNotice);
+        return;
+      }
+      if (state.passkeyUnlock !== undefined) {
+        if (this.pageVisible && !this.privateMode && this.account.email &&
+            this.account.revision === state.passkeyUnlock && this.account.vaultRestartRequired) {
+          if (this.account.passkeySync === 'active') {
+            this.confirmVaultRestart({revision: state.passkeyUnlock, error: 0, passkeys: true});
+          } else {
+            this.showNotice(passkeySyncSummary(this.account.passkeySync));
+          }
+        }
         return;
       }
       if (state.vaultRestart !== undefined) {
@@ -1215,6 +1264,16 @@ struct PhoneBrowser {
         this.translateNever = state.translateNever || [];
         return;
       }
+      if (state.passkeyProvider !== undefined) {
+        this.googleUvState = state.googleUvState || '';
+        this.googleBiometricAvailable = biometricAvailable();
+        this.passkeyProvider = state.passkeyProvider;
+        this.passkeyPlatform = state.passkeyPlatform || 'unavailable';
+        this.passkeyGoogle = !!state.passkeyGoogle;
+        this.passkeyCustom = !!state.passkeyCustom;
+        this.passkeyPending = false;
+        return;
+      }
       if (state.passwordAuthEnabled !== undefined) {
         this.passwordAuthEnabled = state.passwordAuthEnabled;
         this.passwordAuthAvailable = !!state.passwordAuthAvailable;
@@ -1287,6 +1346,12 @@ struct PhoneBrowser {
       }
       if (!state.tabs) { return; }
       if (state.privateProfile) { return; }
+      // The first state poll can precede native Browser registration. Only
+      // advertise the scanner after this widget has replied.
+      if (!this.cableAnnounced) {
+        this.cableAnnounced = true;
+        this.send('phoneCable', cableAvailable() ? 'available' : 'unavailable');
+      }
       this.stopTimer();
       if (state.tabs.length && !this.regularTabs.length) {
         if (this.surfaceBounds) { this.resizeWebSurface(this.surfaceBounds); }
@@ -1563,11 +1628,23 @@ struct PhoneBrowser {
     }
   }
 
-  private onKeyboardHeight = (height: number): void => { this.updateKeyboardHeight(height); };
+  private updatePinViewport(): void {
+    if (!this.sitePromptId) { return; }
+    const prompt = this.siteDialogQueue.find((item: SiteDialogModel) => item.id === this.sitePromptId);
+    if (prompt?.pinDigits === undefined || !this.windowHeight) { return; }
+    const keyboard = this.getUIContext().px2vp(this.keyboardHeight);
+    prompt.updatePinViewport?.(this.windowHeight - this.topInset, keyboard, this.bottomInset);
+  }
+
+  private onKeyboardHeight = (height: number): void => {
+    this.updateKeyboardHeight(height);
+    this.updatePinViewport();
+  };
   private onKeyboardWillHide = (): void => { this.keyboardHiding = true; };
   private onKeyboardDidHide = (): void => {
     this.keyboardHeight = 0;
     this.keyboardHiding = false;
+    this.updatePinViewport();
     if (this.privateStage === 'probe' || this.privateStage === 'bar') { this.stopPrivateFill(); }
   };
   private onInsetsChanged = (_event: window.AvoidAreaOptions): void => { this.readInsets(); };
@@ -1694,6 +1771,7 @@ struct PhoneBrowser {
       const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT).topRect.height;
       this.topInset = ui.px2vp(Math.max(status, cutout));
       this.bottomInset = ui.px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
+      this.updatePinViewport();
       this.syncToolbarInset();
     } catch (e) {
       console.debug('Window changing displays: ' + (e as BusinessError).code);
@@ -1863,6 +1941,10 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    this.googleVerification.cancel();
+    if (this.siteDialogQueue.some((p: SiteDialogModel) => p.id === this.sitePromptId && !!p.qrImage)) {
+      this.finishSiteDialog(this.sitePromptId, 'dismiss');
+    }
     if (this.privateStage !== 'vault' || this.privateLock) { this.stopPrivateFill(); }
     if (this.vaultRequest) {
       this.stopTimer();
@@ -1909,6 +1991,7 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    this.googleVerification.cancel();
     this.stopPrivateFill();
     clearTimeout(this.vaultTimer);
     clearTimeout(this.paletteTimer);
@@ -3101,13 +3184,18 @@ struct PhoneBrowser {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
     }
-    const passwords = model.kind === 'passwordSources' || model.kind === 'allPasswords';
-    if (passwords) {
+    const credentials = model.kind === 'passwordSources' || model.kind === 'allPasswords' ||
+      model.kind === 'passkeySheet';
+    if (credentials) {
       if (!this.canOfferAccessory(model.tab)) {
         this.finishSiteDialog(model.id, 'dismiss');
         return;
       }
       this.hideVisibleKeyboard();
+    }
+    if (model.offerBiometrics) {
+      model.offerBiometrics = !!this.account.email && this.account.passkeySync === 'active' &&
+        !this.privateMode && biometricAvailable();
     }
     this.sitePromptId = model.id;
     if (model.kind === 'repost') { this.pullDistance = 0; }
@@ -3119,12 +3207,55 @@ struct PhoneBrowser {
     }
     this.siteController = new CustomDialogController({
       builder: PhoneSiteDialog({ colors: this.colors, model: model, mode: this.themeMode(),
+        cableAdvert: (value: string) => {
+          if (this.sitePromptId === model.id && this.pageVisible && !this.privateMode &&
+              this.activeId === model.tab && model.kind === 'passkeySheet' && model.qrImage) {
+            this.send('phoneCableAdvert', JSON.stringify({ id: model.id, decision: value }));
+          }
+        },
+        pinMounted: () => this.updatePinViewport(),
+        submitPin: (value: string) => this.submitPasskeyPin(model, value),
         answer: (choice: string) => this.finishSiteDialog(model.id, choice) }),
-      autoCancel: true, alignment: passwords ? DialogAlignment.Bottom : DialogAlignment.Center,
+      autoCancel: true, alignment: credentials ? DialogAlignment.Bottom : DialogAlignment.Center,
+      keyboardAvoidMode: model.pinDigits !== undefined ? KeyboardAvoidMode.NONE : KeyboardAvoidMode.DEFAULT,
       customStyle: true,
       cancel: () => this.finishSiteDialog(model.id, 'dismiss')
     });
     this.siteController.open();
+  }
+
+  private showPasskeyNotice(tab: number | undefined, event: string): void {
+    // Completion can arrive during a same-tab redirect. Keep the notice on
+    // that page without opening another dialog or handling a credential.
+    if (tab !== this.activeId || !this.pageVisible || this.privateMode || this.tabSheet || this.library) { return; }
+    switch (event) {
+      case 'saved': this.showNotice($r('app.string.phone_passkey_saved')); break;
+      case 'systemSaved': this.showNotice($r('app.string.phone_passkey_system_saved')); break;
+      case 'systemPermission': this.showNotice($r('app.string.phone_passkey_system_permission')); break;
+      case 'systemIntegrity': this.showNotice($r('app.string.phone_passkey_system_integrity')); break;
+      case 'systemTimeout': this.showNotice($r('app.string.phone_passkey_system_timeout')); break;
+      case 'systemFull': this.showNotice($r('app.string.phone_passkey_system_full')); break;
+      case 'systemNoMatch': this.showNotice($r('app.string.phone_passkey_system_no_match')); break;
+      case 'systemExists': this.showNotice($r('app.string.phone_passkey_system_exists')); break;
+      case 'systemFailed': this.showNotice($r('app.string.phone_passkey_system_failed')); break;
+      case 'savedWithPin': this.showNotice($r('app.string.phone_passkey_saved_with_pin')); break;
+      case 'updated': this.showNotice($r('app.string.phone_passkey_updated')); break;
+      case 'deleted': this.showNotice($r('app.string.phone_passkey_deleted')); break;
+      case 'notAccepted': this.showNotice($r('app.string.phone_passkey_not_accepted')); break;
+      case 'upgraded': this.showNotice($r('app.string.phone_passkey_upgraded')); break;
+    }
+  }
+
+  private submitPasskeyPin(model: SiteDialogModel, value: string): void {
+    if (model.kind !== 'passkeySheet' || model.pinDigits === undefined ||
+        this.sitePromptId !== model.id || !this.siteDialogQueue.includes(model)) { return; }
+    if (!this.canOfferAccessory(model.tab) || model.allowDisabled ||
+        !this.nativeContext.SubmitPhonePin(model.id, value)) {
+      this.finishSiteDialog(model.id, 'dismiss');
+      return;
+    }
+    // The one-shot native handler sends siteDialogClosed on the original tab.
+    // Keep this dialog modal until then, including while the IME is closing.
   }
 
   private removeSiteDialog(id: number): void {
@@ -3145,10 +3276,14 @@ struct PhoneBrowser {
   private finishSiteDialog(id: number, decision: string): void {
     const model = this.siteDialogQueue.find((p: SiteDialogModel) => p.id === id);
     if (this.fillingBar?.id !== id && this.passwordNotice?.id !== id && !model) { return; }
-    if ((model?.kind === 'passwordSources' || model?.kind === 'allPasswords') &&
+    if ((model?.kind === 'passwordSources' || model?.kind === 'allPasswords' ||
+        model?.kind === 'passkeySheet') &&
         (this.sitePromptId !== id || !this.canOfferAccessory(model.tab))) {
       decision = 'dismiss';
     }
+    const enableBiometrics = decision === 'enableBiometrics' &&
+      model?.kind === 'passkeySheet' && model.offerBiometrics;
+    if (enableBiometrics) { decision = 'dismiss'; }
     const manage = model?.kind === 'passwordSources' && decision === 'manage';
     this.removeSiteDialog(id);
     if (model?.privateRepost) {
@@ -3162,6 +3297,7 @@ struct PhoneBrowser {
       const reply: SiteDialogAnswer = { id, decision: manage ? 'dismiss' : decision };
       this.send('siteDialogReply', JSON.stringify(reply));
       if (manage) { this.action('open', 'chrome://settings/passwords'); }
+      if (enableBiometrics) { this.enableGoogleBiometrics(); }
     }
     this.showNextSiteDialog();
   }
@@ -5626,15 +5762,23 @@ struct PhoneBrowser {
   private confirmVaultRestart(request: SyncResolution): void {
     if (this.vaultPending) { return; }
     this.getUIContext().showAlertDialog({
-      title: '验证您的身份',
-      message: 'Chromium 将保存普通标签页，并重新启动以单独打开 Google 验证页。无痕标签页会关闭，未提交的内容可能丢失。',
+      title: request.biometricUpgrade ? '启用生物验证' : request.passkeys ? '在此设备上解锁通行密钥' : '验证您的身份',
+      message: 'Chromium 将保存普通标签页，并重新启动以单独打开 Google 验证页。无痕标签页会关闭，未提交的内容可能丢失。' +
+        (request.biometricUpgrade ? '请按 Google 提示验证身份。验证完成后，请返回网站重新尝试。之后可使用指纹或人脸，Google PIN 仍可使用。' :
+          request.passkeys ? '验证后，请返回原网站重新使用通行密钥。' : ''),
       primaryButton: {value: '取消', action: () => {}},
       secondaryButton: {value: '继续', action: () => {
         if (this.vaultPending || !this.pageVisible || this.account.revision !== request.revision ||
-            this.account.syncError !== request.error || !this.account.email) { return; }
+            !this.account.email || (request.passkeys ?
+              (this.privateMode || this.account.passkeySync !== 'active') :
+              this.account.syncError !== request.error)) { return; }
         this.vaultPending = request;
         this.vaultTimer = setTimeout(() => this.finishVaultPreparation(''), 10000);
-        this.send('resolveSyncError', JSON.stringify(request));
+        if (request.passkeys) {
+          this.send('unlockPasskeys', request.revision.toString());
+        } else {
+          this.send('resolveSyncError', JSON.stringify(request));
+        }
       }}
     });
   }
@@ -5645,13 +5789,17 @@ struct PhoneBrowser {
     this.vaultPending = undefined;
     clearTimeout(this.vaultTimer);
     if (!this.pageVisible || this.account.revision !== pending.revision ||
-        this.account.syncError !== pending.error || !this.account.email) { return; }
-    if (!validVaultRequest(request) || !request.startsWith(pending.error.toString() + ':')) {
+        !this.account.email || (pending.passkeys ?
+          (this.privateMode || this.account.passkeySync !== 'active') :
+          this.account.syncError !== pending.error)) { return; }
+    const action = pending.passkeys ? 'p' : pending.error.toString();
+    if (!validVaultRequest(request) || !request.startsWith(action + ':')) {
       this.showNotice('无法准备身份验证，请稍后重试');
       return;
     }
     try {
-      restartForVault(this.getUIContext().getHostContext() as common.UIAbilityContext, request);
+      restartForVault(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        pending.biometricUpgrade && pending.passkeys ? 'b' + request.substring(1) : request);
     } catch {
       this.showNotice('无法打开身份验证，请稍后重试');
     }
@@ -5840,9 +5988,12 @@ struct PhoneBrowser {
           }
           ForEach(this.orderedSyncTypes(), (item: SyncTypeRow) => {
             PreferenceSwitch({ label: syncNames.get(item.key) || item.key,
+              detail: item.key === 'passwords' && item.on ?
+                passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady) : '',
               isOn: item.on, available: item.editable,
               change: (on: boolean) => this.setGoogleOption(item.key, on, false) })
-          }, (item: SyncTypeRow) => item.key + String(item.on) + String(item.editable))
+          }, (item: SyncTypeRow) => item.key + String(item.on) + String(item.editable) +
+            (item.key === 'passwords' ? (this.account.passkeySync || '') + String(this.account.passkeyReady) : ''))
         }
         this.settingsGroup('高级设置')
         PreferenceRow({ label: '个性化 Google 服务', last: false,
@@ -5929,14 +6080,59 @@ struct PhoneBrowser {
     return true;
   }
 
+  private async answerGoogleVerification(request: GoogleVerification): Promise<void> {
+    const tab = this.activeId;
+    const current = (): boolean => this.pageVisible && !this.privateMode && this.activeId === tab;
+    let response = '';
+    try {
+      response = await this.googleVerification.run(request, this.googleBiometrics, current);
+    } catch {}
+    this.send('phoneGpmReply', request.id + response);
+  }
+
+  private enableGoogleBiometrics(): void {
+    if (!this.pageVisible || this.privateMode || !this.account.email ||
+        this.account.passkeySync !== 'active' || !biometricAvailable()) {
+      this.showNotice('请先开启通行密钥同步，并在系统设置中录入指纹或人脸');
+      return;
+    }
+    this.googleBiometrics = true;
+    this.confirmVaultRestart({revision: this.account.revision, error: 0, passkeys: true, biometricUpgrade: true});
+  }
+
+  private readPasskeySettings(choice: string = ''): void {
+    if (this.passkeyPending || (choice === 'system' && this.passkeyPlatform !== 'ready') ||
+        (choice === 'google' && !this.passkeyGoogle)) { return; }
+    this.passkeyPending = true;
+    this.send('phonePasskeySettings', choice);
+  }
+
+  private passkeyProviderLabel(): string {
+    if (this.passkeyProvider === 'system') { return '鸿蒙系统通行密钥'; }
+    if (this.passkeyProvider === 'google') { return 'Google 密码管理工具'; }
+    if (this.passkeyProvider === 'ask') { return '每次询问'; }
+    return '正在检查可用的保存位置…';
+  }
+
+  private passkeySystemDetail(): string {
+    if (this.passkeyPlatform === 'deviceOnly') { return '设备支持通行密钥，但当前版本未获得网页通行密钥权限'; }
+    if (this.passkeyPlatform === 'permission') { return '当前版本未获得鸿蒙网页通行密钥权限'; }
+    if (this.passkeyPlatform === 'unavailable') { return '此设备暂时无法使用系统通行密钥'; }
+    return this.passkeyPlatform === 'ready' ? '保存到鸿蒙系统，使用设备身份验证登录' : '正在检查设备…';
+  }
+
   private openPreference(name: string): void {
-    if ((name === 'Google 密码管理工具' || name === '密码检查') &&
+    if (name === '通行密钥' || name === '自动填充和密码') {
+      this.readPasskeySettings();
+    }
+    if ((name === 'Google 密码管理工具' || name === '密码检查' || name === '通行密钥') &&
         this.settingsNav.getAllPathName().includes(name)) {
       this.settingsNav.popToName(name);
       return;
     }
     if (name === 'Google 密码管理工具') {
       this.passwordAuthEditable = false;
+      this.send('account');
       this.send('phonePasswordAuth');
     }
     if (name === '首页') { this.homeDraft = this.customHome; this.homeInvalid = false; }
@@ -5967,6 +6163,7 @@ struct PhoneBrowser {
 
   private prefSummary(name: string): string {
     if (name.startsWith('site/')) { return this.siteStatus(name.substring(5)); }
+    if (name === '通行密钥') { return this.passkeyProviderLabel(); }
     if (name === '搜索引擎') { return this.engine; }
     if (name === '首页') { return this.showHome ? '已启用' : '关闭'; }
     if (name === '工具栏中的快捷方式') { return this.shortcutEnabled ? this.shortcutAction : '关闭'; }
@@ -6382,12 +6579,57 @@ struct PhoneBrowser {
         if (name === '自动填充和密码') {
           PreferenceRow({ label: 'Google 密码管理工具', summary: '密码 • 通行密钥', last: false,
             open: () => this.openPreference('Google 密码管理工具') })
+          PreferenceRow({ label: '通行密钥', summary: this.passkeyProviderLabel(), first: false, last: false,
+            open: () => this.openPreference('通行密钥') }).id('phonePasskeySettings')
           PreferenceRow({ label: '支付方式', summary: '信用卡和借记卡', first: false, last: false,
             open: () => this.openPreference('支付方式') })
           PreferenceRow({ label: '联系信息', summary: '地址', first: false,
             open: () => this.openPreference('联系信息') })
+        } else if (name === '通行密钥') {
+          this.settingsGroup('新通行密钥的保存位置')
+          PreferenceRadio({ label: '鸿蒙系统通行密钥', value: 'system', group: 'passkey',
+            detail: this.passkeySystemDetail(), isSelected: this.passkeyProvider === 'system',
+            available: !this.passkeyPending && this.passkeyPlatform === 'ready',
+            choose: () => this.readPasskeySettings('system') })
+          PreferenceRadio({ label: 'Google 密码管理工具', value: 'google', group: 'passkey',
+            detail: this.passkeyGoogle ? '通过 Google 账号在设备间同步' :
+              (!this.passkeyProvider ? '正在检查账号…' : !this.account.email ? '请先登录 Google 账号' :
+                this.account.passkeySync === 'off' ? '请先开启“密码和通行密钥”同步' : '当前无法保存到 Google 账号'),
+            isSelected: this.passkeyProvider === 'google', available: !this.passkeyPending && this.passkeyGoogle,
+            choose: () => this.readPasskeySettings('google') })
+          PreferenceRadio({ label: '每次询问', value: 'ask', group: 'passkey',
+            detail: '创建时从可用的保存位置中选择', isSelected: this.passkeyProvider === 'ask',
+            available: !this.passkeyPending, choose: () => this.readPasskeySettings('ask') })
+          this.settingsNote('更改保存位置不会移动已有的通行密钥。登录时仍可使用其他可用来源的通行密钥。')
+          if (this.passkeyCustom) {
+            PreferenceRow({ label: '恢复默认保存位置', open: () => this.readPasskeySettings('reset') })
+              .id('phoneResetPasskeyProvider')
+          }
+          if (this.passkeyGoogle && this.googleUvState) {
+            this.settingsGroup('Google 密码管理工具')
+            if (this.googleUvState === 'pin') {
+              PreferenceRow({ label: '启用生物验证',
+                summary: this.googleBiometricAvailable ? '向 Google 验证一次身份，之后可用指纹或人脸创建和使用通行密钥' :
+                  '请先在系统设置中录入指纹或人脸',
+                open: () => this.enableGoogleBiometrics() }).id('phoneEnableGoogleBiometrics')
+            } else if (this.googleUvState === 'both') {
+              PreferenceSwitch({ label: '优先使用生物验证', isOn: this.googleBiometrics,
+                detail: this.googleBiometricAvailable ? '创建或使用 Google 通行密钥时验证指纹或人脸。关闭后使用 Google PIN' :
+                  '生物验证不可用时使用 Google PIN',
+                change: (on: boolean) => { this.googleBiometrics = on; } }).id('phoneGoogleBiometrics')
+            } else {
+              this.settingsNote(this.googleUvState === 'biometric' ? '使用设备上的指纹或人脸验证身份' :
+                '首次使用时，Google 可能要求输入 PIN 码。')
+            }
+          }
+          this.settingsGroup('Google 账号')
+          PreferenceRow({ label: '密码和通行密钥', summary: passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady),
+            open: () => this.openAccount() }).id('phonePasskeySyncStatus')
         } else if (name === 'Google 密码管理工具') {
-          PreferenceRow({label:'密码检查',summary:'检查已保存的密码',open:() => this.openPreference('密码检查')})
+          PreferenceRow({label:'密码检查',summary:'检查已保存的密码',last:false,open:() => this.openPreference('密码检查')})
+          PreferenceRow({label:'通行密钥', first:false,
+            summary:passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady),
+            open:() => this.openPreference('通行密钥') }).id('phonePasskeyFromGoogle')
           this.settingsGroup('设置')
           this.nativeSwitch('passwords', '提示保存密码')
           this.nativeSwitch('autoSignIn', '自动登录', '使用已保存的凭据自动登录网站')
@@ -7463,15 +7705,16 @@ struct PhoneBrowser {
         Button('返回').id('phoneVaultBack').type(ButtonType.Capsule).backgroundColor(Color.Transparent)
           .fontColor(this.colors.accent).onClick(() => this.returnFromVault())
         Text('accounts.google.com').layoutWeight(1).fontSize(16).fontColor(this.colors.ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        // A slow verification must never push the focused PIN field under
+        // the keyboard. Keep retry in the fixed-height toolbar.
+        if (this.vaultLate && this.vaultPhase === 'ready') {
+          Button('重试').id('phoneVaultRetry').type(ButtonType.Capsule).backgroundColor(Color.Transparent)
+            .fontColor(this.colors.accent).onClick(() => this.retryVault(false))
+        }
       }.width('100%').height(56)
       if (this.vaultReturnFailed) {
         Text('系统限制了连续重启，请稍等几秒后再点返回。').fontColor(this.colors.ink).padding(12)
-      }
-      if (this.vaultLate && this.vaultPhase === 'ready') {
-        Row({space: 8}) {
-          Text('还未收到验证结果。如果页面没有响应，请重试。').fontColor(this.colors.ink).fontSize(14).layoutWeight(1)
-          Button('重试').onClick(() => this.retryVault(false))
-        }.width('100%').padding(12)
       }
       Stack() {
         if (this.useNodes) {
@@ -7482,7 +7725,8 @@ struct PhoneBrowser {
         if (this.vaultPhase !== 'ready') {
           Column({ space: 16 }) {
             if (this.vaultPhase === 'done') {
-              Text(this.vaultRequest.startsWith('3:') ? '密码同步已恢复' : '身份验证已完成')
+              Text(this.vaultRequest.startsWith('b:') ? '已启用生物验证' : this.vaultRequest.startsWith('p:') ? '通行密钥已解锁，请返回原网站重试' :
+                this.vaultRequest.startsWith('3:') ? '密码同步已恢复' : '身份验证已完成')
                 .id('phoneVaultDone').fontSize(20).fontColor(this.colors.ink)
             } else if (this.vaultPhase === 'signin') {
               Text('请在 Google 网页上重新登录当前账号，然后完成身份验证。').id('phoneVaultSignin')
