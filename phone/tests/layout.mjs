@@ -147,6 +147,32 @@ test('crowded strips scroll instead of shrinking selected tabs below their contr
   assert.equal(layout.showTabClose(128, false), true);
 });
 
+test('strip reordering crosses the overlap threshold in both directions without chattering', () => {
+  for (const pitch of [80, 103.5, 237]) {
+    for (const direction of [-1, 1]) {
+      const move = (current, distance) => layout.stripDropIndex(3, current, 7, pitch, direction * distance * pitch);
+      assert.equal(move(3, .52), 3);
+      assert.equal(move(3, .54), 3 + direction);
+      assert.equal(move(3 + direction, .49), 3 + direction);
+      assert.equal(move(3 + direction, .46), 3);
+      assert.equal(move(3, 1.8), 3 + 2 * direction);
+      assert.equal(move(3, 100), 3 + 3 * direction);
+    }
+  }
+  assert.equal(layout.stripDropIndex(0, 0, 1, 80, 101), 0);
+  assert.equal(layout.stripDropIndex(1, 1, 4, 0, -101), 1);
+});
+
+test('edge scrolling ramps symmetrically and stops away from the edges', () => {
+  for (const width of [300, 600, 840]) {
+    for (const [distance, speed] of [[-1, 1000], [18, 1000], [52.9, 500], [88, 0], [140, 0]]) {
+      assert(Math.abs(layout.stripEdgeVelocity(distance, width) + speed) < 1e-8);
+      assert(Math.abs(layout.stripEdgeVelocity(width - distance, width) - speed) < 1e-8);
+    }
+  }
+  assert.equal(layout.stripEdgeVelocity(0, 0), 0);
+});
+
 test('NTP keeps the search and action row inside the centered feed', () => {
   for (const [tablet, width, feed, search] of [
     [false, 360, 328, 328],

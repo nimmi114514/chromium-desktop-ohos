@@ -41,19 +41,35 @@ def stage_shared_sources(project):
                     '-i', PHONE / 'native/phone-hap.patch'], cwd=project, check=True)
 
 
+FIDO_PERMISSION = 'ohos.permission.ACCESS_FIDO2_ONLINEAUTH'
+
+
+def configure_passkeys(project):
+    # Restricted system_grant. Only the phone entry HAP should request it,
+    # and only when the developer has provisioned this bundle for web FIDO2.
+    manifest = project / 'chromium/src/main/module.json5'
+    data = json.loads(manifest.read_text())
+    permissions = data['module'].setdefault('requestPermissions', [])
+    if not any(item.get('name') == FIDO_PERMISSION for item in permissions):
+        permissions.append({'name': FIDO_PERMISSION})
+    manifest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=Path, default=ROOT.parent / 'chromium158-ohos')
     parser.add_argument('--studio', type=Path, default=Path('/mnt/c/Program Files/Huawei/DevEco Studio'))
     parser.add_argument('--reuse-phone-engine', action='store_true',
                         help='Reuse the two libraries already built by build-engine.sh')
+    parser.add_argument('--native-passkeys', action='store_true',
+                        help='Declare the restricted web FIDO2 permission (approved profile required)')
     parser.add_argument('--build-profile', type=Path,
                         help='Optional Hvigor profile configured for the phone bundle')
     args = parser.parse_args()
     project = PHONE / 'build/project'
     port = args.port.resolve()
     if not args.reuse_phone_engine:
-        subprocess.run(['bash', PHONE / 'build-engine.sh', port], check=True)
+        subprocess.run(['bash', PHONE / 'build-engine.sh', port, args.studio], check=True)
 
     # Materialize a separate DevEco project. The desktop signing profile and
     # desktop build outputs are never inputs to the phone build.
@@ -72,6 +88,7 @@ def main():
                        ('engine-module.json5', 'web_engine/src/main/module.json5'),
                        ('ets/EntryAbility.ets', 'chromium/src/main/ets/entryability/EntryAbility.ets'),
                        ('ets/PhonePrivateTab.ets', 'chromium/src/main/ets/pages/PhonePrivateTab.ets'),
+                       ('ets/PhonePrivateFill.ets', 'chromium/src/main/ets/pages/PhonePrivateFill.ets'),
                        ('ets/PhonePreference.ets', 'chromium/src/main/ets/pages/PhonePreference.ets'),
                        ('ets/PhoneNotice.ets', 'web_engine/src/main/ets/utils/PhoneNotice.ets'),
                        ('ets/PhoneSnackbar.ets', 'chromium/src/main/ets/pages/PhoneSnackbar.ets'),
@@ -97,11 +114,15 @@ def main():
                        ('ets/PhoneThemeColors.ets', 'chromium/src/main/ets/pages/PhoneThemeColors.ets'),
                        ('ets/PhoneWallpaper.ets', 'chromium/src/main/ets/pages/PhoneWallpaper.ets'),
                        ('ets/PhoneSecurityModel.ets', 'chromium/src/main/ets/pages/PhoneSecurityModel.ets'),
+                       ('ets/PhoneSync.ets', 'chromium/src/main/ets/pages/PhoneSync.ets'),
+                       ('ets/PhoneVault.ets', 'chromium/src/main/ets/pages/PhoneVault.ets'),
                        ('ets/PhonePrivacy.ets', 'chromium/src/main/ets/pages/PhonePrivacy.ets'),
                        ('ets/PhoneOmnibox.ets', 'chromium/src/main/ets/pages/PhoneOmnibox.ets'),
                        ('ets/PhoneTabStrip.ets', 'chromium/src/main/ets/pages/PhoneTabStrip.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
+    if args.native_passkeys:
+        configure_passkeys(project)
     shutil.copytree(PHONE / 'app-resources', project / 'AppScope/resources', dirs_exist_ok=True)
     shutil.copytree(PHONE / 'resources', project / 'chromium/src/main/resources', dirs_exist_ok=True)
     pages = project / 'chromium/src/main/resources/base/profile/main_pages.json'
@@ -128,10 +149,16 @@ def main():
     output = project / 'chromium/build/default/outputs/default'
     identity = json.loads((PHONE / 'app.json5').read_text())['app']
     kinds = ['unsigned'] if not args.build_profile else ['unsigned', 'signed']
+    artifacts = PHONE / 'outputs'
+    if args.native_passkeys:
+        artifacts /= 'native-passkeys'
     for kind in kinds:
         hap = output / f'chromium-default-{kind}.hap'
         with ZipFile(hap) as archive, TemporaryDirectory() as temp:
             metadata = json.loads(archive.read('module.json'))
+            requests = metadata['module'].get('requestPermissions', [])
+            if any(item.get('name') == FIDO_PERMISSION for item in requests) != args.native_passkeys:
+                raise ValueError('Incorrect FIDO2 permission in phone HAP')
             assert metadata['app']['bundleName'] == identity['bundleName']
             assert metadata['module']['deviceTypes'] == ['phone']
             assert metadata['app']['versionName'] == identity['versionName']
@@ -145,7 +172,7 @@ def main():
                 packed = archive.extract('libs/arm64-v8a/' + lib, temp)
                 if allocated_sections(Path(packed)) != allocated_sections(native / lib):
                     raise ValueError(f'Packaged native code differs from phone build: {lib}')
-        dest = PHONE / 'outputs' / f'Chromium_phone_{kind}.hap'
+        dest = artifacts / f'Chromium_phone_{kind}.hap'
         dest.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=dest.parent) as stage:
             staged = Path(stage) / dest.name

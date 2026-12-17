@@ -1,3 +1,4 @@
+import { consumeVaultRequest } from '../pages/PhoneVault';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import Want from '@ohos.app.ability.Want';
@@ -5,6 +6,13 @@ import { WebAbility } from 'web_engine';
 import { CommandType, ConfigData } from 'web_engine/src/main/ets/common/Constants';
 
 export default class EntryAbility extends WebAbility {
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    const token = want.parameters?.phoneVaultNonce;
+    const request = consumeVaultRequest(this.context.cacheDir, typeof token === 'string' ? token : '');
+    AppStorage.setOrCreate('phoneVaultRequest', request);
+    super.onCreate(want, launchParam);
+  }
+
   protected usesMeasuredSurfaceBounds(): boolean {
     return true;
   }
@@ -19,6 +27,7 @@ export default class EntryAbility extends WebAbility {
   }
 
   protected handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (AppStorage.get<string>('phoneVaultRequest')) { return; }
     if (want.uri && /^https?:\/\//i.test(want.uri)) {
       const widget = this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length);
       this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {

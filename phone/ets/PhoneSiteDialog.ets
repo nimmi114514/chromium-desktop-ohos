@@ -1,3 +1,4 @@
+import deviceInfo from '@ohos.deviceInfo';
 import { PhoneColors } from './PhoneThemeColors';
 import { LengthMetrics } from '@kit.ArkUI';
 
@@ -55,6 +56,7 @@ export interface SiteDialogModel {
   hasLoginForm?: boolean;
   accounts?: string[];
   passkeys?: string[];
+  privateLogin?: boolean;
   privateRepost?: DataResubmissionHandler;
   username?: string;
   update?: boolean;
@@ -104,6 +106,10 @@ export struct PhoneSiteDialog {
   @State private savedUser: string = '';
   @State private deviceList: PhoneDeviceList | undefined = undefined;
   @State private picked: number[] = [];
+  @State private passwordQuery: string = '';
+  @State private matches: number[] = [];
+  @State private pageSize: number = 32;
+  private passwordScroll: Scroller = new Scroller();
   private shown: number = 0;
 
   aboutToAppear(): void {
@@ -118,10 +124,13 @@ export struct PhoneSiteDialog {
       this.deviceList = this.model.devices;
       this.model.updateDevices = (devices: PhoneDeviceList) => this.refreshDevices(devices);
     }
+    if (this.model.kind === 'allPasswords') { this.filterPasswords(''); }
     this.shown = Date.now();
   }
 
   aboutToDisappear(): void {
+    this.matches = [];
+    this.passwordQuery = '';
     this.model.updateSavedUser = undefined;
     this.model.updateDevices = undefined;
     this.replacement = '';
@@ -417,6 +426,129 @@ export struct PhoneSiteDialog {
       .borderRadius(28).clip(true).backgroundColor(this.colors.module).id('phoneConfirmation')
   }
 
+  // Keep indices into the native offer, even after filtering or paging.
+  private filterPasswords(query: string): void {
+    const needle = query.trim().toLowerCase();
+    const hits: number[] = [];
+    (this.model.rows ?? []).forEach((row: PhoneAutofillRow, index: number) => {
+      if (!needle || row.title.toLowerCase().includes(needle) || row.subtitle.toLowerCase().includes(needle)) {
+        hits.push(index);
+      }
+    });
+    this.passwordQuery = query;
+    this.matches = hits;
+    this.pageSize = 32;
+  }
+
+  @Builder
+  passwordAction(icon: Resource, label: string, action: string, id: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 16 }) {
+        Image(icon).width(22).height(22).fillColor(this.colors.subtle)
+        Text(label).layoutWeight(1).fontSize(16).fontColor(this.colors.ink)
+        Image($r('app.media.phone_theme_chevron')).width(20).height(20).fillColor(this.colors.subtle)
+      }.width('100%').padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    }.id(id).width('100%').constraintSize({ minHeight: 52 }).backgroundColor(Color.Transparent)
+      .borderRadius(16).onClick(() => this.choose(action))
+  }
+
+  @Builder
+  passwordSources() {
+    if (this.model.accounts?.length) {
+      Text('此网站的密码').fontSize(14).fontColor(this.colors.accent)
+        .margin({ left: 12, top: 8, bottom: 4 })
+      ForEach(this.model.accounts, (name: string, index: number) => {
+        Button({type: ButtonType.Normal}) {
+          Row({ space: 16 }) {
+            Image($r('app.media.phone_password_key')).width(22).height(22).fillColor(this.colors.accent)
+            Column({space: 2}) {
+              Text(name).fontSize(16).fontColor(this.colors.ink).wordBreak(WordBreak.BREAK_WORD)
+              Text('••••••••').fontSize(14).fontColor(this.colors.subtle).accessibilityLevel('no')
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').padding(12)
+        }.id('phoneSiteLogin' + index).width('100%').borderRadius(16)
+          .backgroundColor(this.colors.field).onClick(() => this.choose(String(index)))
+      }, (_name: string, index: number) => 'site:' + index)
+      Divider().color(this.colors.outline).margin({ top: 12, bottom: 6 })
+    }
+    if (this.model.origin?.startsWith('https://')) {
+      this.passwordAction($r('app.media.phone_password_key'),
+        this.model.accounts?.length ? '使用其他密码…' : '使用 Chromium 保存的密码…', 'all', 'phoneOtherPasswords')
+    }
+    if (deviceInfo.sdkApiVersion >= 26) {
+      this.passwordAction($r('app.media.phone_safety_lock'), '使用鸿蒙密码保险箱…', 'vault', 'phoneSystemVault')
+    }
+    if (!this.model.privateLogin) {
+      this.passwordAction($r('app.media.phone_settings'), '管理密码', 'manage', 'phoneManagePasswords')
+    }
+  }
+
+  @Builder
+  savedPassword(row: PhoneAutofillRow, index: number) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Image($r('app.media.phone_password_key')).width(22).height(22).fillColor(this.colors.subtle)
+        Column({ space: 4 }) {
+          Text(row.title).fontSize(16).fontColor(this.colors.ink).wordBreak(WordBreak.BREAK_WORD)
+          Text(row.subtitle || '无用户名').fontSize(14).fontColor(this.colors.subtle)
+            .wordBreak(WordBreak.BREAK_WORD)
+          Text(row.kind === 'account' ? 'Google 账号' : '此设备').fontSize(12).fontColor(this.colors.accent)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(12)
+    }.id('phoneOtherLogin' + index).width('100%').borderRadius(16).backgroundColor(Color.Transparent)
+      .onClick(() => this.choose(String(index)))
+  }
+
+  @Builder
+  passwordSheet() {
+    Flex({direction: FlexDirection.Column}) {
+      Column({space: 8}) {
+        Row() {
+          Text(this.model.title).layoutWeight(1).fontSize(22).fontColor(this.colors.ink)
+          Button({type: ButtonType.Circle}) {
+            Image($r('app.media.phone_close')).width(22).height(22).fillColor(this.colors.subtle)
+          }.id('phoneClosePasswords').width(44).height(44).backgroundColor(Color.Transparent)
+            .accessibilityText('关闭').onClick(() => this.answer('dismiss'))
+        }.width('100%')
+        Text(this.model.origin ?? '').width('100%').fontSize(14).fontColor(this.colors.subtle)
+          .wordBreak(WordBreak.BREAK_WORD)
+        if (this.model.kind === 'allPasswords') {
+          TextInput({ text: this.passwordQuery, placeholder: '搜索网站或用户名' })
+            .id('phonePasswordSearch').width('100%').height(48).borderRadius(24)
+            .backgroundColor(this.colors.field).fontColor(this.colors.ink).placeholderColor(this.colors.subtle)
+            .enableAutoFill(false).onChange((query: string) => {
+              this.filterPasswords(query);
+              this.passwordScroll.scrollEdge(Edge.Top);
+            })
+        }
+      }.width('100%').padding({ left: 20, right: 16, top: 12, bottom: 12 }).flexShrink(0)
+      Scroll(this.passwordScroll) {
+        Column({space: 4}) {
+          if (this.model.kind === 'passwordSources') {
+            this.passwordSources()
+          } else {
+            if (this.model.body) {
+              Text(this.model.body).fontColor(this.colors.subtle).fontSize(14).padding(12)
+            }
+            if (!this.matches.length && (!this.model.body || this.passwordQuery.trim())) {
+              Text(this.passwordQuery.trim() ? '没有匹配的密码' : '没有已保存的网站密码')
+                .fontColor(this.colors.subtle).fontSize(15).textAlign(TextAlign.Center).width('100%')
+                .padding({ top: 24, bottom: 24 })
+            }
+            ForEach(this.matches.slice(0, this.pageSize), (index: number) => {
+              if (this.model.rows) { this.savedPassword(this.model.rows[index], index) }
+            }, (index: number) => 'saved:' + index)
+            if (this.matches.length > this.pageSize) {
+              Button('显示更多').fontColor(this.colors.accent).backgroundColor(Color.Transparent)
+                .width('100%').height(48).onClick(() => { this.pageSize += 32; })
+            }
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 24 })
+      }.width('100%').scrollBar(BarState.Auto).flexShrink(1)
+    }.id('phonePasswordSheet').width('100%').height('auto').constraintSize({maxWidth: 560, maxHeight: '88%'})
+      .borderRadius({ topLeft: 28, topRight: 28 }).clip(true).backgroundColor(this.colors.module)
+  }
+
   @Builder
   passwordEditor() {
     Scroll() {
@@ -448,7 +580,9 @@ export struct PhoneSiteDialog {
 
   build() {
     WithTheme({colorMode:this.mode,theme:this.colors.arkTheme}) {
-      if (this.model.kind === 'passwordSave') {
+      if (this.model.kind === 'passwordSources' || this.model.kind === 'allPasswords') {
+        this.passwordSheet()
+      } else if (this.model.kind === 'passwordSave') {
         this.passwordEditor()
       } else if (this.model.kind === 'prompt' || this.model.kind === 'notice' ||
           this.model.kind === 'confirmation' || this.model.kind === 'httpAuth' ||

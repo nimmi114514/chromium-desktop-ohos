@@ -201,13 +201,13 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,228 @@
+@@ -2,17 +2,234 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
- 
+
 +#include <set>
  #include "chrome/browser/ui/ohos/execute_command_singleton.h"
- 
+
  #include "base/command_line.h"
 +#include "base/version_info/version_info.h"
 +#include "components/feed/core/v2/public/ntp_feed_content_fetcher.h"
@@ -217,6 +217,9 @@
 +#include "chrome/common/chrome_isolated_world_ids.h"
 +#include "base/task/single_thread_task_runner.h"
 +#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
++#include "chrome/browser/ui/ohos/phone_vault.h"
 +#include "base/json/json_writer.h"
 +#include "base/json/json_reader.h"
 +#include "base/i18n/case_conversion.h"
@@ -354,6 +357,8 @@
 +#include "components/sync/service/sync_user_settings.h"
 +#include "chrome/browser/sync/device_info_sync_service_factory.h"
 +#include "chrome/browser/sync/sync_service_factory.h"
++#include "chrome/browser/sync/sync_ui_util.h"
++#include "components/trusted_vault/trusted_vault_client.h"
 +#include "components/bookmarks/browser/bookmark_client.h"
 +#include "components/history/core/browser/browsing_history_service.h"
 +#include "components/sync_device_info/device_info_sync_service.h"
@@ -405,6 +410,7 @@
 +#include "base/strings/utf_string_conversions.h"
 +#include "chrome/browser/ui/ohos/phone_autofill_view.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "chrome/browser/ui/ohos/phone_passwords.h"
 +#include "chrome/browser/ui/ohos/phone_theme_colors.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -430,14 +436,14 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +238,22 @@
+@@ -27,10 +244,22 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
 +#include "ui/base/ime/ohos/input_method_ohos.h"
  #include "ui/base/window_open_disposition.h"
  #include "url/gurl.h"
- 
+
 +namespace ohos::adapter {
 +ADAPTER_EXPORT_API void PublishPhoneBrowserState(int widget, std::string state);
 +}
@@ -450,10 +456,10 @@
 +  return view ? view->GetProperty(kPhoneBottomToolbarInset) : 0;
 +}
 +
- 
+
  using namespace ohos::adapter;
- 
-@@ -55,6 +278,4096 @@
+
+@@ -55,6 +284,4294 @@
  }
  }
 
@@ -1370,6 +1376,10 @@
 +  const int tab_id_;
 +};
 +
++void PreparePhoneVault(BrowserWindowInterface* browser,
++                       const CoreAccountId& account,
++                       syncer::SyncService::UserActionableError error);
++
 +// One regular phone profile feeds both the NTP avatar and account settings.
 +class PhoneAccount : public base::SupportsUserData::Data,
 +                     public signin::IdentityManager::Observer,
@@ -1423,6 +1433,14 @@
 +      else if (MatchesAccount(service, info) && !service->HasSyncConsent() &&
 +               !syncer::IsReplaceSyncPromosWithSignInPromosEnabled())
 +        signin_ui_util::EnableSyncFromSingleAccountPromo(profile_, info, signin_metrics::AccessPoint::kSettings);
++    } else if (action == "resolveSyncError" && MatchesAccount(service, info) &&
++               info.account_id == last_account_) {
++      auto request = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++      const auto error = service->GetUserActionableError();
++      if (request && request->FindInt("revision") == revision_ &&
++          request->FindInt("error") == static_cast<int>(error)) {
++        ResolveSyncError(browser, *service, info, error);
++      }
 +    } else if (action == "syncEncryption") {
 +      bool accepted = false;
 +      auto input = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
@@ -1504,14 +1522,70 @@
 +  void OnRefreshTokensLoaded() override { Publish(false); }
 +  void OnRefreshTokenUpdatedForAccount(const CoreAccountInfo&) override { Publish(false); }
 +  void OnRefreshTokenRemovedForAccount(const CoreAccountId&) override { Publish(false); }
-+  void OnStateChanged(syncer::SyncService*) override { Publish(false); }
++  void OnStateChanged(syncer::SyncService*) override {
++    // SetSelectedType() can notify synchronously, including halfway through
++    // the history + tabs opt-in. Read back the final state like ManageSyncSettings.
++    if (sync_update_queued_)
++      return;
++    sync_update_queued_ = true;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&PhoneAccount::RefreshSync, weak_factory_.GetWeakPtr()));
++  }
 +  void OnPrimaryAccountChanged(const signin::PrimaryAccountChangeEvent&) override {
 +    Publish(false);
 +  }
-+  void OnSyncShutdown(syncer::SyncService*) override { sync_.Reset(); }
++  void OnSyncShutdown(syncer::SyncService*) override {
++    weak_factory_.InvalidateWeakPtrs();
++    sync_.Reset();
++  }
 +  void OnIdentityManagerShutdown(signin::IdentityManager*) override { identity_.Reset(); }
 +
 + private:
++  void RefreshSync() {
++    sync_update_queued_ = false;
++    Publish(false);
++  }
++
++  void ResolveSyncError(BrowserWindowInterface* browser,
++                        syncer::SyncService& service,
++                        const CoreAccountInfo& info,
++                        syncer::SyncService::UserActionableError error) {
++    using Error = syncer::SyncService::UserActionableError;
++    using Trigger = trusted_vault::TrustedVaultUserActionTriggerForUMA;
++    if (content::RenderProcessHost::run_renderer_in_process() &&
++        (error == Error::kNeedsTrustedVaultKeyForPasswords ||
++         error == Error::kNeedsTrustedVaultKeyForEverything ||
++         error == Error::kTrustedVaultRecoverabilityDegradedForPasswords ||
++         error == Error::kTrustedVaultRecoverabilityDegradedForEverything)) {
++      PreparePhoneVault(browser, info.account_id, error);
++      return;
++    }
++    switch (error) {
++      case Error::kSignInNeedsUpdate:
++        if (SigninAllowed()) {
++          signin_ui_util::ShowReauthForAccount(
++              profile_, info.email, signin_metrics::AccessPoint::kSettings);
++        }
++        break;
++      case Error::kNeedsTrustedVaultKeyForPasswords:
++      case Error::kNeedsTrustedVaultKeyForEverything:
++        OpenTabForSyncKeyRetrieval(browser, Trigger::kSettings);
++        break;
++      case Error::kTrustedVaultRecoverabilityDegradedForPasswords:
++      case Error::kTrustedVaultRecoverabilityDegradedForEverything:
++        OpenTabForSyncKeyRecoverabilityDegraded(browser, Trigger::kSettings);
++        break;
++      case Error::kBookmarksLimitExceeded:
++        service.AcknowledgeBookmarksLimitExceededError(
++            syncer::SyncService::BookmarksLimitExceededHelpClickedSource::kSettings);
++        AddTabAt(browser, GURL("https://support.google.com/chrome?p=manage_bookmarks_android"),
++                 -1, true);
++        break;
++      default:
++        break;
++    }
++  }
++
 +  void ReportSignin(int tab) {
 +    base::DictValue state;
 +    state.Set("signinWebTab", tab);
@@ -1692,15 +1766,21 @@
 +    state.Set("offerSync", available && !full && !syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
 +    bool paused = !info.IsEmpty() && identity_.GetSource()->HasAccountWithRefreshTokenInPersistentErrorState(info.account_id);
 +    using Service = syncer::SyncService;
++    // Match Android SyncSettingsUtils.getSyncError(). The selected types
++    // below are preferences, independent of transport state or download progress.
++    const auto error = available ? service->GetUserActionableError()
++                                 : Service::UserActionableError::kNone;
++    state.Set("syncError", static_cast<int>(error));
++    state.Set("vaultRestartRequired", content::RenderProcessHost::run_renderer_in_process());
 +    std::string status = "signedOut";
 +    if (paused) {
 +      status = "reauth";
 +    } else if (!info.IsEmpty()) {
 +      if (!available || service->GetTransportState() == Service::TransportState::DISABLED)
 +        status = "disabled";
-+      else if (service->GetUserActionableError() == Service::UserActionableError::kNeedsPassphrase)
++      else if (error == Service::UserActionableError::kNeedsPassphrase)
 +        status = "passphrase";
-+      else if (service->GetUserActionableError() != Service::UserActionableError::kNone)
++      else if (error != Service::UserActionableError::kNone)
 +        status = "attention";
 +      else if (service->GetTransportState() == Service::TransportState::ACTIVE)
 +        status = "active";
@@ -1736,6 +1816,7 @@
 +  int widget_ = 0;
 +  int revision_ = 0;
 +  CoreAccountId last_account_;
++  bool sync_update_queued_ = false;
 +  std::string last_state_;
 +  std::optional<gfx::Image> avatar_;
 +  std::string portrait_;
@@ -2098,6 +2179,12 @@
 +    const auto* kind = model.FindString("kind");
 +    if (kind && *kind == "repost")
 +      repost_id_ = id;
++    if (kind && *kind == "credentialFill") {
++      vault_id_ = id;
++      vault_timeout_.Start(FROM_HERE, base::Minutes(2), base::BindOnce(
++          &PhoneSiteDialogs::Finish, base::Unretained(this), id,
++          std::string("dismiss"), true));
++    }
 +    answers_.emplace(id, std::move(answer));
 +    SendPhoneMessage(widget_, base::DictValue().Set("siteDialog", std::move(model)));
 +    return id;
@@ -2107,6 +2194,10 @@
 +    if (it == answers_.end()) return;
 +    if (id == repost_id_)
 +      repost_id_ = 0;
++    if (id == vault_id_) {
++      vault_timeout_.Stop();
++      vault_id_ = 0;
++    }
 +    auto answer = std::move(it->second);
 +    answers_.erase(it);
 +    SendPhoneMessage(widget_, base::DictValue().Set("siteDialogClosed", id));
@@ -2120,15 +2211,26 @@
 +  }
 +  void PrimaryPageChanged(content::Page&) override { CancelAll(); }
 +  void OnVisibilityChanged(content::Visibility visibility) override {
-+    if (visibility == content::Visibility::HIDDEN) CancelAll();
++    if (visibility == content::Visibility::HIDDEN) {
++      // A system credential picker can hide our ability. Keep only its
++      // callback, and only for the same active tab and primary document.
++      auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
++      CancelAll(tab && tab->IsActivated());
++    }
 +  }
 +  void WebContentsDestroyed() override { CancelAll(); }
 + private:
-+  void CancelAll() {
++  void CancelAll(bool preserve_vault = false) {
 +    // Do not post a delayed cancellation against a future pending reload.
 +    if (repost_id_)
 +      Finish(repost_id_, "dismiss", true);
 +    auto pending = std::exchange(answers_, {});
++    if (preserve_vault && vault_id_) {
++      answers_.insert(pending.extract(vault_id_));
++    } else {
++      vault_timeout_.Stop();
++      vault_id_ = 0;
++    }
 +    for (auto& [id, callback] : pending) {
 +      SendPhoneMessage(widget_, base::DictValue().Set("siteDialogClosed", id));
 +      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -2137,6 +2239,8 @@
 +  }
 +  int widget_ = 0;
 +  int repost_id_ = 0;
++  int vault_id_ = 0;
++  base::OneShotTimer vault_timeout_;
 +  std::map<int, base::OnceCallback<void(const std::string&)>> answers_;
 +};
 +
@@ -2786,6 +2890,44 @@
 +  if (auto* session = PhoneRegularSession::Get(
 +          Profile::FromBrowserContext(contents->GetBrowserContext())))
 +    session->ScheduleSave();
++}
++
++// The singleton renderer cannot be repurposed for GAIA. Wait for the
++// regular session to reach disk, then recheck the account and the error.
++// No identity, credentials, URLs or key data travel through ArkUI.
++void PreparePhoneVault(BrowserWindowInterface* browser,
++                       const CoreAccountId& account,
++                       syncer::SyncService::UserActionableError error) {
++  Profile* profile = browser->GetProfile();
++  if (profile->IsOffTheRecord() || !PhoneRegularSession::Get(profile)) {
++    SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("vaultRestart", ""));
++    return;
++  }
++  PhoneSessionRunner()->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce([](base::FilePath file, std::unique_ptr<base::Pickle> data) {
++        return data && base::ImportantFileWriter::WriteFileAtomically(file, data->AsStringView());
++      }, PhoneSessionFile(profile), SnapshotPhoneTabs(browser)),
++      base::BindOnce([](base::WeakPtr<BrowserWindowInterface> window, CoreAccountId expected,
++                        syncer::SyncService::UserActionableError error, bool saved) {
++        if (!window) return;
++        auto* identity = IdentityManagerFactory::GetForProfile(window->GetProfile());
++        auto* sync = SyncServiceFactory::GetForProfile(window->GetProfile());
++        std::string request;
++        if (saved && identity && sync && sync->GetAccountInfo().account_id == expected &&
++            identity->GetPrimaryAccountId(signin::ConsentLevel::kSignin) == expected &&
++            sync->GetUserActionableError() == error) {
++          request = base::NumberToString(static_cast<int>(error)) + ":" +
++              base::NumberToString(identity->GetSessionIndexForPrimaryAccount().value_or(0));
++        }
++        // A just-completed web sign-in may still have pending cookie writes.
++        window->GetProfile()->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess()
++            ->FlushCookieStore(base::BindOnce([](base::WeakPtr<BrowserWindowInterface> current,
++                                                 std::string request) {
++              if (current)
++                SendPhoneMessage(PhoneWidget(current.get()), base::DictValue().Set("vaultRestart", request));
++            }, window, std::move(request)));
++      }, browser->GetWeakPtr(), account, error));
 +}
 +
 +void MaybeResumePhoneWindow(BrowserWindowInterface* browser, int preferred_handle) {
@@ -3444,11 +3586,42 @@
 +
 +void RunPhoneAction(BrowserWindowInterface* browser, const std::string& action,
 +                    const std::string& value) {
++  if (phone_vault::IsVaultProcess()) {
++    // No normal browser commands, including opening a supplied URL, are
++    // accepted while the profile is dedicated to account verification.
++    auto* page = browser->GetTabStripModel()->GetActiveWebContents();
++    if (page && !page->IsLoading() && (action == "vaultRetry" || action == "vaultSignin")) {
++      auto* entry = page->GetController().GetLastCommittedEntry();
++      const bool signin = action == "vaultSignin";
++      if (signin && (!entry || entry->GetHttpStatusCode() != 401 ||
++                     entry->GetURL() != phone_vault::VaultTarget()))
++        return;
++      const GURL target = phone_vault::VaultTarget(signin);
++      if (phone_vault::IsVaultURL(target))
++        page->GetController().LoadURL(target, content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, {});
++    }
++    return;
++  }
 +  auto* tabs = browser->GetTabStripModel();
 +  auto* contents = tabs->GetActiveWebContents();
 +  if (!contents)
 +    return;
 +  auto& navigation = contents->GetController();
++  if (action == "privatePasswords") {
++    chrome::PhonePrivatePasswords(contents, value, base::BindRepeating(
++        [](int widget, base::DictValue response) {
++          SendPhoneMessage(widget, base::DictValue().Set(
++              "privatePasswords", std::move(response)));
++        }, PhoneWidget(browser)));
++    return;
++  }
++  if (action == "keyboardShown") {
++    int tab_id;
++    if (base::StringToInt(value, &tab_id) &&
++        tab_id == static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value()))
++      chrome::PhoneKeyboardShown(contents);
++    return;
++  }
 +  if (action == "siteDialogReply" || action == "autofillEvent") {
 +    auto reply = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
 +    auto id = reply ? reply->FindInt("id") : std::nullopt;
@@ -3521,7 +3694,7 @@
 +    return;
 +  }
 +  if (action == "account" || action == "accountSignin" || action == "accountSelect" ||
-+      action == "googlePreference" || action == "accountSignout" ||
++      action == "googlePreference" || action == "accountSignout" || action == "resolveSyncError" ||
 +      action == "phoneSignin" || action == "signinTerms" || action == "historySyncOptIn" || action == "syncEncryption") {
 +    if (!browser->GetProfile()->IsOffTheRecord())
 +      PhoneAccount::For(browser->GetProfile(), PhoneWidget(browser)).Handle(browser, action, value);
@@ -4511,6 +4684,37 @@
 +  auto* active = tabs->GetActiveWebContents();
 +  if (!active)
 +    return;
++  if (phone_vault::IsVaultProcess()) {
++    // Do not publish verification URLs, tab previews or account details.
++    // A successful page load alone says nothing about password decryption.
++    auto* service = SyncServiceFactory::GetForProfile(browser->GetProfile());
++    auto* frame = active->GetPrimaryMainFrame();
++    auto* entry = active->GetController().GetLastCommittedEntry();
++    const bool signin = entry && entry->GetHttpStatusCode() == 401 &&
++        entry->GetURL() == phone_vault::VaultTarget();
++    const bool ready = entry && entry->GetHttpStatusCode() >= 200 &&
++        entry->GetHttpStatusCode() < 300 && !frame->IsErrorDocument() &&
++        phone_vault::IsVaultURL(frame->GetLastCommittedURL()) &&
++        frame->GetSiteInstance()->RequiresDedicatedProcess() &&
++        frame->GetSiteInstance()->GetSecurityPrincipal().GetHost() == "accounts.google.com";
++    bool done = false;
++    if (service && service->IsEngineInitialized() &&
++        service->GetTransportState() == syncer::SyncService::TransportState::ACTIVE &&
++        !service->GetAccountInfo().IsEmpty()) {
++      auto* settings = service->GetUserSettings();
++      const auto request = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          phone_vault::kVaultSwitch);
++      const bool retrieval = request.starts_with("3:") || request.starts_with("4:");
++      done = !settings->IsTrustedVaultKeyRequired() &&
++          (retrieval ? (!request.starts_with("3:") ||
++                        service->GetActiveDataTypes().Has(syncer::PASSWORDS))
++                     : !settings->IsTrustedVaultRecoverabilityDegraded());
++    }
++    SendPhoneMessage(widget, base::DictValue().Set("vaultState",
++        done ? "done" : ready ? "ready" : active->IsLoading() ? "loading" :
++        signin ? "signin" : "failed"));
++    return;
++  }
 +  auto entries = PhoneTabCards(tabs);
 +  base::DictValue state;
 +  PhonePageColors::ObserveActive(active, widget, static_cast<int>(
@@ -4550,8 +4754,8 @@
  // static
  ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
    static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +4416,31 @@
- 
+@@ -103,12 +4620,32 @@
+
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
 -  LOG(INFO) << "[ohoswindow] in ExecuteCommandSingleton OnExecute, "
@@ -4575,7 +4779,8 @@
 +          RunPhoneAction(item, action, param.url);
 +          if (action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
 +              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
-+              action != "library" && action != "find" && action != "findPrevious")
++              action != "keyboardShown" && action != "privatePasswords" && action != "library" &&
++              action != "find" && action != "findPrevious")
 +            PublishPhoneTabs(item);
 +          return false;
 +        });
@@ -4878,7 +5083,7 @@
    // Ignore clicks immediately after the popup was shown. This is to prevent
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_autofill_view.cc
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,311 @@
 +#include "chrome/browser/ui/ohos/phone_autofill_view.h"
 +
 +#include <algorithm>
@@ -4896,6 +5101,7 @@
 +#include "chrome/browser/ui/autofill/autofill_popup_controller.h"
 +#include "chrome/browser/ui/autofill/autofill_popup_view.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "chrome/browser/ui/ohos/phone_passwords.h"
 +#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 +#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 +#include "components/autofill/core/browser/data_model/payments/credit_card.h"
@@ -5093,10 +5299,22 @@
 +      chrome::ClosePhoneSiteDialog(tab_.get(), std::exchange(id_, 0));
 +  }
 +
++  bool LoginTakesPriority() const {
++    const bool contact = std::ranges::any_of(
++        controller_->GetSuggestions(), [](const Suggestion& suggestion) {
++          const auto product = GetFillingProductFromSuggestionType(suggestion.type);
++          return product == FillingProduct::kAutocomplete ||
++                 product == FillingProduct::kAddress;
++        });
++    return contact && chrome::RefreshPhonePasswordBar(tab_.get());
++  }
++
 +  void Publish() {
 +    CloseOffer();
 +    base::ListValue rows;
-+    if (controller_ && IsCurrent()) {
++    // Updates can bypass ChromeAutofillClient::ShowAutofillSuggestions().
++    // Never replace a login offer with a late contact/history result.
++    if (controller_ && IsCurrent() && !LoginTakesPriority()) {
 +      for (int i = 0; i < controller_->GetLineCount(); ++i) {
 +        auto row = Row(tab_.get(), controller_->GetSuggestionAt(i));
 +        if (row.empty())
@@ -7763,11 +7981,11 @@
 @@ -134,6 +134,14 @@
    // in-page navigations.
    void DidNavigateFrame();
- 
+
 +#if BUILDFLAG(IS_OHOS)
-+  // Apply the same device reauthentication policy to a credential explicitly
-+  // chosen from the system vault as to one chosen from Chrome suggestions.
-+  void FillFromSystemVault(base::OnceClosure fill) {
++  // Check the browser's device authentication preference for a credential
++  // chosen from the Chromium keyboard accessory.
++  void AuthenticatePhonePasswordFill(base::OnceClosure fill) {
 +    OnPasswordCredentialSuggestionAccepted(std::move(fill));
 +  }
 +#endif
@@ -7850,7 +8068,45 @@
  #include "chrome/common/pref_names.h"
  #include "chrome/common/profiler/main_thread_stack_sampling_profiler.h"
  #include "chrome/common/profiler/process_type.h"
-@@ -4784,6 +4786,11 @@
+@@ -355,6 +357,7 @@
+ #include "components/webapps/common/web_app_id.h"
+ #include "components/webui/chrome_urls/pref_names.h"
+ #include "content/public/browser/browser_accessibility_state.h"
++#include "content/public/common/ohos_phone_vault.h"
+ #include "content/public/browser/browser_child_process_host.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_main_parts.h"
+@@ -3410,6 +3413,9 @@
+     const blink::StorageKey& storage_key,
+     const GURL& script_url,
+     content::BrowserContext* context) {
++  if (phone_vault::IsVaultProcess()) {
++    return content::AllowServiceWorkerResult::No();
++  }
+   DCHECK(context);
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   GURL first_party_url = top_frame_origin ? top_frame_origin->GetURL() : GURL();
+@@ -3478,6 +3484,9 @@
+     content::BrowserContext* context,
+     int render_process_id,
+     int render_frame_id) {
++  if (phone_vault::IsVaultProcess()) {
++    return false;
++  }
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+
+   // Check if cookies are allowed.
+@@ -4506,6 +4515,9 @@
+     bool user_gesture,
+     bool opener_suppressed,
+     bool* no_javascript_access) {
++  if (phone_vault::IsVaultProcess()) {
++    return false;
++  }
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   DCHECK(opener);
+
+@@ -4784,6 +4796,11 @@
        prefs->GetBoolean(prefs::kWebKitAllowRunningInsecureContent);
    web_prefs->highlight_ads =
        prefs->GetBoolean(prefs::kSubresourceFilterHighlightAds);
@@ -8389,7 +8645,15 @@
    // [2] Client Hints:
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -150,6 +150,7 @@
+@@ -118,6 +118,7 @@
+ #include "content/browser/web_exposed_isolation_info.h"
+ #include "content/browser/web_package/prefetched_signed_exchange_cache.h"
+ #include "content/common/content_constants_internal.h"
++#include "content/public/common/ohos_phone_vault.h"
+ #include "content/common/content_navigation_policy.h"
+ #include "content/common/debug_utils.h"
+ #include "content/common/features.h"
+@@ -150,6 +151,7 @@
  #include "content/public/browser/tracing_support.h"
  #include "content/public/browser/visibility.h"
  #include "content/public/browser/weak_document_ptr.h"
@@ -8397,7 +8661,7 @@
  #include "content/public/common/content_client.h"
  #include "content/public/common/content_features.h"
  #include "content/public/common/content_switches.h"
-@@ -418,8 +419,18 @@
+@@ -418,8 +420,18 @@
    // https://w3c.github.io/webappsec/specs/upgrade/#feature-detect
    headers->SetHeaderIfMissing("Upgrade-Insecure-Requests", "1");
 
@@ -8418,7 +8682,31 @@
 
    if (!render_prefs.enable_referrers) {
      *referrer =
-@@ -11798,6 +11809,14 @@
+@@ -2526,7 +2538,9 @@
+
+   // Cancel the navigation if it is an invalid attempt to navigate away from
+   // an initial WebUI page.
+-  if (should_cancel_on_leaving_initial_webui_) {
++  // This also covers child frames and navigations without a URLLoader.
++  if (should_cancel_on_leaving_initial_webui_ ||
++      (phone_vault::IsVaultProcess() && !phone_vault::IsVaultURL(GetURL()))) {
+ #if BUILDFLAG(IS_ANDROID)
+     base::WeakPtr<NavigationRequest> this_ptr(weak_factory_.GetWeakPtr());
+ #endif
+@@ -3833,6 +3847,12 @@
+     const net::RedirectInfo& redirect_info,
+     const net::NetworkAnonymizationKey& network_anonymization_key,
+     network::mojom::URLResponseHeadPtr response_head) {
++  if (phone_vault::IsVaultProcess() &&
++      !phone_vault::IsVaultURL(redirect_info.new_url)) {
++    OnRequestFailedInternal(network::URLLoaderCompletionStatus(net::ERR_ABORTED),
++                            /*skip_throttles=*/true, std::nullopt, false);
++    return;
++  }
+   TRACE_EVENT("navigation", "NavigationRequest::OnRequestRedirected",
+               perfetto::Flow::FromPointer(this));
+   ScopedCrashKeys crash_keys(*this);
+@@ -11798,6 +11818,14 @@
  }
 
  std::string NavigationRequest::GetUserAgentOverride() {
@@ -8433,6 +8721,17 @@
    return is_overriding_user_agent()
               ? frame_tree_node_->navigator()
                     .GetDelegate()
+@@ -12188,7 +12216,9 @@
+   }
+
+   // Some embedders suppress error pages to allow custom error handling.
+-  if (silently_ignore_errors_) {
++  // The native recovery UI handles failures. A chrome-error document
++  // cannot share the renderer dedicated to the Google Account site.
++  if (silently_ignore_errors_ || phone_vault::IsVaultProcess()) {
+     error_reason = ErrorNavigationTrigger::kFailedWithSilentErrorOnIgnore;
+   }
+
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -4013,6 +4013,11 @@
@@ -8681,18 +8980,29 @@
  #if !BUILDFLAG(IS_ANDROID)
    if (!CanShowBubbleOnURL(web_contents()->GetLastCommittedURL())) {
      return;
-@@ -473,6 +556,10 @@
+@@ -473,6 +556,21 @@
      PasswordManagerDriver* driver,
      autofill::FieldRendererId focused_field_id,
      autofill::mojom::FocusedFieldType focused_field_type) {
 +#if BUILDFLAG(IS_OHOS)
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
-+    chrome::PhonePasswordFocusChanged(web_contents(), static_cast<bool>(focused_field_id));
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    // Like Android's ShouldAcceptFocusEvent, ignore a late blur from the
++    // previous frame after focus has entered a login iframe.
++    auto* focused_frame = web_contents()->GetFocusedFrame();
++    if ((focused_frame &&
++         password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
++             focused_frame) == driver) ||
++        (!focused_frame &&
++         focused_field_type == autofill::mojom::FocusedFieldType::kUnknown)) {
++      chrome::PhonePasswordFocusChanged(web_contents(),
++                                        static_cast<bool>(focused_field_id));
++    }
++  }
 +#endif
  #if BUILDFLAG(IS_ANDROID)
    // If there was a timer waiting for passkeys before showing a bottom sheet,
    // cancel it because the original element is no longer focused.
-@@ -933,6 +1020,10 @@
+@@ -933,6 +1031,10 @@
      const url::Origin& origin,
      base::span<const password_manager::StoredCredential> federated_matches,
      bool was_autofilled_on_pageload) {
@@ -8859,11 +9169,14 @@
    const gfx::RectF element_bounds_in_screen_space =
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_passwords.h
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,32 @@
 +#ifndef CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
 +#define CHROME_BROWSER_UI_OHOS_PHONE_PASSWORDS_H_
 +
++#include <string>
 +#include <vector>
++
++#include "base/values.h"
 +
 +#include "base/functional/callback.h"
 +#include "components/autofill/core/common/unique_ids.h"
@@ -8876,8 +9189,12 @@
 +class WebContents;
 +}
 +namespace chrome {
++// Trusted phone shell commands only. There is no renderer-facing interface.
++void PhonePrivatePasswords(content::WebContents* contents, const std::string& input,
++                           base::RepeatingCallback<void(base::DictValue)> send);
 +base::OnceClosure GetPhoneVaultAction(content::WebContents* contents);
 +void PhonePasswordFocusChanged(content::WebContents* contents, bool focused);
++void PhoneKeyboardShown(content::WebContents* contents);
 +bool RefreshPhonePasswordBar(content::WebContents* contents);
 +void ShowPhoneLoginSuggestions(
 +    content::WebContents* contents,
@@ -8887,11 +9204,12 @@
 +#endif
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_passwords.cc
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,1115 @@
 +#include "chrome/browser/ui/ohos/phone_passwords.h"
 +
 +#include <algorithm>
 +#include <optional>
++#include <tuple>
 +#include <variant>
 +#include <utility>
 +#include <vector>
@@ -8902,25 +9220,38 @@
 +#include "base/json/json_reader.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "base/scoped_observation.h"
 +#include "base/supports_user_data.h"
++#include "base/task/single_thread_task_runner.h"
 +#include "base/timer/timer.h"
 +#include "chrome/browser/password_manager/chrome_password_manager_client.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "components/autofill/content/browser/content_autofill_driver.h"
 +#include "components/autofill/core/browser/suggestions/suggestion.h"
 +#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
++#include "components/device_reauth/device_authenticator.h"
 +#include "components/password_manager/content/browser/content_password_manager_driver.h"
 +#include "components/password_manager/core/browser/passkey_credential.h"
 +#include "components/password_manager/core/browser/password_autofill_manager.h"
 +#include "components/password_manager/core/browser/password_form.h"
 +#include "components/password_manager/core/browser/password_form_cache.h"
++#include "components/password_manager/core/browser/password_form_filling.h"
 +#include "components/password_manager/core/browser/password_form_manager.h"
 +#include "components/password_manager/core/browser/password_manager_interface.h"
++#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
++#include "components/password_manager/core/browser/password_store/password_store_interface.h"
++#include "components/password_manager/core/browser/password_store/psl_matching_helper.h"
 +#include "components/password_manager/core/browser/password_store/stored_credential.h"
 +#include "components/password_manager/core/browser/webauthn_credentials_delegate.h"
++#include "components/password_manager/core/common/password_manager_pref_names.h"
++#include "components/prefs/pref_service.h"
++#include "components/tabs/public/tab_interface.h"
 +#include "content/public/browser/browser_context.h"
++#include "content/public/browser/phone_passkey_offer.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "content/public/browser/weak_document_ptr.h"
 +#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
 +#include "services/network/public/cpp/is_potentially_trustworthy.h"
 +
 +namespace chrome {
@@ -8936,15 +9267,49 @@
 +  gfx::RectF password_bounds;
 +};
 +
++// Apply the same frame hierarchy rule as PasswordAutofillAgent. This only
++// decides whether a user can request suggestions in the embedded form. The
++// password and vault must still match the actual receiving origin exactly.
++bool EligibleLoginFrame(content::RenderFrameHost* frame,
++                        content::RenderFrameHost* main) {
++  const auto& origin = frame->GetLastCommittedOrigin();
++  for (auto* child = frame; child != main;) {
++    auto* parent = child->GetParent();
++    if (!parent || !parent->IsActive())
++      return false;
++    const auto& ancestor = parent->GetLastCommittedOrigin();
++    if (!origin.IsSameOriginWith(ancestor) &&
++        (origin.scheme() != "https" || ancestor.opaque() ||
++         !password_manager::IsPublicSuffixDomainMatch(
++             origin.Serialize(), ancestor.Serialize()))) {
++      return false;
++    }
++    child = parent;
++  }
++  return true;
++}
++
 +content::RenderFrameHost* GetLoginFrame(
-+    content::WebContents* contents) {
-+  if (contents->GetVisibility() != content::Visibility::VISIBLE ||
++    content::WebContents* contents,
++    const PhoneLoginForm* returning = nullptr) {
++  if (contents->IsBeingDestroyed() ||
++      contents->GetVisibility() != content::Visibility::VISIBLE ||
 +      contents->GetBrowserContext()->IsOffTheRecord())
 +    return nullptr;
 +  auto* frame = contents->GetFocusedFrame();
-+  if (!frame || !frame->IsActive() || !frame->GetFocusedDOMNodeId() ||
-+      !frame->GetLastCommittedOrigin().IsSameOriginWith(
-+          contents->GetPrimaryMainFrame()->GetLastCommittedOrigin()) ||
++  if (returning) {
++    auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++    auto* original = returning->document.AsRenderFrameHostIfValid();
++    if (!tab || !tab->IsActivated() || !original ||
++        content::WebContents::FromRenderFrameHost(original) != contents ||
++        (frame && frame != original)) {
++      return nullptr;
++    }
++    frame = original;
++  }
++  if (!frame || !frame->IsActive() ||
++      (!returning && !frame->GetFocusedDOMNodeId()) ||
++      !EligibleLoginFrame(frame, contents->GetPrimaryMainFrame()) ||
 +      !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
 +      !network::IsOriginPotentiallyTrustworthy(frame->GetLastCommittedOrigin()))
 +    return nullptr;
@@ -8955,21 +9320,30 @@
 +}
 +
 +std::optional<PhoneLoginForm> GetPhoneLoginForm(
-+    content::WebContents* contents) {
-+  auto* frame = GetLoginFrame(contents);
++    content::WebContents* contents,
++    const PhoneLoginForm* returning = nullptr) {
++  auto* frame = GetLoginFrame(contents, returning);
 +  if (!frame)
 +    return std::nullopt;
 +  auto* driver =
 +      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
 +          frame);
-+  if (!driver || !driver->GetPasswordManager())
++  if (!driver || !driver->CanShowAutofillUi() || !driver->GetPasswordManager())
 +    return std::nullopt;
-+  const autofill::FieldRendererId focused(frame->GetFocusedDOMNodeId().value());
++  // The picker may have blurred the original field. A *different* focused
++  // field must never become the destination of a delayed credential.
++  const auto node = frame->GetFocusedDOMNodeId();
++  const auto focused = node ? autofill::FieldRendererId(node.value())
++                            : returning->focused;
 +  auto* cache = driver->GetPasswordManager()->GetPasswordFormCache();
 +  const auto* form = cache ? cache->GetPasswordForm(driver, focused) : nullptr;
-+  if (!form || !form->password_element_renderer_id ||
-+      form->new_password_element_renderer_id ||
-+      (focused != form->password_element_renderer_id &&
++  if (!form || !form->password_element_renderer_id)
++    return std::nullopt;
++  const auto password = form->new_password_element_renderer_id
++                            ? password_manager::VisibleLoginPasswordForSelection(*form)
++                            : form->password_element_renderer_id;
++  if (!password ||
++      (focused != password &&
 +       focused != form->username_element_renderer_id) ||
 +      !frame->GetLastCommittedOrigin().IsSameOriginWith(form->url) ||
 +      (form->action.is_valid() &&
@@ -8984,16 +9358,17 @@
 +  };
 +  return PhoneLoginForm{frame->GetWeakDocumentPtr(),
 +                        form->username_element_renderer_id,
-+                        form->password_element_renderer_id,
++                        password,
 +                        focused,
 +                        form->action,
 +                        bounds_for(form->username_element_renderer_id),
-+                        bounds_for(form->password_element_renderer_id)};
++                        bounds_for(password)};
 +}
 +
 +bool MatchesPhoneLogin(content::WebContents* tab,
-+                       const PhoneLoginForm& target) {
-+  const auto current = GetPhoneLoginForm(tab);
++                       const PhoneLoginForm& target,
++                       bool returning = false) {
++  const auto current = GetPhoneLoginForm(tab, returning ? &target : nullptr);
 +  auto* frame = target.document.AsRenderFrameHostIfValid();
 +  return frame && current &&
 +         current->document.AsRenderFrameHostIfValid() == frame &&
@@ -9021,36 +9396,61 @@
 +      .Set("passwordFocused", target.password == target.focused);
 +}
 +
++// The ability and the Chromium surface resume on separate queues. Only retry
++// a visibility transition, never a failed document, origin or form check.
++void FillVaultWhenVisible(base::WeakPtr<content::WebContents> tab,
++                          PhoneLoginForm target,
++                          std::u16string username,
++                          std::u16string password,
++                          int remaining) {
++  auto* frame = target.document.AsRenderFrameHostIfValid();
++  if (!tab || !frame || !frame->IsActive() || tab->IsBeingDestroyed())
++    return;
++  auto* current = tabs::TabInterface::MaybeGetFromContents(tab.get());
++  if (!current || !current->IsActivated())
++    return;
++  if (tab->GetVisibility() != content::Visibility::VISIBLE) {
++    if (remaining > 0) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, base::BindOnce(&FillVaultWhenVisible, tab, target,
++              std::move(username), std::move(password),
++              remaining - 1), base::Milliseconds(50));
++    }
++    return;
++  }
++  if (!MatchesPhoneLogin(tab.get(), target, /*returning=*/true))
++    return;
++  auto* driver =
++      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(frame);
++  // The OS owns verification for an explicit vault selection. Do not
++  // challenge again via the browser's password-store authenticator.
++  if (password.empty()) {
++    // MANUAL_REQUEST may return only the username. Filling an empty pair
++    // would clear any password the user has already entered.
++    if (target.username && target.focused == target.username && !username.empty())
++      driver->FillField(target.username, username,
++          autofill::FieldPropertiesFlags::kAutofilledOnUserTrigger,
++          base::DoNothing());
++    return;
++  }
++  driver->FillSuggestionById(
++      username.empty() ? autofill::FieldRendererId() : target.username,
++      target.password, username, password,
++      autofill::mojom::AutofillSuggestionTriggerSource::kManualFallbackPasswords);
++}
++
 +void AcceptVault(base::WeakPtr<content::WebContents> tab,
 +                 PhoneLoginForm target,
 +                 const std::string& result) {
 +  if (!tab || result == "dismiss")
 +    return;
-+  auto* frame = target.document.AsRenderFrameHostIfValid();
-+  if (!frame || !MatchesPhoneLogin(tab.get(), target))
-+    return;
 +  auto values = base::JSONReader::ReadDict(result, base::JSON_PARSE_RFC);
 +  const auto* password = values ? values->FindString("password") : nullptr;
 +  const auto* username = values ? values->FindString("username") : nullptr;
-+  if (!password || password->empty() || !username)
++  if (!password || !username || (password->empty() && username->empty()))
 +    return;
-+  auto* driver =
-+      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
-+          frame);
-+  driver->GetPasswordAutofillManager()->FillFromSystemVault(base::BindOnce(
-+      [](base::WeakPtr<content::WebContents> tab, PhoneLoginForm target,
-+         std::u16string username, std::u16string password) {
-+        if (!tab || tab->GetVisibility() != content::Visibility::VISIBLE ||
-+            !MatchesPhoneLogin(tab.get(), target))
-+          return;
-+        auto* driver = password_manager::ContentPasswordManagerDriver::
-+            GetForRenderFrameHost(target.document.AsRenderFrameHostIfValid());
-+        driver->FillSuggestionById(
-+            target.username, target.password, username, password,
-+            autofill::mojom::AutofillSuggestionTriggerSource::
-+                kManualFallbackPasswords);
-+      },
-+      tab, target, base::UTF8ToUTF16(*username), base::UTF8ToUTF16(*password)));
++  FillVaultWhenVisible(tab, target, base::UTF8ToUTF16(*username),
++                       base::UTF8ToUTF16(*password), 20);
 +}
 +
 +void RequestPhoneVault(content::WebContents* contents,
@@ -9102,12 +9502,26 @@
 +  }
 +}
 +
++base::ListValue AccountLabels(const PhoneLoginForm& target,
++                              std::vector<Account>& accounts) {
++  base::ListValue names;
++  VisitAccounts(target, [&](Account account, const auto&) {
++    names.Append(account.username.empty()
++                     ? "已保存的密码"
++                     : base::UTF16ToUTF8(account.username));
++    accounts.push_back(std::move(account));
++    return false;
++  });
++  return names;
++}
++
 +void FillAccount(base::WeakPtr<content::WebContents> tab,
 +                 PhoneLoginForm target,
++                 bool from_sheet,
 +                 Account selected) {
 +  // Recheck after biometric authentication, including a possible navigation
 +  // or account removal while the system sheet was open.
-+  if (!tab || !MatchesPhoneLogin(tab.get(), target))
++  if (!tab || !MatchesPhoneLogin(tab.get(), target, from_sheet))
 +    return;
 +  VisitAccounts(target, [&](const Account& account, const auto& login) {
 +    if (account != selected)
@@ -9124,13 +9538,461 @@
 +  });
 +}
 +
++// A manual selection is scoped to a single visible login form, including
++// the frame hosting the form (which may differ from the top-level origin).
++// The chooser carries labels and indices only. A private fill uses a separate
++// one-shot response to the trusted shell, never a regular tab or its driver.
++class ManualPasswordPicker final
++    : public base::SupportsUserData::Data,
++      public content::WebContentsObserver,
++      public password_manager::PasswordStoreConsumer {
++ public:
++  using PrivateReply = base::RepeatingCallback<void(base::DictValue)>;
++  // ArkWeb is not a Chromium WebContents. The host supplies the profile's
++  // stores and authenticator only. Do not use its form, URL, or renderer.
++  static void PrivateCommand(content::WebContents* host,
++                             const std::string& input,
++                             PrivateReply send) {
++    const auto request =
++        base::JSONReader::ReadDict(input, base::JSON_PARSE_RFC);
++    if (!request || host->IsBeingDestroyed() ||
++        host->GetBrowserContext()->IsOffTheRecord())
++      return;
++    const int session = request->FindInt("session").value_or(0);
++    const auto* action = request->FindString("action");
++    if (session <= 0 || !action)
++      return;
++    auto* current =
++        static_cast<ManualPasswordPicker*>(host->GetUserData(&kPrivateKey));
++    if (*action == "start") {
++      const auto* origin = request->FindString("origin");
++      if (!origin || origin->size() > 1024)
++        return;
++      GURL url(*origin);
++      if (!url.is_valid() || !url.SchemeIs("https") ||
++          url::Origin::Create(url).Serialize() != *origin ||
++          !ChromePasswordManagerClient::FromWebContents(host))
++        return;
++      if (current)
++        current->Stop();
++      auto owner =
++          std::make_unique<ManualPasswordPicker>(host, PhoneLoginForm{});
++      auto* picker = owner.get();
++      host->SetUserData(&kPrivateKey, std::move(owner));
++      picker->private_.emplace(session, *origin, std::move(send));
++      picker->StartTimer();
++      picker->Load();
++      return;
++    }
++    if (!current || !current->private_ || current->private_->session != session)
++      return;
++    if (*action == "cancel" || !current->Valid())
++      return current->Stop();
++    auto& state = *current->private_;
++    const auto* choice = request->FindString("choice");
++    if (*action != "choose" || !choice || !state.answer ||
++        request->FindInt("step") != state.step)
++      return;
++    std::move(state.answer).Run(*choice);
++  }
++
++  explicit ManualPasswordPicker(content::WebContents* tab,
++                                PhoneLoginForm target)
++      : content::WebContentsObserver(tab), target_(std::move(target)) {}
++
++  static void Open(content::WebContents* tab, const PhoneLoginForm& target) {
++    auto picker = std::make_unique<ManualPasswordPicker>(tab, target);
++    auto* session = picker.get();
++    tab->SetUserData(&kKey, std::move(picker));
++    session->Authenticate();
++  }
++
++ private:
++  using Store = password_manager::PasswordStoreInterface;
++  using Login = password_manager::StoredCredential;
++  struct Entry {
++    std::string origin;
++    std::u16string username;
++    bool account;
++    std::optional<password_manager::FormPrimaryKey> key;
++    GURL url;
++    std::string realm;
++    base::Time created;
++    base::Time modified;
++    bool operator==(const Entry&) const = default;
++  };
++  static constexpr char kKey = 0;
++  static constexpr char kPrivateKey = 0;
++  using Answer = base::OnceCallback<void(const std::string&)>;
++  struct PrivateState {
++    PrivateState(int session, std::string origin, PrivateReply send)
++        : session(session), origin(std::move(origin)), send(std::move(send)) {}
++    int session;
++    std::string origin;
++    PrivateReply send;
++    bool all = false;
++    int step = 0;
++    Answer answer;
++  };
++  std::optional<PrivateState> private_;
++
++  void SendPrivate(base::DictValue data) {
++    data.Set("session", private_->session);
++    data.Set("step", ++private_->step);
++    private_->send.Run(std::move(data));
++  }
++
++  // Send a single terminal event even if UI tasks run out of order.
++  void FinishPrivate(base::DictValue result) {
++    SendPrivate(std::move(result));
++    private_.reset();
++    Stop();
++  }
++
++  void Show(base::DictValue model, Answer answer) {
++    if (private_) {
++      private_->answer = std::move(answer);
++      SendPrivate(std::move(model));
++    } else {
++      dialog_ = ShowPhoneSiteDialog(web_contents(), std::move(model),
++                                    std::move(answer));
++    }
++  }
++
++  static bool Eligible(const Login& login) {
++    return login.scheme == password_manager::PasswordForm::Scheme::kHtml &&
++           !login.blocked_by_user && !login.federation_origin.IsValid() &&
++           !login.password_value.empty() && login.url.SchemeIsHTTPOrHTTPS() &&
++           url::Origin::Create(login.url).IsSameOriginWith(
++               GURL(login.signon_realm));
++  }
++
++  static Entry Describe(const Login& login, bool account) {
++    return {url::Origin::Create(login.url).Serialize(),
++            login.username_value,
++            account,
++            login.primary_key,
++            login.url,
++            login.signon_realm,
++            login.date_created,
++            login.date_password_modified};
++  }
++
++  bool Valid() const {
++    if (private_) {
++      return web_contents() && !web_contents()->IsBeingDestroyed() &&
++             ChromePasswordManagerClient::FromWebContents(web_contents()) &&
++             base::TimeTicks::Now() < deadline_;
++    }
++    return web_contents() &&
++           MatchesPhoneLogin(web_contents(), target_, /*returning=*/true) &&
++           (!target_.action.is_valid() || target_.action.SchemeIs("https")) &&
++           target_.document.AsRenderFrameHostIfValid()
++               ->GetLastCommittedURL()
++               .SchemeIs("https") &&
++           (deadline_.is_null() || base::TimeTicks::Now() < deadline_);
++  }
++
++  void Stop() {
++    if (private_) {
++      SendPrivate(base::DictValue().Set("kind", "closed"));
++      private_.reset();
++    }
++    callbacks_.InvalidateWeakPtrs();
++    timeout_.Stop();
++    entries_.clear();
++    selected_.reset();
++    if (dialog_ && web_contents())
++      ClosePhoneSiteDialog(web_contents(), std::exchange(dialog_, 0));
++  }
++  void OnVisibilityChanged(content::Visibility visibility) override {
++    if (visibility == content::Visibility::HIDDEN)
++      Stop();
++  }
++  void PrimaryPageChanged(content::Page&) override { Stop(); }
++  void WebContentsDestroyed() override { Stop(); }
++
++  void Error(std::string message) {
++    if (private_) {
++      return FinishPrivate(base::DictValue()
++                               .Set("kind", "failed")
++                               .Set("body", std::move(message)));
++    }
++    Stop();
++    if (Valid()) {
++      ShowPhoneSiteDialog(web_contents(),
++                          base::DictValue()
++                              .Set("kind", "notice")
++                              .Set("title", "无法使用已保存的密码")
++                              .Set("body", std::move(message))
++                              .Set("positive", "知道了"),
++                          base::DoNothing());
++    }
++  }
++
++  void Authenticate() {
++    if (!Valid())
++      return;
++    auto* client = ChromePasswordManagerClient::FromWebContents(web_contents());
++    authenticator_ = client->GetDeviceAuthenticator();
++    if (!authenticator_ ||
++        !authenticator_->CanAuthenticateWithBiometricOrScreenLock()) {
++      Error("请先在系统设置中启用屏幕锁定或生物识别。");
++      return;
++    }
++    // Unlike a same-site suggestion, revealing all saved sites and usernames
++    // always requires a fresh authentication, independent of the fill toggle.
++    authenticator_->AuthenticateWithMessage(
++        selected_ ? u"验证身份以填充密码" : u"验证身份以选择已保存的密码",
++        base::BindOnce(&ManualPasswordPicker::Authenticated,
++                       callbacks_.GetWeakPtr()));
++  }
++
++  void Authenticated(bool success) {
++    authenticator_.reset();
++    if (!success || !Valid())
++      return Stop();
++    if (selected_)
++      return Reload("allow");
++    StartTimer();
++    Load();
++  }
++
++  void StartTimer() {
++    deadline_ = base::TimeTicks::Now() + base::Minutes(2);
++    timeout_.Start(FROM_HERE, base::Minutes(2), this,
++                   &ManualPasswordPicker::Stop);
++  }
++
++  void Load() {
++    auto* client = ChromePasswordManagerClient::FromWebContents(web_contents());
++    auto* profile = client->GetProfilePasswordStore();
++    auto* account = client->GetAccountPasswordStore();
++    if (!profile)
++      return Stop();
++    const bool separate = account && account != profile;
++    pending_ = separate ? 2 : 1;
++    auto request = [this](Store* store) {
++      if (private_ && !private_->all) {
++        const GURL site(private_->origin);
++        store->GetLogins(password_manager::PasswordFormDigest(
++                             password_manager::PasswordForm::Scheme::kHtml,
++                             site.spec(), site),
++                         callbacks_.GetWeakPtr());
++      } else {
++        store->GetAutofillableLogins(callbacks_.GetWeakPtr());
++      }
++    };
++    request(profile);
++    if (separate)
++      request(account);
++  }
++
++  void OnGetPasswordStoreResultsOrErrorFrom(
++      Store* store,
++      base::expected<std::vector<Login>,
++                     password_manager::PasswordStoreBackendError> result)
++      override {
++    if (!Valid())
++      return Stop();
++    auto* client = ChromePasswordManagerClient::FromWebContents(web_contents());
++    const bool account = store == client->GetAccountPasswordStore();
++    if (!account && store != client->GetProfilePasswordStore())
++      return Stop();
++    if (selected_) {
++      // Re-read the selected record after the picker and any warning. Never
++      // fill from a cached secret if the entry was removed or edited.
++      if (result) {
++        for (const auto& login : *result) {
++          if (!Eligible(login) || Describe(login, account) != *selected_)
++            continue;
++          if (private_) {
++            return FinishPrivate(
++                base::DictValue()
++                    .Set("kind", "picked")
++                    .Set("username", base::UTF16ToUTF8(login.username_value))
++                    .Set("password",
++                         base::UTF16ToUTF8(login.password_value.value())));
++          }
++          auto* frame = target_.document.AsRenderFrameHostIfValid();
++          auto* driver = password_manager::ContentPasswordManagerDriver::
++              GetForRenderFrameHost(frame);
++          Stop();
++          driver->FillSuggestionById(
++              login.username_value.empty() ? autofill::FieldRendererId()
++                                           : target_.username,
++              target_.password, login.username_value,
++              login.password_value.value(),
++              autofill::mojom::AutofillSuggestionTriggerSource::
++                  kManualFallbackPasswords);
++          return;
++        }
++      }
++      return Error("无法读取所选密码，请重新选择。");
++    }
++    if (result) {
++      for (const auto& login : *result) {
++        if (Eligible(login) &&
++            (!private_ || private_->all ||
++             url::Origin::Create(login.url).Serialize() == private_->origin))
++          entries_.push_back(Describe(login, account));
++      }
++    } else {
++      read_error_ = true;
++    }
++    if (--pending_ == 0)
++      Present();
++  }
++
++  std::string Destination() const {
++    if (private_)
++      return private_->origin;
++    return target_.document.AsRenderFrameHostIfValid()
++        ->GetLastCommittedOrigin()
++        .Serialize();
++  }
++
++  void Present() {
++    const auto destination = Destination();
++    std::ranges::sort(entries_, [&](const Entry& a, const Entry& b) {
++      if ((a.origin == destination) != (b.origin == destination))
++        return a.origin == destination;
++      return std::tie(a.origin, a.username, a.account) <
++             std::tie(b.origin, b.username, b.account);
++    });
++    if (private_ && !private_->all) {
++      base::ListValue names;
++      for (const auto& entry : entries_)
++        names.Append(entry.username.empty()
++                         ? "已保存的密码"
++                         : base::UTF16ToUTF8(entry.username));
++      Show(base::DictValue()
++               .Set("kind", "passwordBar")
++               .Set("accounts", std::move(names)),
++           base::BindOnce(&ManualPasswordPicker::PrivateChoice,
++                          callbacks_.GetWeakPtr()));
++      return;
++    }
++    base::ListValue rows;
++    for (const auto& entry : entries_) {
++      rows.Append(base::DictValue()
++                      .Set("title", entry.origin)
++                      .Set("subtitle", base::UTF16ToUTF8(entry.username))
++                      .Set("kind", entry.account ? "account" : "local"));
++    }
++    auto model = base::DictValue()
++                     .Set("kind", "allPasswords")
++                     .Set("origin", destination)
++                     .Set("rows", std::move(rows))
++                     .Set("title", "选择密码");
++    if (read_error_)
++      model.Set("body", "部分密码无法读取，请稍后重试。");
++    Show(std::move(model), base::BindOnce(&ManualPasswordPicker::Selected,
++                                          callbacks_.GetWeakPtr()));
++  }
++
++  void PrivateChoice(const std::string& choice) {
++    if (choice == "all") {
++      private_->all = true;
++      entries_.clear();
++      read_error_ = false;
++      Authenticate();
++      return;
++    }
++    Selected(choice);
++  }
++
++  void Selected(const std::string& choice) {
++    dialog_ = 0;
++    size_t index;
++    if (!Valid() || !base::StringToSizeT(choice, &index) ||
++        index >= entries_.size())
++      return Stop();
++    selected_ = std::move(entries_[index]);
++    entries_.clear();
++    const std::string to = Destination();
++    if (private_ && !private_->all) {
++      if (selected_->origin != to)
++        return Stop();
++      auto* client =
++          ChromePasswordManagerClient::FromWebContents(web_contents());
++      const auto* pref = client->GetPrefs()->FindPreference(
++          password_manager::prefs::kBiometricAuthenticationBeforeFilling);
++      if (!pref || pref->GetValue()->GetBool())
++        return Authenticate();
++    }
++    if (selected_->origin == to)
++      return Reload("allow");
++    // Use canonical ASCII origins, including scheme and non-default port.
++    // This confirmation is bound to this selection, not a persistent grant.
++    Show(
++        base::DictValue()
++            .Set("kind", "confirmation")
++            .Set("title", "要在其他网站上使用此密码吗？")
++            .Set("body", "密码保存于\n" + selected_->origin + "\n\n将填入\n" +
++                             to +
++                             "\n\n该网站将能读取你的密码。请确认你信任此网站。")
++            .Set("positive", "仍然填充")
++            .Set("negative", "取消")
++            .Set("denyPrimary", true),
++        base::BindOnce(&ManualPasswordPicker::Reload, callbacks_.GetWeakPtr()));
++  }
++
++  void Reload(const std::string& choice) {
++    dialog_ = 0;
++    if (choice != "allow" || !Valid())
++      return Stop();
++    auto* client = ChromePasswordManagerClient::FromWebContents(web_contents());
++    auto* store = selected_->account ? client->GetAccountPasswordStore()
++                                     : client->GetProfilePasswordStore();
++    if (!store)
++      return Stop();
++    store->GetLogins(password_manager::PasswordFormDigest(
++                         password_manager::PasswordForm::Scheme::kHtml,
++                         selected_->realm, selected_->url),
++                     callbacks_.GetWeakPtr());
++  }
++
++  const PhoneLoginForm target_;
++  std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator_;
++  base::TimeTicks deadline_;
++  base::OneShotTimer timeout_;
++  int dialog_ = 0;
++  int pending_ = 0;
++  bool read_error_ = false;
++  std::vector<Entry> entries_;
++  std::optional<Entry> selected_;
++  base::WeakPtrFactory<ManualPasswordPicker> callbacks_{this};
++};
++
 +void AcceptOffer(base::WeakPtr<content::WebContents> tab,
 +                 PhoneLoginForm target,
 +                 std::vector<Account> accounts,
++                 bool from_sheet,
 +                 const std::string& choice) {
-+  if (!tab || choice == "dismiss" || !MatchesPhoneLogin(tab.get(), target))
++  if (!tab || choice == "dismiss" ||
++      !MatchesPhoneLogin(tab.get(), target, from_sheet))
 +    return;
-+  if (choice == "vault") {
++  if (!from_sheet && choice == "choose") {
++    auto* frame = target.document.AsRenderFrameHostIfValid();
++    accounts.clear();
++    auto names = AccountLabels(target, accounts);
++    ShowPhoneSiteDialog(
++        tab.get(),
++        base::DictValue()
++            .Set("kind", "passwordSources")
++            .Set("title", "密码")
++            .Set("origin", frame->GetLastCommittedOrigin().Serialize())
++            .Set("accounts", std::move(names)),
++        base::BindOnce(&AcceptOffer, tab, target, std::move(accounts),
++                       /*from_sheet=*/true));
++    return;
++  }
++  if (from_sheet && choice == "all") {
++    ManualPasswordPicker::Open(tab.get(), target);
++    return;
++  }
++  if (from_sheet && choice == "vault") {
 +    RequestPhoneVault(tab.get(), target);
 +    return;
 +  }
@@ -9140,15 +10002,17 @@
 +  auto* driver =
 +      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
 +          target.document.AsRenderFrameHostIfValid());
-+  driver->GetPasswordAutofillManager()->FillFromSystemVault(
-+      base::BindOnce(&FillAccount, tab, target, std::move(accounts[index])));
++  driver->GetPasswordAutofillManager()->AuthenticatePhonePasswordFill(
++      base::BindOnce(&FillAccount, tab, target, from_sheet,
++                     std::move(accounts[index])));
 +}
 +
 +// Only a label and an opaque row index cross the ArkUI bridge. Keep the
 +// credential ID in the browser and never copy the desktop QR payload.
 +struct PasskeyAction {
 +  std::string label;
-+  std::string credential_id;  // Empty for the cross-device action.
++  std::string credential_id;
++  base::UnguessableToken platform_token = {};
 +  bool operator==(const PasskeyAction&) const = default;
 +};
 +
@@ -9163,13 +10027,20 @@
 +void AcceptPasskey(content::WebContents* tab, const PasskeyAction& action) {
 +  auto* frame = GetLoginFrame(tab);
 +  auto* client = ChromePasswordManagerClient::FromWebContents(tab);
-+  if (!frame || !client)
++  if (!frame || !client ||
++      !frame->GetLastCommittedOrigin().IsSameOriginWith(
++          tab->GetPrimaryMainFrame()->GetLastCommittedOrigin()))
 +    return;
 +  auto* driver =
 +      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
 +          frame);
 +  if (!driver || !driver->CanShowAutofillUi())
 +    return;
++  if (!action.platform_token.is_empty()) {
++    if (auto* offer = content::PhonePasskeyOffer::For(frame))
++      offer->Select(action.platform_token);
++    return;
++  }
 +  auto* delegate = client->GetWebAuthnCredentialsDelegateForDriver(driver);
 +  if (!delegate || delegate->HasPendingPasskeySelection())
 +    return;
@@ -9189,8 +10060,17 @@
 +  }
 +}
 +
-+struct PasswordBar : public base::SupportsUserData::Data {
++struct PasswordBar : public base::SupportsUserData::Data,
++                     public content::WebContentsObserver,
++                     public password_manager::PasswordFormManagerObserver {
++  explicit PasswordBar(content::WebContents* tab)
++      : content::WebContentsObserver(tab) {}
++
 +  static constexpr char kKey = 0;
++  base::ScopedObservation<password_manager::PasswordFormCache,
++                          password_manager::PasswordFormManagerObserver>
++      observation{this};
++  bool dismissed = false;
 +  int id = 0;
 +  std::optional<PhoneLoginForm> target;
 +  std::vector<Account> accounts;
@@ -9202,12 +10082,45 @@
 +
 +  static PasswordBar& For(content::WebContents* tab) {
 +    if (!tab->GetUserData(&kKey))
-+      tab->SetUserData(&kKey, std::make_unique<PasswordBar>());
-+    return *static_cast<PasswordBar*>(tab->GetUserData(&kKey));
++      tab->SetUserData(&kKey, std::make_unique<PasswordBar>(tab));
++    auto& bar = *static_cast<PasswordBar*>(tab->GetUserData(&kKey));
++    if (!bar.observation.IsObserving() && !tab->IsBeingDestroyed()) {
++      auto* frame = tab->GetFocusedFrame();
++      auto* driver = frame ? password_manager::ContentPasswordManagerDriver::
++                                 GetForRenderFrameHost(frame)
++                           : nullptr;
++      auto* manager = driver ? driver->GetPasswordManager() : nullptr;
++      if (auto* cache = manager ? manager->GetPasswordFormCache() : nullptr)
++        bar.observation.Observe(cache);
++    }
++    return bar;
++  }
++
++  void WebContentsDestroyed() override {
++    observation.Reset();
++    timer.Stop();
++    callbacks.InvalidateWeakPtrs();
++  }
++
++  // A JS login dialog may acquire focus before password parsing completes.
++  // Empty stores don't trigger PasswordWasAutofilled(), but the vault is
++  // still applicable. Only revisit the form containing the current field.
++  void OnPasswordFormParsed(
++      password_manager::PasswordFormManager* manager) override {
++    auto* tab = web_contents();
++    auto* frame = tab ? GetLoginFrame(tab) : nullptr;
++    if (!frame)
++      return;
++    auto* driver = password_manager::ContentPasswordManagerDriver::
++        GetForRenderFrameHost(frame);
++    const autofill::FieldRendererId focused(frame->GetFocusedDOMNodeId().value());
++    if (driver && manager->DoesManage(focused, driver))
++      RefreshPhonePasswordBar(tab);
 +  }
 +
 +  void Answer(base::WeakPtr<content::WebContents> tab, const std::string& choice) {
 +    id = 0;
++    dismissed = true;
 +    auto form = std::exchange(target, std::nullopt);
 +    auto actions = std::move(passkeys);
 +    constexpr std::string_view prefix = "passkey:";
@@ -9221,7 +10134,7 @@
 +      return;
 +    }
 +    if (form)
-+      AcceptOffer(tab, *form, std::move(accounts), choice);
++      AcceptOffer(tab, *form, std::move(accounts), /*from_sheet=*/false, choice);
 +  }
 +
 +  bool MatchesField(content::WebContents* tab) const {
@@ -9231,6 +10144,7 @@
 +
 +  void Close(content::WebContents* tab) {
 +    callbacks.InvalidateWeakPtrs();
++    dismissed = false;
 +    target.reset();
 +    accounts.clear();
 +    passkeys.clear();
@@ -9242,12 +10156,17 @@
 +
 +}  // namespace
 +
++void PhonePrivatePasswords(content::WebContents* contents, const std::string& input,
++                           base::RepeatingCallback<void(base::DictValue)> send) {
++  ManualPasswordPicker::PrivateCommand(contents, input, std::move(send));
++}
++
 +base::OnceClosure GetPhoneVaultAction(content::WebContents* contents) {
 +  auto target = GetPhoneLoginForm(contents);
 +  if (!target)
 +    return {};
 +  return base::BindOnce(&AcceptOffer, contents->GetWeakPtr(), *target,
-+                        std::vector<Account>(), std::string("vault"));
++                        std::vector<Account>(), /*from_sheet=*/false, std::string("choose"));
 +}
 +
 +namespace {
@@ -9255,20 +10174,27 @@
 +bool OfferCredentials(content::WebContents* contents,
 +                      std::vector<PasskeyAction> actions) {
 +  auto target = GetPhoneLoginForm(contents);
-+  if (!target && actions.empty())
-+    return false;
 +  auto& bar = PasswordBar::For(contents);
-+  base::ListValue names;
-+  std::vector<Account> accounts;
-+  if (target) {
-+    VisitAccounts(*target, [&](Account account, const auto&) {
-+      names.Append(account.username.empty()
-+                       ? "已保存的密码"
-+                       : base::UTF16ToUTF8(account.username));
-+      accounts.push_back(std::move(account));
-+      return false;
-+    });
++  std::erase_if(actions, [](const auto& action) {
++    return !action.platform_token.is_empty();
++  });
++  if (target || !actions.empty()) {
++    auto* frame = GetLoginFrame(contents);
++    if (frame && frame->GetLastCommittedOrigin().IsSameOriginWith(
++                     contents->GetPrimaryMainFrame()->GetLastCommittedOrigin())) {
++      if (auto* offer = content::PhonePasskeyOffer::For(frame))
++        actions.insert(actions.begin(), {"此设备", {}, offer->token()});
++    }
 +  }
++  if (!target && actions.empty()) {
++    if (bar.id && (!bar.MatchesField(contents) || bar.target))
++      bar.Close(contents);
++    return false;
++  }
++  if (bar.dismissed && bar.MatchesField(contents))
++    return true;
++  std::vector<Account> accounts;
++  auto names = target ? AccountLabels(*target, accounts) : base::ListValue();
 +  // Focus, store delivery and conditional WebAuthn can arrive in any order.
 +  if (bar.id && bar.MatchesField(contents) && bar.accounts == accounts &&
 +      bar.passkeys == actions && bar.target.has_value() == target.has_value() &&
@@ -9315,8 +10241,15 @@
 +    content::WebContents* contents,
 +    autofill::FieldGlobalId field,
 +    const std::vector<autofill::Suggestion>& suggestions) {
-+  if (!FocusedField(GetLoginFrame(contents), field))
++  auto* frame = GetLoginFrame(contents);
++  if (!FocusedField(frame, field))
 +    return;
++  // Keep conditional WebAuthn on its existing origin policy.
++  if (!frame->GetLastCommittedOrigin().IsSameOriginWith(
++          contents->GetPrimaryMainFrame()->GetLastCommittedOrigin())) {
++    RefreshPhonePasswordBar(contents);
++    return;
++  }
 +  using autofill::Suggestion;
 +  using autofill::SuggestionType;
 +  std::vector<PasskeyAction> actions;
@@ -9337,6 +10270,33 @@
 +  if (hybrid)
 +    actions.push_back({{}, {}});
 +  OfferCredentials(contents, std::move(actions));
++}
++
++void PhoneKeyboardShown(content::WebContents* contents) {
++  if (contents->IsBeingDestroyed() ||
++      contents->GetVisibility() != content::Visibility::VISIBLE ||
++      contents->GetBrowserContext()->IsOffTheRecord())
++    return;
++  // The IME can be hidden and reopened with no DOM focus change. Never
++  // replay cached rows: bind a new request to the live document and field.
++  auto* frame = contents->GetFocusedFrame();
++  if (!frame || !frame->IsActive() || !frame->GetFocusedDOMNodeId() ||
++      !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS())
++    return;
++  auto& bar = PasswordBar::For(contents);
++  bar.dismissed = false;
++  if (RefreshPhonePasswordBar(contents) || !frame->HasTransientUserActivation())
++    return;
++  autofill::AutofillDriver* driver =
++      autofill::ContentAutofillDriver::GetForRenderFrameHost(frame);
++  if (driver) {
++    driver->RendererShouldTriggerSuggestions(
++        autofill::FieldGlobalId(
++            autofill::LocalFrameToken(frame->GetFrameToken().value()),
++            autofill::FieldRendererId(frame->GetFocusedDOMNodeId().value())),
++        autofill::mojom::AutofillSuggestionTriggerSource::
++            kFormControlElementClicked);
++  }
 +}
 +
 +void PhonePasswordFocusChanged(content::WebContents* contents, bool focused) {
@@ -10614,3 +11574,461 @@
    if (GetDialogDelegate()->fixed_width()) {
      return CalculatePreferredSize(
          SizeBounds(GetDialogDelegate()->fixed_width(), {}));
+--- a/components/password_manager/core/browser/password_form_filling.cc
++++ b/components/password_manager/core/browser/password_form_filling.cc
+@@ -6,6 +6,7 @@
+
+ #include <memory>
+
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -61,6 +62,11 @@
+
+ #if !BUILDFLAG(IS_IOS) && !defined(ANDROID)
+ bool IsFillOnAccountSelectFeatureEnabled() {
++#if BUILDFLAG(IS_OHOS)
++  // The phone's keyboard accessory, like Android, waits for a user choice.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return true;
++#endif
+   return base::FeatureList::IsEnabled(
+       password_manager::features::kFillOnAccountSelect);
+ }
+--- a/content/browser/site_info.cc
++++ b/content/browser/site_info.cc
+@@ -22,6 +22,7 @@
+ #include "content/browser/site_instance_impl.h"
+ #include "content/browser/webui/url_data_manager_backend.h"
+ #include "content/common/features.h"
++#include "content/public/common/ohos_phone_vault.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/process_selection_user_data.h"
+@@ -787,7 +788,11 @@
+   // Don't lock to origin in --single-process mode, since this mode puts
+   // cross-site pages into the same process.  Note that this also covers the
+   // single-process mode in Android Webview.
+-  if (RenderProcessHost::run_renderer_in_process()) {
++  // The phone recovery process never loads ordinary tabs or other sites.
++  // For that one origin require the real SiteInstance/CPSP lock. Leave all
++  // normal dedicated-process, origin and embedder checks in force below.
++  if (RenderProcessHost::run_renderer_in_process() &&
++      !(phone_vault::IsVaultProcess() && phone_vault::IsVaultURL(site_url_))) {
+     return false;
+   }
+
+--- a/content/browser/renderer_host/render_frame_host_manager.cc
++++ b/content/browser/renderer_host/render_frame_host_manager.cc
+@@ -68,6 +68,7 @@
+ #include "content/browser/site_instance_impl.h"
+ #include "content/browser/webui/web_ui_controller_factory_registry.h"
+ #include "content/common/content_navigation_policy.h"
++#include "content/public/common/ohos_phone_vault.h"
+ #include "content/common/navigation_params_utils.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_host.h"
+@@ -1634,6 +1635,12 @@
+
+ void RenderFrameHostManager::DidCreateNavigationRequest(
+     NavigationRequest* request) {
++  // BeginNavigation will cancel these. Do not speculatively allocate a
++  // second SiteInstance on the locked in-process renderer in the meantime.
++  if (phone_vault::IsVaultProcess() &&
++      !phone_vault::IsVaultURL(request->GetURL())) {
++    return;
++  }
+   TRACE_EVENT("navigation",
+               "RenderFrameHostManager::DidCreateNavigationRequest",
+               ChromeTrackEvent::kFrameTreeNodeInfo, *frame_tree_node_);
+--- a/content/browser/service_worker/service_worker_process_manager.cc
++++ b/content/browser/service_worker/service_worker_process_manager.cc
+@@ -15,6 +15,7 @@
+ #include "content/browser/storage_partition_impl.h"
+ #include "content/browser/web_exposed_isolation_info.h"
+ #include "content/public/browser/browser_task_traits.h"
++#include "content/public/common/ohos_phone_vault.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_host.h"
+ #include "content/public/browser/process_allocation_context.h"
+@@ -105,7 +106,8 @@
+     return blink::ServiceWorkerStatusCode::kOk;
+   }
+
+-  if (IsShutdown()) {
++  // Existing registrations can wake without a tab, even at startup.
++  if (IsShutdown() || phone_vault::IsVaultProcess()) {
+     return blink::ServiceWorkerStatusCode::kErrorAbort;
+   }
+
+--- /dev/null
++++ b/chrome/browser/ui/ohos/phone_vault.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_OHOS_PHONE_VAULT_H_
++#define CHROME_BROWSER_UI_OHOS_PHONE_VAULT_H_
++
++#include "base/strings/string_number_conversions.h"
++#include "content/public/common/ohos_phone_vault.h"
++#include "google_apis/gaia/gaia_urls.h"
++#include "net/base/url_util.h"
++
++namespace phone_vault {
++
++// The one-shot handoff contains only the action and GAIA cookie-jar index.
++// Reconstruct the destination here, never from a Want or a web redirect.
++inline GURL VaultTarget(bool sign_in = false) {
++  const auto request = base::CommandLine::ForCurrentProcess()
++                           ->GetSwitchValueASCII(kVaultSwitch);
++  size_t index = 0;
++  if (request.size() < 3 || request[0] < '3' || request[0] > '6' ||
++      request[1] != ':' || !base::StringToSizeT(request.substr(2), &index)) {
++    return {};
++  }
++  const auto* urls = GaiaUrls::GetInstance();
++  const GURL url = request[0] <= '4'
++      ? urls->SigninChromeSyncKeysRetrievalUrl(index)
++      : urls->SigninChromeSyncKeysRecoverabilityDegradedUrl(index);
++  if (!IsVaultURL(url) || !urls->gaia_origin().IsSameOriginWith(url)) {
++    return {};
++  }
++
++  // Mirror sync_ui_util. The external completion redirect is not loaded:
++  // only the local sync engine can confirm that decryption actually works.
++  const GURL target = net::AppendQueryParameter(
++      url, "continue", "https://www.google.com/");
++  if (!sign_in) {
++    return target;
++  }
++
++  // A refresh token can still be valid after the web session has expired.
++  const GURL login = net::AppendQueryParameter(
++      urls->gaia_url().Resolve("/ServiceLogin"), "authuser",
++      base::NumberToString(index));
++  return net::AppendQueryParameter(login, "continue", target.spec());
++}
++
++}  // namespace phone_vault
++
++#endif  // CHROME_BROWSER_UI_OHOS_PHONE_VAULT_H_
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -66,6 +66,7 @@
+ #include "components/signin/public/base/signin_switches.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "content/public/browser/child_process_security_policy.h"
++#include "chrome/browser/ui/ohos/phone_vault.h"
+ #include "content/public/browser/dom_storage_context.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/common/content_switches.h"
+@@ -492,6 +493,15 @@
+ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
+     chrome::startup::IsProcessStartup process_startup,
+     bool restore_tabbed_browser) {
++  if (phone_vault::IsVaultProcess()) {
++    // Never restore tabs, startup URLs or a previous verification.
++    const GURL target = phone_vault::VaultTarget();
++    if (!profile_->IsOffTheRecord() && target.is_valid()) {
++      OpenURLsInBrowser(nullptr, process_startup, {target});
++    }
++    return;
++  }
++
+   const bool is_incognito_or_guest = profile_->IsOffTheRecord();
+   bool is_post_crash_launch = HasPendingUncleanExit(profile_);
+
+--- /dev/null
++++ b/content/public/common/ohos_phone_vault.h
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_PUBLIC_COMMON_OHOS_PHONE_VAULT_H_
++#define CONTENT_PUBLIC_COMMON_OHOS_PHONE_VAULT_H_
++
++#include "base/command_line.h"
++#include "url/gurl.h"
++
++namespace phone_vault {
++
++// A fresh process for the Google Account verification page. Never change this
++// role after startup or reuse its renderer for regular browsing.
++inline constexpr char kVaultSwitch[] = "ohos-phone-vault";
++
++inline bool IsVaultProcess() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(kVaultSwitch);
++}
++
++// Check the complete HTTPS authority. In particular neither subdomains nor
++// URLs inheriting this origin (blob: etc.) are navigation targets here.
++inline bool IsVaultURL(const GURL& url) {
++  return url.is_valid() && url.SchemeIs("https") &&
++         url.host() == "accounts.google.com" && !url.has_port() &&
++         !url.has_username() && !url.has_password();
++}
++
++}  // namespace phone_vault
++
++#endif  // CONTENT_PUBLIC_COMMON_OHOS_PHONE_VAULT_H_
+--- a/components/autofill/content/renderer/password_autofill_agent.cc
++++ b/components/autofill/content/renderer/password_autofill_agent.cc
+@@ -899,7 +899,8 @@
+     const std::u16string& username,
+     const std::u16string& password,
+     AutofillSuggestionTriggerSource suggestion_source) {
+-  if (!last_queried_element()) {
++  if (!last_queried_element() &&
++      suggestion_source != AutofillSuggestionTriggerSource::kManualFallbackPasswords) {
+     return;
+   }
+   FillUsernameAndPasswordElements(
+@@ -921,6 +922,22 @@
+   // filling condition could be made similar to the password one and selection
+   // range setting could be skipped.
+   WebFormControlElement focused_element = last_queried_element();
++  if (suggestion_source ==
++      AutofillSuggestionTriggerSource::kManualFallbackPasswords) {
++    // An explicit selection by field ID can return after a system sheet
++    // detached the IME. Never substitute the newly focused form.
++    if (!password_element || !password_element.IsFocusable() ||
++        !IsElementEditable(password_element) ||
++        password_element.FormControlTypeForAutofill() != kInputPassword ||
++        (focused_element && focused_element != username_element &&
++         focused_element != password_element)) {
++      return false;
++    }
++    if (!focused_element) {
++      focused_element = username_element && username_element.IsFocusable()
++                            ? username_element : password_element;
++    }
++  }
+   if (!focused_element) {
+     return false;
+   }
+--- a/content/browser/webauth/authenticator_common_impl.cc
++++ b/content/browser/webauth/authenticator_common_impl.cc
+@@ -125,6 +125,9 @@
+ #include "content/browser/webauth/is_uvpaa.h"
+ #endif
+
++#include "content/browser/webauth/phone_passkeys.h"
++#include "content/public/browser/phone_passkey_offer.h"
++
+ namespace content {
+
+ // RequestExtension is a type of extension in a WebAuthn request that might
+@@ -838,6 +841,8 @@
+                GetCredentialCallback,
+                ReportCallback>
+       response_callback;
++  base::ScopedClosureRunner phone_offer;
++  bool phone_prompt = false;
+   std::string client_data_json;
+   url::Origin caller_origin;
+   std::string relying_party_id;
+@@ -1522,6 +1527,35 @@
+         device::AttestationConveyancePreference::kEnterpriseApprovedByBrowser;
+   }
+   ctap_make_credential_request->attestation_preference = attestation;
++  // Keep the normal WebAuthn path for conditional requests, virtual
++  // authenticators and non-web origins. All RP, TLS, policy and extension
++  // checks above also apply when the operating system owns the prompt.
++  if (ui_presentation == UIPresentation::kModal && !is_cross_origin_iframe &&
++      RequestSource() == AuthenticatorRequestClientDelegate::RequestSource::kWebAuthentication &&
++      caller_origin.scheme() == "https" && caller_origin.Serialize().size() <= 256 &&
++      caller_origin == GetRenderFrameHost()->GetLastCommittedOrigin() &&
++      !AuthenticatorEnvironment::GetInstance()->MaybeGetVirtualAuthenticatorManager(
++          static_cast<RenderFrameHostImpl*>(GetRenderFrameHost())->frame_tree_node()) &&
++      !GetBrowserContext()->IsOffTheRecord() && IsFocused() &&
++      phone_passkeys::CanCreate(*options)) {
++    if (const auto* provider = phone_passkeys::GetProvider()) {
++      req_state_->phone_prompt = true;
++      base::ThreadPool::PostTaskAndReplyWithResult(
++          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++          base::BindOnce(&phone_passkeys::Register, provider,
++                         caller_origin.Serialize(), std::move(options)),
++          base::BindOnce(
++              [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++                 phone_passkeys::RegistrationResult result) {
++                if (!self || !self->CheckRequestKey(key))
++                  return;
++                self->CompleteMakeCredentialRequest(result.status,
++                    std::move(result.response), nullptr, Focus::kDoCheck);
++              },
++              weak_factory_.GetWeakPtr(), GetRequestKey()));
++      return;
++    }
++  }
+   GetWebAuthenticationDelegate()->BrowserProvidedPasskeysAvailable(
+       GetBrowserContext(),
+       base::BindOnce(
+@@ -2071,6 +2105,11 @@
+
+   req_state_->request_delegate->SetCredentialIdFilter(
+       public_key_options->allow_credentials);
++  // Chromium clears allowCredentials for discovery. The platform service
++  // still needs the original list when the user explicitly chooses it.
++  auto conditional_options =
++      options->mediation == Mediation::CONDITIONAL && phone_passkeys::GetProvider()
++          ? options->public_key.Clone() : nullptr;
+   if (options->mediation == Mediation::CONDITIONAL) {
+     // Conditional mediation requests can only be fulfilled by discoverable
+     // credentials. The provided allowCredentials list is stripped and will be
+@@ -2157,6 +2196,60 @@
+   ctap_get_assertion_options->large_blob_write =
+       public_key_options->extensions->large_blob_write;
+   ctap_get_assertion_options->hints = std::move(public_key_options->hints);
++  if ((ui_presentation == UIPresentation::kModal ||
++       ui_presentation == UIPresentation::kAutofill) &&
++      !is_cross_origin_iframe &&
++      RequestSource() == AuthenticatorRequestClientDelegate::RequestSource::kWebAuthentication &&
++      caller_origin.scheme() == "https" && caller_origin.Serialize().size() <= 256 &&
++      caller_origin == GetRenderFrameHost()->GetLastCommittedOrigin() &&
++      !AuthenticatorEnvironment::GetInstance()->MaybeGetVirtualAuthenticatorManager(
++          static_cast<RenderFrameHostImpl*>(GetRenderFrameHost())->frame_tree_node()) &&
++      !GetBrowserContext()->IsOffTheRecord() && !options->password &&
++      phone_passkeys::CanGet(conditional_options ? *conditional_options
++                                                 : *public_key_options)) {
++    if (const auto* provider = phone_passkeys::GetProvider()) {
++      auto launch = base::BindOnce(
++          [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++             const phone_passkeys::Provider* provider, std::string origin,
++             blink::mojom::PublicKeyCredentialRequestOptionsPtr request) {
++            if (!self || !self->CheckRequestKey(key) || !self->IsFocused() ||
++                self->GetRenderFrameHost()->GetLastCommittedOrigin().Serialize() != origin)
++              return;
++            self->req_state_->phone_prompt = true;
++            if (!self->req_state_->timer->IsRunning())
++              self->BeginRequestTimeout(request->timeout);
++            base::ThreadPool::PostTaskAndReplyWithResult(
++                FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++                base::BindOnce(&phone_passkeys::Authenticate, provider,
++                               std::move(origin), std::move(request)),
++                base::BindOnce(
++                    [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++                       blink::mojom::GetAssertionAuthenticatorResponsePtr response) {
++                      if (!self || !self->CheckRequestKey(key))
++                        return;
++                      if (!response || !self->IsFocused()) {
++                        self->CompleteGetAssertionRequest(
++                            blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++                        return;
++                      }
++                      self->CompleteGetAssertionRequest(
++                          blink::mojom::AuthenticatorStatus::SUCCESS,
++                          std::move(response));
++                    }, self, key));
++          },
++          weak_factory_.GetWeakPtr(), GetRequestKey(), provider,
++          caller_origin.Serialize(), conditional_options
++              ? std::move(conditional_options) : options->public_key.Clone());
++      if (options->mediation == Mediation::CONDITIONAL) {
++        // Let regular discovery continue alongside the dormant platform offer.
++        req_state_->phone_offer = PhonePasskeyOffer::Attach(
++            GetRenderFrameHost(), std::move(launch));
++      } else if (options->mediation == Mediation::MODAL && IsFocused()) {
++        std::move(launch).Run();
++        return;
++      }
++    }
++  }
+   GetWebAuthenticationDelegate()->BrowserProvidedPasskeysAvailable(
+       GetBrowserContext(),
+       base::BindOnce(
+@@ -2319,6 +2412,14 @@
+ #elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+   IsUVPlatformAuthenticatorAvailable(std::move(uma_decorated_callback));
+ #else
++  if (const auto* provider = phone_passkeys::GetProvider();
++      provider && !GetBrowserContext()->IsOffTheRecord()) {
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++        base::BindOnce(&phone_passkeys::Available, provider),
++        std::move(uma_decorated_callback));
++    return;
++  }
+   std::move(uma_decorated_callback).Run(false);
+ #endif
+ }
+@@ -2991,6 +3092,10 @@
+ }
+
+ void AuthenticatorCommonImpl::OnTimeout() {
++  if (req_state_->phone_prompt) {
++    CancelWithStatus(blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++    return;
++  }
+   if (!req_state_->request_delegate) {
+     // If no UI has been shown yet (likely because we timed out waiting for RP
+     // ID validation) then simply cancel the request.
+--- /dev/null
++++ b/content/public/browser/phone_passkey_offer.h
+@@ -0,0 +1,63 @@
++// One conditional passkey offer per phone tab. Only the label and row index
++// reach ArkUI. The challenge and the single-use selection stay in content.
++#ifndef CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
++#define CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
++
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/supports_user_data.h"
++#include "base/unguessable_token.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/web_contents.h"
++
++namespace content {
++
++class PhonePasskeyOffer final : public base::SupportsUserData::Data {
++ public:
++  static base::ScopedClosureRunner Attach(RenderFrameHost* frame,
++                                          base::OnceClosure select) {
++    auto* tab = WebContents::FromRenderFrameHost(frame);
++    auto offer = std::make_unique<PhonePasskeyOffer>();
++    offer->document_ = frame->GetWeakDocumentPtr();
++    offer->select_ = std::move(select);
++    auto token = offer->token_;
++    tab->SetUserData(&key_, std::move(offer));
++    return base::ScopedClosureRunner(base::BindOnce(
++        [](base::WeakPtr<WebContents> tab, base::UnguessableToken token) {
++          auto* current = tab ? Lookup(tab.get()) : nullptr;
++          if (current && current->token_ == token)
++            tab->RemoveUserData(&key_);
++        },
++        tab->GetWeakPtr(), token));
++  }
++
++  static PhonePasskeyOffer* For(RenderFrameHost* frame) {
++    if (!frame || !frame->IsActive())
++      return nullptr;
++    auto* offer = Lookup(WebContents::FromRenderFrameHost(frame));
++    return offer && offer->document_.AsRenderFrameHostIfValid() == frame &&
++                   offer->select_ ? offer : nullptr;
++  }
++
++  const base::UnguessableToken& token() const { return token_; }
++  void Select(const base::UnguessableToken& expected) {
++    if (token_ == expected && select_) {
++      auto select = std::move(select_);
++      std::move(select).Run();
++    }
++  }
++
++ private:
++  static constexpr char key_ = 0;
++  static PhonePasskeyOffer* Lookup(WebContents* tab) {
++    return static_cast<PhonePasskeyOffer*>(tab->GetUserData(&key_));
++  }
++  base::UnguessableToken token_ = base::UnguessableToken::Create();
++  WeakDocumentPtr document_;
++  base::OnceClosure select_;
++};
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_

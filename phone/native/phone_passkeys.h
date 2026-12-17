@@ -1,0 +1,342 @@
+// Included only by the phone overlay of AuthenticatorCommonImpl.
+#ifndef CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_
+#define CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "base/base64url.h"
+#include "base/command_line.h"
+#include "base/containers/span.h"
+#include "base/json/json_reader.h"
+#include "base/numerics/safe_conversions.h"
+#include "base/task/thread_pool.h"
+#include "content/browser/webauth/phone_fido2_sdk.h"
+#include "crypto/hash.h"
+#include "device/fido/attestation_object.h"
+#include "device/fido/authenticator_data.h"
+#include "third_party/blink/public/mojom/webauthn/authenticator.mojom.h"
+
+namespace content::phone_passkeys {
+
+using Status = blink::mojom::AuthenticatorStatus;
+using Create = blink::mojom::PublicKeyCredentialCreationOptions;
+using Get = blink::mojom::PublicKeyCredentialRequestOptions;
+using Registration = blink::mojom::MakeCredentialAuthenticatorResponse;
+using Assertion = blink::mojom::GetAssertionAuthenticatorResponse;
+using UV = device::UserVerificationRequirement;
+
+// Use the platform NDK ABI. The SDK, permission and a usable authenticator
+// are independent. Older or unprovisioned phones keep Chromium's own path.
+struct Provider {
+  void* library = dlopen("libfido2_ndk.z.so", RTLD_NOW | RTLD_LOCAL);
+  template <typename T>
+  T Resolve(const char* name) {
+    return library ? reinterpret_cast<T>(dlsym(library, name)) : nullptr;
+  }
+#define PHONE_FIDO_FN(name) \
+  decltype(&HMS_FIDO2_##name) name##_fn = \
+      Resolve<decltype(&HMS_FIDO2_##name)>("HMS_FIDO2_" #name)
+  PHONE_FIDO_FN(initCreationOptions);
+  PHONE_FIDO_FN(initRequestOptions);
+  PHONE_FIDO_FN(initTokenBinding);
+  PHONE_FIDO_FN(getPlatformAuthenticator);
+  PHONE_FIDO_FN(AuthenticatorMetadataArray_Destroy);
+  PHONE_FIDO_FN(register);
+  PHONE_FIDO_FN(authenticate);
+  PHONE_FIDO_FN(PublicKeyAssertionCredential_Destroy);
+  PHONE_FIDO_FN(PublicKeyAttestationCredential_Destroy);
+#undef PHONE_FIDO_FN
+
+  bool Ready() const {
+    return initCreationOptions_fn && initRequestOptions_fn &&
+           initTokenBinding_fn && getPlatformAuthenticator_fn &&
+           AuthenticatorMetadataArray_Destroy_fn && register_fn &&
+           authenticate_fn && PublicKeyAssertionCredential_Destroy_fn &&
+           PublicKeyAttestationCredential_Destroy_fn;
+  }
+};
+
+inline const Provider* GetProvider() {
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
+    return nullptr;
+  static void* const access =
+      dlopen("libability_access_control.so", RTLD_NOW | RTLD_LOCAL);
+  using CheckPermission = bool (*)(const char*);
+  static const auto check = access ? reinterpret_cast<CheckPermission>(
+      dlsym(access, "OH_AT_CheckSelfPermission")) : nullptr;
+  if (!check || !check("ohos.permission.ACCESS_FIDO2_ONLINEAUTH"))
+    return nullptr;
+  static const Provider provider;
+  return provider.Ready() ? &provider : nullptr;
+}
+
+inline bool Available(const Provider* provider) {
+  FIDO2_AuthenticatorMetadataArray* result = nullptr;
+  auto code = provider->getPlatformAuthenticator_fn(&result);
+  std::unique_ptr<FIDO2_AuthenticatorMetadataArray,
+                  decltype(provider->AuthenticatorMetadataArray_Destroy_fn)>
+      owner(result, provider->AuthenticatorMetadataArray_Destroy_fn);
+  if (code != FIDO2_SUCCESS || !result || !result->authenticators ||
+      result->number > 256)
+    return false;
+  // SAFETY: The NDK owns number entries until owner is destroyed.
+  auto authenticators = UNSAFE_BUFFERS(
+      base::span(result->authenticators, result->number));
+  return std::ranges::any_of(authenticators, [](const auto& a) {
+    return a.isAvailable;
+  });
+}
+
+inline Uint8Buff Input(std::vector<uint8_t>& bytes) {
+  return {base::checked_cast<uint32_t>(bytes.size()), bytes.data()};
+}
+
+inline std::vector<uint8_t> Copy(Uint8Buff buffer) {
+  if (!buffer.val || !buffer.length || buffer.length > 1024 * 1024)
+    return {};
+  // SAFETY: NDK output is valid for length bytes until credential destruction.
+  auto bytes = UNSAFE_BUFFERS(base::span(buffer.val, buffer.length));
+  return {bytes.begin(), bytes.end()};
+}
+
+inline std::string Encode(base::span<const uint8_t> input) {
+  std::string result;
+  base::Base64UrlEncode(input, base::Base64UrlEncodePolicy::OMIT_PADDING,
+                        &result);
+  return result;
+}
+
+inline FIDO2_UserVerificationRequirement Verification(UV uv) {
+  switch (uv) {
+    case UV::kRequired: return FIDO2_REQUIRED;
+    case UV::kPreferred: return FIDO2_PREFERRED;
+    case UV::kDiscouraged: return FIDO2_DISCOURAGED;
+  }
+}
+
+inline uint32_t Timeout(std::optional<base::TimeDelta> timeout) {
+  return base::checked_cast<uint32_t>(std::clamp(
+      timeout.value_or(base::Minutes(5)), base::Milliseconds(1),
+      base::Minutes(10)).InMilliseconds());
+}
+
+// Transport hints are optional but credential IDs must never be dropped.
+struct Descriptors {
+  std::vector<FIDO2_PublicKeyCredentialDescriptor> entries;
+  FIDO2_PublicKeyCredentialDescriptorArray Bind(
+      std::vector<device::PublicKeyCredentialDescriptor>& list) {
+    entries.reserve(list.size());
+    for (auto& item : list)
+      entries.push_back({FIDO2_PUBLIC_KEY, Input(item.id), {}});
+    return {base::checked_cast<uint32_t>(entries.size()), entries.data()};
+  }
+};
+
+inline bool Supported(int32_t algorithm) {
+  switch (algorithm) {
+    case FIDO2_ES256: case FIDO2_ES384: case FIDO2_ES512:
+    case FIDO2_RS256: case FIDO2_RS384: case FIDO2_RS512:
+    case FIDO2_PS256: case FIDO2_PS384: case FIDO2_PS512:
+      return true;
+    default:
+      return false;
+  }
+}
+
+inline bool CanCreate(const Create& options) {
+  return !options.is_conditional && !options.is_payment_credential_creation &&
+         !options.remote_desktop_client_override &&
+         !options.remote_client_data_json && !options.appid_exclude &&
+         !options.enforce_protection_policy &&
+         options.large_blob_enable != device::LargeBlobSupport::kRequired &&
+         (!options.authenticator_selection ||
+          options.authenticator_selection->authenticator_attachment !=
+              device::AuthenticatorAttachment::kCrossPlatform) &&
+         std::ranges::any_of(options.public_key_parameters,
+             [](const auto& p) { return Supported(p.algorithm); });
+}
+
+inline bool CanGet(const Get& options) {
+  const auto& ext = options.extensions;
+  return !ext->remote_desktop_client_override && !ext->remote_client_data_json &&
+         !ext->appid && !ext->large_blob_write && !ext->large_blob_read &&
+         (options.allow_credentials.empty() ||
+          std::ranges::any_of(options.allow_credentials, [](const auto& d) {
+            return d.transports.empty() ||
+                   d.transports.contains(device::FidoTransportProtocol::kInternal);
+          }));
+}
+
+// The system signs its own clientDataJSON. Return the original bytes after
+// binding the result to the browser-validated origin, RP, challenge and flags.
+inline blink::mojom::CommonCredentialInfoPtr CheckResponse(
+    std::string_view origin, std::string_view rp,
+    base::span<const uint8_t> challenge, UV uv, bool create,
+    Uint8Buff raw_id, Uint8Buff client_json, std::vector<uint8_t> auth_data) {
+  auto info = blink::mojom::CommonCredentialInfo::New();
+  info->raw_id = Copy(raw_id);
+  info->client_data_json = Copy(client_json);
+  auto client = base::JSONReader::ReadDict(
+      base::as_string_view(info->client_data_json), base::JSON_PARSE_RFC);
+  if (!client || info->raw_id.empty() || info->raw_id.size() > 1023)
+    return nullptr;
+  const auto* type = client->FindString("type");
+  const auto* site = client->FindString("origin");
+  const auto* nonce = client->FindString("challenge");
+  if (!type || *type != (create ? "webauthn.create" : "webauthn.get") ||
+      !site || *site != origin || !nonce || *nonce != Encode(challenge) ||
+      client->FindBool("crossOrigin").value_or(false))
+    return nullptr;
+  auto parsed = device::AuthenticatorData::DecodeAuthenticatorData(auth_data);
+  if (!parsed || parsed->application_parameter() != crypto::hash::Sha256(rp) ||
+      !parsed->obtained_user_presence() ||
+      (uv == UV::kRequired && !parsed->obtained_user_verification()) ||
+      (create && parsed->GetCredentialId() != info->raw_id))
+    return nullptr;
+  info->id = Encode(info->raw_id);
+  info->authenticator_data = std::move(auth_data);
+  return info;
+}
+
+struct RegistrationResult {
+  Status status = Status::NOT_ALLOWED_ERROR;
+  blink::mojom::MakeCredentialAuthenticatorResponsePtr response;
+};
+
+inline RegistrationResult Register(
+    const Provider* provider, std::string origin,
+    blink::mojom::PublicKeyCredentialCreationOptionsPtr options) {
+  FIDO2_CredentialCreationOptions input{};
+  provider->initCreationOptions_fn(&input);
+  input.mediation = FIDO2_MEDIATION_REQUIRED;
+  auto& pk = input.publicKey;
+  auto& rp = options->relying_party;
+  auto& user = options->user;
+  auto rp_name = rp.name.value_or(rp.id);
+  auto user_name = user.name.value_or("");
+  auto display_name = user.display_name.value_or(user_name);
+  if (rp_name.contains('\0') || user_name.contains('\0') ||
+      display_name.contains('\0') || user.id.empty() || user.id.size() > 64)
+    return {};
+  pk.rp = {rp.id.data(), rp_name.data()};
+  pk.user = {Input(user.id), display_name.data(), user_name.data()};
+  pk.timeout = Timeout(options->timeout);
+  pk.challenge = Input(options->challenge);
+  pk.attestation = FIDO2_NONE;
+  std::vector<FIDO2_PublicKeyCredentialParameters> params;
+  for (const auto& p : options->public_key_parameters) {
+    if (Supported(p.algorithm))
+      params.push_back({FIDO2_PUBLIC_KEY, static_cast<FIDO2_Algorithm>(p.algorithm)});
+  }
+  pk.pubKeyCredParams = {base::checked_cast<uint32_t>(params.size()), params.data()};
+  Descriptors exclude;
+  pk.excludeCredentials = exclude.Bind(options->exclude_credentials);
+  const auto selection = options->authenticator_selection.value_or(
+      device::AuthenticatorSelectionCriteria());
+  using RK = device::ResidentKeyRequirement;
+  auto& criteria = pk.authenticatorSelection;
+  criteria.authenticatorAttachment = FIDO2_PLATFORM;
+  criteria.userVerification = Verification(selection.user_verification_requirement);
+  criteria.requireResidentKey = selection.resident_key == RK::kRequired;
+  criteria.residentKey = criteria.requireResidentKey ? "required" :
+      selection.resident_key == RK::kPreferred ? "preferred" : "discouraged";
+  FIDO2_TokenBinding binding{};
+  provider->initTokenBinding_fn(&binding);
+  FIDO2_PublicKeyAttestationCredential* result = nullptr;
+  auto code = provider->register_fn(input, binding, origin.c_str(), &result);
+  std::unique_ptr<FIDO2_PublicKeyAttestationCredential,
+                  decltype(provider->PublicKeyAttestationCredential_Destroy_fn)>
+      owner(result, provider->PublicKeyAttestationCredential_Destroy_fn);
+  if (code == FIDO2_INVALID_STATE)
+    return {Status::CREDENTIAL_EXCLUDED, nullptr};
+  if (code != FIDO2_SUCCESS || !result ||
+      result->authenticatorAttachment != FIDO2_PLATFORM)
+    return {};
+  // Erase identifying attestation and derive key material from the actual CBOR.
+  auto fields = device::AttestationObject::ParseForResponseFields(
+      Copy(result->response.attestationObject), /*attestation_acceptable=*/false);
+  if (!fields || !std::ranges::any_of(params, [&](const auto& p) {
+        return p.alg == fields->public_key_algo;
+      }))
+    return {};
+  auto response = Registration::New();
+  response->info = CheckResponse(
+      origin, rp.id, options->challenge, selection.user_verification_requirement,
+      true, result->rawId, result->response.clientDataJson,
+      std::move(fields->authenticator_data));
+  if (!response->info)
+    return {};
+  response->authenticator_attachment = device::AuthenticatorAttachment::kPlatform;
+  response->attestation_object = std::move(fields->attestation_object_bytes);
+  response->public_key_der = std::move(fields->public_key_der);
+  response->public_key_algo = fields->public_key_algo;
+  response->transports.push_back(device::FidoTransportProtocol::kInternal);
+  if (options->cred_props && criteria.requireResidentKey) {
+    response->echo_cred_props = true;
+    response->has_cred_props_rk = true;
+    response->cred_props_rk = true;
+  }
+  return {Status::SUCCESS, std::move(response)};
+}
+
+inline blink::mojom::GetAssertionAuthenticatorResponsePtr Authenticate(
+    const Provider* provider, std::string origin,
+    blink::mojom::PublicKeyCredentialRequestOptionsPtr options) {
+  FIDO2_CredentialRequestOptions input{};
+  provider->initRequestOptions_fn(&input);
+  input.mediation = FIDO2_MEDIATION_REQUIRED;
+  auto& pk = input.publicKey;
+  pk.rpId = options->relying_party_id.data();
+  pk.timeout = Timeout(options->timeout);
+  pk.challenge = Input(options->challenge);
+  pk.userVerification = Verification(options->user_verification);
+  Descriptors allow;
+  pk.allowCredentials = allow.Bind(options->allow_credentials);
+  FIDO2_TokenBinding binding{};
+  provider->initTokenBinding_fn(&binding);
+  FIDO2_PublicKeyAssertionCredential* result = nullptr;
+  auto code = provider->authenticate_fn(input, binding, origin.c_str(), &result);
+  std::unique_ptr<FIDO2_PublicKeyAssertionCredential,
+                  decltype(provider->PublicKeyAssertionCredential_Destroy_fn)>
+      owner(result, provider->PublicKeyAssertionCredential_Destroy_fn);
+  if (code != FIDO2_SUCCESS || !result)
+    return nullptr;
+  auto response = Assertion::New();
+  response->info = CheckResponse(
+      origin, options->relying_party_id, options->challenge,
+      options->user_verification, false, result->rawId,
+      result->response.clientDataJson, Copy(result->response.authenticatorData));
+  if (!response->info ||
+      (!options->allow_credentials.empty() &&
+       !std::ranges::any_of(options->allow_credentials, [&](const auto& d) {
+         return d.id == response->info->raw_id;
+       })))
+    return nullptr;
+  response->signature = Copy(result->response.signature);
+  if (response->signature.empty())
+    return nullptr;
+  if (result->response.userHandle.length) {
+    auto handle = Copy(result->response.userHandle);
+    if (handle.empty() || handle.size() > 64)
+      return nullptr;
+    response->user_handle = std::move(handle);
+  } else if (options->allow_credentials.empty()) {
+    return nullptr;
+  }
+  response->authenticator_attachment =
+      result->authenticatorAttachment == FIDO2_PLATFORM
+          ? device::AuthenticatorAttachment::kPlatform
+          : device::AuthenticatorAttachment::kCrossPlatform;
+  response->extensions = blink::mojom::AuthenticationExtensionsClientOutputs::New();
+  return response;
+}
+
+}  // namespace content::phone_passkeys
+
+#endif  // CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_

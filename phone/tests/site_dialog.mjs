@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 // Exercise the actual decision handlers without loading ArkUI's native DSL.
 const source = readFileSync(new URL('../ets/PhoneSiteDialog.ets', import.meta.url), 'utf8');
-const methods = ['refreshDevices', 'pickDevice', 'canSubmitDevices', 'choose'].map(name => {
+const methods = ['refreshDevices', 'pickDevice', 'canSubmitDevices', 'choose', 'filterPasswords'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
@@ -97,4 +97,34 @@ test('an unavailable adapter blocks selection and a passive scan selects no devi
   form.pickDevice(0);
   form.choose('allow');
   assert.deepEqual(JSON.parse(form.answers[0]), { revision: 1, indices: [] });
+});
+
+test('search by username or origin keeps the native record index across pages and stores', () => {
+  const rows = Array.from({length: 65}, (_, index) => ({
+    title: 'https://site' + index + '.example', subtitle: 'demo' + index, kind: 'local'
+  }));
+  rows[60] = {title: 'https://account.example:8443', subtitle: 'Alice', kind: 'account'};
+  rows[62] = {title: 'https://account.example', subtitle: 'Alice', kind: 'local'};
+  const picker = dialog('allPasswords', {rows});
+  picker.filterPasswords('  ALIce ');
+  assert.deepEqual(picker.matches, [60, 62]);
+  picker.filterPasswords('Site60');
+  assert.deepEqual(picker.matches, []);
+  picker.filterPasswords('EXAMPLE:8443');
+  assert.deepEqual(picker.matches, [60]);
+  picker.choose(String(picker.matches[0]));
+  assert.deepEqual(picker.answers, ['60']);
+  picker.pageSize = 64;
+  picker.filterPasswords('');
+  assert.equal(picker.matches.length, rows.length);
+  assert.equal(picker.pageSize, 32);
+});
+
+test('an empty store and a password without a username can both be searched', () => {
+  const picker = dialog('allPasswords');
+  picker.filterPasswords('demo');
+  assert.deepEqual(picker.matches, []);
+  picker.model.rows = [{title:'https://demo.example', subtitle:'', kind:'local'}];
+  picker.filterPasswords('DEMO');
+  assert.deepEqual(picker.matches, [0]);
 });

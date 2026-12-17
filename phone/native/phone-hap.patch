@@ -211,7 +211,7 @@ index 9eb6b3d..7cc1b06 100644
      if (appId !== undefined) {
        vec_args.push(appId);
      }
-@@ -167,6 +169,22 @@ export class CmdArgsHelper {
+@@ -167,6 +169,32 @@ export class CmdArgsHelper {
        }
      }
  
@@ -225,6 +225,16 @@ index 9eb6b3d..7cc1b06 100644
 +        canStartRenderer = childProcessManager.isNativeChildProcessSupported();
 +      } catch {
 +        LogUtil.warn(TAG, 'Native child process capability unavailable on phone');
++      }
++      const vault = AppStorage.get<string>('phoneVaultRequest');
++      if (vault && /^[3-6]:[0-9]{1,5}$/.test(vault)) {
++        // Build from scratch. No external URI, dev flags, alternate GAIA
++        // origin, session restore or extensions in the verification process.
++        vec_args = [resDir, ...CmdArgsHelper.CAN_BE_REPLACED_ARGS,
++          '--ohos-phone-vault=' + vault, '--disable-extensions', '--disable-default-apps',
++          '--disable-component-extensions-with-background-pages', '--disable-background-mode',
++          '--disable-session-crashed-bubble'];
++        if (googleConfig) { vec_args.push('--gaia-config=' + googleConfig); }
 +      }
 +      if (!canStartRenderer) {
 +        vec_args.push('--single-process', '--ohos-phone-renderer-fallback');

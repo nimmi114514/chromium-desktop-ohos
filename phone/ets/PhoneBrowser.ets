@@ -3,6 +3,8 @@ import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, The
 import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
 import { PhoneSites, PhonePrivacy, PhoneRuleList, PhoneSafety } from './PhonePrivacy';
+import { restartForVault, validVaultRequest } from './PhoneVault';
+import { SyncIssue, syncIssue, syncMessageDue } from './PhoneSync';
 import { SiteData, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
 import { picker } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
@@ -36,6 +38,7 @@ import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackba
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
 import { PhoneDownloads } from './PhoneDownloads';
+import { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
 import { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
 import { HomeTheme, Palette, PALETTES, PhoneCustomization, ThemePane, ThemeTile, themeParent } from './PhoneCustomization';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
@@ -107,6 +110,10 @@ const settingsIndex: string[] = ['账号', 'Google 服务'].concat(basicSettings
   ['主题', '工具栏中的快捷方式', '所有网站', '添加语言', 'Google 密码管理工具', '删除浏览数据', '支付方式', '联系信息', '法律信息'],
   privacyPages.filter((page:string) => !basicSettings.includes(page) && page !== '已移除的权限'));
 
+interface SyncResolution {
+  revision: number;
+  error: number;
+}
 interface SyncTypeRow {
   key: string;
   on: boolean;
@@ -116,6 +123,8 @@ interface PhoneSigninRequest { firstRun: boolean; key: string }
 interface PhraseInput { revision: number; create: boolean; phrase: string }
 interface PhoneAccount {
   accounts?: PhoneSigninAccount[];
+  syncError?: number;
+  vaultRestartRequired?: boolean;
   historyOffer?: string;
   canDecrypt?: boolean;
   canEncrypt?: boolean;
@@ -171,7 +180,38 @@ interface FixedThemeRequest { id: number; url: string }
 interface DailyThemeRequest { id: number; collection: string; token: string }
 interface ClosedHubTab { id: number; title: string; start: boolean }
 
+interface SystemFillValues {
+  username: string;
+  password: string;
+}
+
+let privateFillSerial: number = 0;
+
+interface PrivatePasswordRequest {
+  action: string;
+  session: number;
+  origin?: string;
+  step?: number;
+  choice?: string;
+}
+
+interface PrivatePasswordReply {
+  session: number;
+  step: number;
+  kind: string;
+  accounts?: string[];
+  rows?: PhoneAutofillRow[];
+  title?: string;
+  body?: string;
+  positive?: string;
+  negative?: string;
+  denyPrimary?: boolean;
+  username?: string;
+  password?: string;
+}
+
 interface BrowserState extends PhoneSiteDetails {
+  privatePasswords?: PrivatePasswordReply;
   pendingClosedTabs?: ClosedHubTab[];
   emptyOverview?: boolean;
   privateLink?: string;
@@ -212,6 +252,8 @@ interface BrowserState extends PhoneSiteDetails {
   translationTo?: string;
   translationLanguages?: SearchEngine[];
   regularModelReady?: boolean;
+  vaultRestart?: string;
+  vaultState?: string;
   doodle?: DoodleReply;
   siteDialog?: SiteDialogModel;
   siteDialogClosed?: number;
@@ -314,6 +356,7 @@ PersistentStorage.persistProp('phoneLastHomeProvider', '');
 PersistentStorage.persistProp('phoneBackdrop', '');
 PersistentStorage.persistProp('phoneWallpaperPalette', '');
 PersistentStorage.persistProp('phoneCompletedSigninWelcome', false);
+PersistentStorage.persistProp('phoneSyncMessageTime', 0);
 PersistentStorage.persistProp('phoneFirstRunSigninStarted', false);
 PersistentStorage.persistProp('phoneNotificationPromptHandled', false);
 PersistentStorage.persistProp('phoneShowHome', true);
@@ -376,7 +419,7 @@ struct PhoneNativeSelection {
       add(TextMenuItemId.SEARCH, '搜索');
     } else {
       for (const action of this.suppliedItems()) { add(this.itemId(action.operation || 'select'), action.label); }
-      if (this.model.hasLoginForm && deviceInfo.sdkApiVersion >= 26) {
+      if (this.model.hasLoginForm) {
         add(this.custom('vault'), '自动填充');
       }
     }
@@ -573,10 +616,30 @@ struct PhoneBrowser {
   @StorageLink('phoneFirstRunSigninStarted') firstRunSigninStarted: boolean = false;
   @StorageLink('phoneNotificationPromptHandled') notificationPromptHandled: boolean = false;
   @State private pageVisible: boolean = false;
+  private vaultAttached: boolean = false;
+  private readonly vaultRequest: string = AppStorage.get<string>('phoneVaultRequest') || '';
+  private vaultPending?: SyncResolution;
+  private vaultTimer: number = -1;
+  @State private vaultPhase: string = 'loading';
+  @State private vaultLate: boolean = false;
+  @State private vaultReturnFailed: boolean = false;
   private checkingNotifications: boolean = false;
   private notificationDialog?: CustomDialogController;
   private siteController?: CustomDialogController;
   private sitePromptId: number = 0;
+  private privateChannel?: PrivateFillChannel;
+  private privateForm?: PrivateForm;
+  private privateStage: string = '';
+  private privateStep: number = 0;
+  private privateSheet?: CustomDialogController;
+  private privateProbe: number = -1;
+  private privateResume: number = -1;
+  @State private privateBar: SiteDialogModel | undefined = undefined;
+  private fillTimeout: number = -1;
+  private fillResume: number = -1;
+  private privatePasswordMenu?: WebContextMenuResult;
+  private privatePasswordUrl: string = '';
+  private privatePasswordTimer: number = -1;
   @State private passwordNotice: SiteDialogModel | undefined = undefined;
   @State private fillingBar: SiteDialogModel | undefined = undefined;
   @State selectionMenu: SiteDialogModel | undefined = undefined;
@@ -601,6 +664,9 @@ struct PhoneBrowser {
   private signinExistingTabs: number[] = [];
   @State choosingAccount: boolean = false;
   @State knownKey: string = '';
+  @StorageLink('phoneSyncMessageTime') syncMessageTime: number = 0;
+  @State private syncProblem?: SyncIssue = undefined;
+  @State private syncMessagePending: boolean = false;
   @State account: PhoneAccount = {
     revision: 0, email: '', allowed: false, status: 'loading', full: false, all: false, offerSync: false, types: []
   };
@@ -615,6 +681,9 @@ struct PhoneBrowser {
   @StorageLink('phoneShowHome') showHome: boolean = true;
   @State @Watch('syncBarColors') editing: boolean = false;
   @State menuOpen: boolean = false;
+  @State private stripMenuId: number = -1;
+  private stripMenuAnchor: number = 0;
+  private stripMenuPrivate: boolean = false;
   @State @Watch('syncBarColors') showStartPage: boolean = false;
   @State loadProgress: number = -1;
   @State @Watch('syncBarColors') privateMode: boolean = false;
@@ -763,6 +832,26 @@ struct PhoneBrowser {
   private useNodes: boolean = this.nativeContext.IsSupportNodeHandleFeature();
 
   aboutToAppear(): void {
+    if (this.vaultRequest) {
+      this.widget = Number(this.windowId.substring(ConfigData.WINDOW_PREFIX.length));
+      if (!bound) {
+        JsBindingUtils.bindFunction('PhoneBrowser.State', receiveState);
+        bound = true;
+      }
+      listeners.set(this.widget, (state: BrowserState) => {
+        if (state.vaultState && this.vaultPhase !== 'done') {
+          if (!this.vaultAttached) {
+            this.vaultAttached = true;
+            if (this.surfaceBounds) { this.resizeWebSurface(this.surfaceBounds); }
+          }
+          this.vaultPhase = state.vaultState;
+          if (this.vaultPhase === 'done') { clearTimeout(this.vaultTimer); this.stopTimer(); }
+        }
+      });
+      this.watchVaultPage();
+      this.mountingEngine = true;
+      return;
+    }
     this.getUIContext().getHostContext()?.eventHub.on(PHONE_NOTICE_EVENT, this.showNotice);
     const context = this.getUIContext().getHostContext();
     if (context) {
@@ -807,6 +896,14 @@ struct PhoneBrowser {
       bound = true;
     }
     listeners.set(this.widget, (state: BrowserState) => {
+      if (state.privatePasswords) {
+        this.receivePrivatePasswords(state.privatePasswords);
+        return;
+      }
+      if (state.vaultRestart !== undefined) {
+        this.finishVaultPreparation(state.vaultRestart);
+        return;
+      }
       if (state.pendingClosedTabs) {
         this.showClosure(state.pendingClosedTabs);
         return;
@@ -1024,6 +1121,7 @@ struct PhoneBrowser {
           this.requestProviderLogo();
         }
         if (this.account.revision !== state.account.revision) { this.clearPhrase(); }
+        this.updateSyncProblem(state.account);
         this.account = state.account;
         this.requestDiscover();
         if (!(this.account.accounts || []).some((a:PhoneSigninAccount) => a.key === this.knownKey)) {
@@ -1453,11 +1551,24 @@ struct PhoneBrowser {
   private insetWindow?: window.Window;
   @State private keyboardHeight: number = 0;
   private keyboardHiding: boolean = false;
-  private onKeyboardHeight = (height: number): void => { this.keyboardHeight = height; };
+  private updateKeyboardHeight(height: number): void {
+    const opened = this.keyboardHeight <= 0 && height > 0;
+    this.keyboardHeight = height;
+    if (this.privateMode && opened) { this.schedulePrivateFill(this.activePrivate); }
+    // Dismissing the IME doesn't necessarily blur the page. Query once per
+    // opening, not on every resize (e.g. switching input methods).
+    if (opened && this.widget > 0 && this.activeId > 0 && !this.sitePromptId &&
+        this.canOfferAccessory(this.activeId) && /^https?:\/\//i.test(this.currentUrl)) {
+      this.send('keyboardShown', String(this.activeId));
+    }
+  }
+
+  private onKeyboardHeight = (height: number): void => { this.updateKeyboardHeight(height); };
   private onKeyboardWillHide = (): void => { this.keyboardHiding = true; };
   private onKeyboardDidHide = (): void => {
     this.keyboardHeight = 0;
     this.keyboardHiding = false;
+    if (this.privateStage === 'probe' || this.privateStage === 'bar') { this.stopPrivateFill(); }
   };
   private onInsetsChanged = (_event: window.AvoidAreaOptions): void => { this.readInsets(); };
 
@@ -1627,7 +1738,7 @@ struct PhoneBrowser {
         width: Math.round(ui.vp2px(width)), height: Math.max(1, bottom - top)
       };
       this.surfaceBounds = bounds;
-      if (this.activeId >= 0) { this.resizeWebSurface(bounds); }
+      if (this.activeId >= 0 || this.vaultAttached) { this.resizeWebSurface(bounds); }
     } catch (e) {
       console.debug('Viewport unavailable: ' + (e as BusinessError).code);
     }
@@ -1730,6 +1841,12 @@ struct PhoneBrowser {
 
   onPageShow(): void {
     this.pageVisible = true;
+    if (this.vaultRequest) {
+      this.observeInsets();
+      this.readInsets();
+      if (this.vaultPhase !== 'done') { this.requestInitialState(); }
+      return;
+    }
     this.requestDiscover();
     this.requestProviderLogo();
     this.maybeOfferNotifications();
@@ -1746,6 +1863,15 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    if (this.privateStage !== 'vault' || this.privateLock) { this.stopPrivateFill(); }
+    if (this.vaultRequest) {
+      this.stopTimer();
+      this.pageVisible = false;
+      return;
+    }
+    this.vaultPending = undefined;
+    clearTimeout(this.vaultTimer);
+    this.stripMenuId = -1;
     this.authEpoch++;
     this.authenticating = false;
     if (this.privateLock && this.privateIds.length) {
@@ -1768,7 +1894,8 @@ struct PhoneBrowser {
     this.scheduledPreview = '';
     this.pageVisible = false;
     this.onKeyboardDidHide();
-    this.dismissSiteDialogs();
+    this.clearPrivateSelection();
+    this.dismissSiteDialogs(true);
     this.resetTabMotion();
     this.clearPhrase();
     this.stopTimer();
@@ -1782,6 +1909,8 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    this.stopPrivateFill();
+    clearTimeout(this.vaultTimer);
     clearTimeout(this.paletteTimer);
     this.paletteRequest.clear();
     this.setPageFullscreen(false);
@@ -2197,6 +2326,7 @@ struct PhoneBrowser {
   }
 
   private showTabs(): void {
+    this.stopPrivateFill();
     if (this.privateMore) { this.clearPrivateSelection(); }
     if (this.selectionMenu) { this.dismissSiteDialogs(); }
     if (this.tabSheet) { return; }
@@ -2290,6 +2420,11 @@ struct PhoneBrowser {
   }
 
   onBackPress(): boolean {
+    if (this.vaultRequest) {
+      if (!this.hideVisibleKeyboard()) { this.returnFromVault(); }
+      return true;
+    }
+    if (this.stripMenuId >= 0) { this.stripMenuId = -1; return true; }
     if (this.lockCoversTabs()) { this.changeModel(false, 'tabs'); return true; }
     if (this.voiceRequest) { this.voiceRequest = undefined; return true; }
     if (this.privateMore) { this.clearPrivateSelection(); return true; }
@@ -2621,8 +2756,161 @@ struct PhoneBrowser {
     }
   }
 
-  private canOfferAccessory(model: SiteDialogModel): boolean {
-    return model.tab === this.activeId && this.pageVisible && !this.privateMode && !this.showStartPage &&
+  private canFillPrivate(tab: number): boolean {
+    return this.privateMode && this.pageVisible && !this.privateLocked && this.activePrivate === tab &&
+      this.activeId === tab && !!this.privatePages.get(tab)?.attached && !this.showStartPage &&
+      !this.library && !this.tabSheet && !this.editing && !this.finding && !this.signinStage &&
+      !this.signinSheet && !this.menuOpen && !this.siteSheet && !this.pageFullscreen &&
+      !this.sitePromptId && !this.nativeScene();
+  }
+
+  private stopPrivateFill(): void {
+    clearTimeout(this.privateProbe);
+    clearTimeout(this.privateResume);
+    const channel = this.privateChannel;
+    this.privateChannel = undefined;
+    this.privateForm = undefined;
+    this.privateBar = undefined;
+    this.privateStage = '';
+    this.privateStep = 0;
+    const dialog = this.privateSheet;
+    this.privateSheet = undefined;
+    dialog?.close();
+    if (channel) {
+      channel.close();
+      const request: PrivatePasswordRequest = {action: 'cancel', session: channel.session};
+      this.send('privatePasswords', JSON.stringify(request));
+    }
+  }
+
+  // ArkWeb can change the focused field without closing the IME. Rebind the
+  // offer on a new tap, but never while our sheet owns the keyboard.
+  private schedulePrivateFill(tab: number): void {
+    if (!this.canFillPrivate(tab) || this.keyboardHeight <= 0 || this.keyboardHiding ||
+        (this.privateStage && this.privateStage !== 'bar' && this.privateStage !== 'probe')) { return; }
+    this.stopPrivateFill();
+    this.privateProbe = setTimeout(() => {
+      const page = this.privatePages.get(tab);
+      if (!page || !this.canFillPrivate(tab) || this.keyboardHeight <= 0 || this.keyboardHiding ||
+          !page.url.startsWith('https://')) { return; }
+      let channel: PrivateFillChannel;
+      try {
+        channel = new PrivateFillChannel(page.controller, page.url, tab, ++privateFillSerial,
+          () => this.canFillPrivate(tab) && this.privatePages.get(tab) === page);
+      } catch (_) { return; }
+      this.privateChannel = channel;
+      this.privateStage = 'probe';
+      channel.open((form: PrivateForm) => {
+        if (channel !== this.privateChannel || !channel.valid()) { return; }
+        this.privateForm = form;
+        const request: PrivatePasswordRequest = {action: 'start', session: channel.session, origin: channel.origin};
+        this.send('privatePasswords', JSON.stringify(request));
+      }, () => {
+        if (channel !== this.privateChannel) { return; }
+        const interrupted = this.privateStage === 'filling';
+        this.stopPrivateFill();
+        if (interrupted) { this.showNotice('请重新点按登录框后填充'); }
+      });
+    }, 60);
+  }
+
+  private receivePrivatePasswords(reply: PrivatePasswordReply): void {
+    const channel = this.privateChannel;
+    const form = this.privateForm;
+    if (!channel || !form || reply.session !== channel.session || reply.step <= this.privateStep ||
+        this.privateStage === 'filling' || this.privateStage === 'vault') { return; }
+    if (!channel.valid() || reply.kind === 'closed' || reply.kind === 'failed') {
+      if (reply.kind === 'failed' && reply.body && channel.valid()) { this.showNotice(reply.body); }
+      this.stopPrivateFill();
+      return;
+    }
+    this.privateStep = reply.step;
+    if (reply.kind === 'picked' && this.privateStage === 'waiting') {
+      // The one selected login must never enter a reactive model or the
+      // cached regular browser state. The store closes immediately after it.
+      this.commitPrivateFill(channel, reply.username || '', reply.password || '', 40);
+      return;
+    }
+    const model: SiteDialogModel = {id: -channel.session, tab: channel.tab, kind: reply.kind,
+      privateLogin: true, origin: channel.origin, hasLoginForm: true, accounts: reply.accounts,
+      title: reply.title || '', body: reply.body, positive: reply.positive || '', negative: reply.negative,
+      denyPrimary: reply.denyPrimary, rows: reply.rows, hasUsername: !!form.usernameBounds,
+      usernameBounds: form.usernameBounds, passwordBounds: form.passwordBounds, passwordFocused: form.passwordFocused};
+    if (reply.kind === 'passwordBar' && this.privateStage === 'probe' && this.keyboardHeight > 0 && !this.keyboardHiding) {
+      this.privateStage = 'bar';
+      this.privateBar = model;
+    } else if (this.privateStage === 'waiting' &&
+        (reply.kind === 'allPasswords' || reply.kind === 'confirmation')) {
+      this.openPrivateSheet(channel, model);
+    } else { this.stopPrivateFill(); }
+  }
+
+  private openPrivateSheet(channel: PrivateFillChannel, model: SiteDialogModel): void {
+    this.privateStage = model.kind;
+    const step = this.privateStep;
+    const answer = (choice: string): void => {
+      if (this.privateChannel !== channel || this.privateStage !== model.kind || this.privateStep !== step) { return; }
+      this.choosePrivatePassword(channel, model, choice);
+    };
+    this.privateSheet = new CustomDialogController({
+      builder: PhoneSiteDialog({colors: this.colors, model, mode: this.themeMode(), answer}),
+      autoCancel: true, customStyle: true,
+      alignment: model.kind === 'confirmation' ? DialogAlignment.Center : DialogAlignment.Bottom,
+      cancel: () => answer('dismiss')
+    });
+    this.privateSheet.open();
+  }
+
+  private choosePrivatePassword(channel: PrivateFillChannel, model: SiteDialogModel, choice: string): void {
+    if (channel !== this.privateChannel || model.id !== -channel.session) { return; }
+    if (!channel.valid() || choice === 'dismiss' || choice === 'deny') { this.stopPrivateFill(); return; }
+    this.privateStage = 'waiting';
+    this.privateBar = undefined;
+    const dialog = this.privateSheet;
+    this.privateSheet = undefined;
+    dialog?.close();
+    this.hideVisibleKeyboard();
+    if (choice === 'choose') {
+      model.kind = 'passwordSources';
+      model.title = '选择密码';
+      this.openPrivateSheet(channel, model);
+    } else if (choice === 'vault') {
+      this.privateStage = 'vault';
+      this.requestSystemFill(model, (result: string) => {
+        if (channel !== this.privateChannel || this.privateStage !== 'vault') { return; }
+        if (!result) { this.stopPrivateFill(); return; }
+        const values = JSON.parse(result) as SystemFillValues;
+        this.commitPrivateFill(channel, values.username, values.password, 40);
+      });
+    } else {
+      const request: PrivatePasswordRequest = {action: 'choose', session: channel.session, step: this.privateStep, choice};
+      this.send('privatePasswords', JSON.stringify(request));
+    }
+  }
+
+  private commitPrivateFill(channel: PrivateFillChannel, username: string, password: string, attempts: number): void {
+    if (channel !== this.privateChannel) { return; }
+    this.privateStage = 'filling';
+    let ready = this.pageVisible;
+    try { if (ready && this.insetWindow) { ready = this.insetWindow.isFocused(); } } catch (_) { ready = false; }
+    if (!ready && attempts > 0 && !this.privateLocked) {
+      this.privateResume = setTimeout(() => this.commitPrivateFill(channel, username, password, attempts - 1), 50);
+      return;
+    }
+    if (!ready || !channel.valid() || !password) {
+      this.stopPrivateFill();
+      if (ready) { this.showNotice(password ? '请重新点按登录框后填充' : '密码保险箱未返回可填充的密码'); }
+      return;
+    }
+    channel.fill(username, password, (ok: boolean) => {
+      if (channel !== this.privateChannel) { return; }
+      this.stopPrivateFill();
+      if (!ok) { this.showNotice('请重新点按登录框后填充'); }
+    });
+  }
+
+  private canOfferAccessory(tab: number): boolean {
+    return tab === this.activeId && this.pageVisible && !this.privateMode && !this.showStartPage &&
       !this.library && !this.tabSheet && !this.editing && !this.signinStage && !this.signinSheet &&
       !this.menuOpen && !this.siteSheet && !this.pageFullscreen && !this.selectionMenu;
   }
@@ -2630,31 +2918,117 @@ struct PhoneBrowser {
   private offerAccessory(model: SiteDialogModel): void {
     // A keyboard accessory isn't a modal site prompt. Don't block permissions,
     // text selection or a save prompt when the login is submitted.
-    if (this.fillingBar) { this.finishSiteDialog(this.fillingBar.id, 'dismiss'); }
-    this.fillingBar = model;
     const available = model.kind === 'generatePassword' ? !!model.title :
       model.kind === 'autofillBar' ? !!model.rows?.length :
-      !!model.accounts?.length || !!model.passkeys?.length || (!!model.hasLoginForm && deviceInfo.sdkApiVersion >= 26);
-    if (!available || !this.canOfferAccessory(model) || this.sitePromptId) {
-      this.finishSiteDialog(model.id, 'dismiss');
+      !!model.accounts?.length || !!model.passkeys?.length || !!model.hasLoginForm;
+    if (!available || !this.canOfferAccessory(model.tab) || this.sitePromptId) {
+      // A late notification from an inactive tab must not evict the live offer.
+      const reply: SiteDialogAnswer = { id: model.id, decision: 'dismiss' };
+      this.send('siteDialogReply', JSON.stringify(reply));
       return;
+    }
+    if (this.fillingBar && this.fillingBar.id !== model.id) {
+      this.finishSiteDialog(this.fillingBar.id, 'dismiss');
+    }
+    this.fillingBar = model;
+  }
+
+  private acceptAccessory(model: SiteDialogModel, choice: string): void {
+    if (model.privateLogin) {
+      if (this.privateChannel && this.privateBar?.id === model.id && this.privateStage === 'bar' &&
+          this.keyboardHeight > 0 && !this.keyboardHiding) {
+        this.choosePrivatePassword(this.privateChannel, model, choice);
+      }
+      return;
+    }
+    if (this.fillingBar?.id === model.id && this.canOfferAccessory(model.tab) &&
+        !this.sitePromptId && this.keyboardHeight > 0 && !this.keyboardHiding) {
+      this.finishSiteDialog(model.id, choice);
     }
   }
 
   private autofillEvent(model: SiteDialogModel, decision: string): void {
     // A delayed tap from an old set of rows must not select a newer offer.
     if (model.kind !== 'autofillBar' || this.fillingBar?.id !== model.id ||
-        !this.canOfferAccessory(model) || this.sitePromptId || this.keyboardHeight <= 0 || this.keyboardHiding) { return; }
+        !this.canOfferAccessory(model.tab) || this.sitePromptId || this.keyboardHeight <= 0 || this.keyboardHiding) { return; }
     const reply: SiteDialogAnswer = { id: model.id, decision };
     this.send('autofillEvent', JSON.stringify(reply));
   }
 
-  private requestSystemFill(model: SiteDialogModel): void {
+  // ViewData is reconstructed by the provider. Only use the two node roles
+  // submitted by this request. The requesting tab owns the destination.
+  private systemFillResult(model: SiteDialogModel, bundle: string, filled: autoFillManager.ViewData): string {
+    if (!filled?.pageNodeInfos || !model.origin || filled.bundleName !== bundle || !filled.pageUrl) { return ''; }
+    if (filled.pageUrl !== model.origin) {
+      try {
+        const page = new url.URL(filled.pageUrl);
+        if ((page.protocol !== 'https:' && page.protocol !== 'http:') || page.origin !== model.origin) { return ''; }
+      } catch (_) { return ''; }
+    }
+    const passwords = filled.pageNodeInfos.filter(n => n.autoFillType === autoFillManager.AutoFillType.PASSWORD);
+    const names = filled.pageNodeInfos.filter(n => n.autoFillType === autoFillManager.AutoFillType.USER_NAME);
+    if (passwords.length > 1 || names.length > 1 ||
+        (passwords.length && passwords[0].id !== 2) || (names.length && names[0].id !== 1)) { return ''; }
+    const username = model.hasUsername ? names[0]?.value || '' : '';
+    const password = passwords[0]?.value || '';
+    // Never erase the other field when the provider returns a partial result.
+    if (!(model.passwordFocused ? password : username)) { return ''; }
+    return JSON.stringify({ username, password });
+  }
+
+  private resumeSystemFill(model: SiteDialogModel, result: string, attempts: number): void {
+    if (this.sitePromptId !== model.id) { return; }
+    if (model.tab !== this.activeId || this.privateMode || this.library || this.tabSheet || this.editing ||
+        this.signinSheet || this.signinStage || this.showStartPage) {
+      this.finishSiteDialog(model.id, 'dismiss');
+      return;
+    }
+    if (!result) {
+      this.finishSiteDialog(model.id, 'dismiss');
+      this.showNotice('密码保险箱未返回可填充的凭据');
+      return;
+    }
+    let ready = this.pageVisible;
+    try { if (ready && this.insetWindow) { ready = this.insetWindow.isFocused(); } } catch (_) { ready = false; }
+    if (ready) {
+      if (!model.passwordFocused && !(JSON.parse(result) as SystemFillValues).password) {
+        // An arbitrary single selection needs confirmation before it goes
+        // into a visible field. Never echo the actual value in this dialog.
+        this.getUIContext().showAlertDialog({
+          title: '填入账号？', message: '系统只返回了一项内容。账号框会明文显示，请确认选择的是账号。',
+          primaryButton: { value: '取消', action: () => this.finishSiteDialog(model.id, 'dismiss') },
+          secondaryButton: { value: '填入账号', action: () => {
+            const valid = this.sitePromptId === model.id && this.activeId === model.tab && this.pageVisible &&
+              !this.privateMode && !this.library && !this.tabSheet && !this.editing && !this.showStartPage;
+            this.finishSiteDialog(model.id, valid ? result : 'dismiss');
+          } },
+          cancel: () => this.finishSiteDialog(model.id, 'dismiss')
+        });
+        return;
+      }
+      this.finishSiteDialog(model.id, result);
+      return;
+    }
+    if (!attempts) {
+      this.finishSiteDialog(model.id, 'dismiss');
+      this.showNotice('请返回原网页后重新选择密码');
+      return;
+    }
+    this.fillResume = setTimeout(() => this.resumeSystemFill(model, result, attempts - 1), 50);
+  }
+
+  private requestSystemFill(model: SiteDialogModel, privateResult?: (result: string) => void): void {
+    const cancel = (): void => {
+      if (privateResult) { privateResult(''); }
+      else { this.finishSiteDialog(model.id, 'dismiss'); }
+    };
     const ui = this.getUIContext();
     const context = ui.getHostContext() as common.UIAbilityContext;
-    const surface = this.surfaceBounds;
+    const surface: WindowBound | undefined = this.surfaceBounds ?? (privateResult ? {
+      left: 0, top: 0, width: Math.round(ui.vp2px(this.windowWidth)), height: Math.round(ui.vp2px(this.windowHeight))
+    } : undefined);
     if (!context || !surface || !model.origin || !model.passwordBounds || deviceInfo.sdkApiVersion < 26) {
-      this.finishSiteDialog(model.id, 'dismiss');
+      cancel();
       return;
     }
     const page: autoFillManager.AutoFillRect = { left: surface.left, top: surface.top,
@@ -2673,23 +3047,25 @@ struct PhoneBrowser {
     const data: autoFillManager.ViewData = { bundleName: context.abilityInfo.bundleName, pageUrl: model.origin,
       pageNodeInfos: nodes, pageRect: page };
     try {
+      if (!privateResult) { this.fillTimeout = setTimeout(cancel, 120000); }
       autoFillManager.requestAutoFill(ui, { viewData: data,
         type: model.passwordFocused ? autoFillManager.AutoFillType.PASSWORD : autoFillManager.AutoFillType.USER_NAME,
-        triggerType: autoFillManager.AutoFillTriggerType.MANUAL_REQUEST }, {
+        // Only reached from an explicit vault action. AUTO_REQUEST asks for
+        // matched form data. MANUAL_REQUEST pastes one arbitrary value into
+        // the focused node, even a password into a visible username input.
+        triggerType: autoFillManager.AutoFillTriggerType.AUTO_REQUEST }, {
         onSuccess: (filled: autoFillManager.ViewData) => {
-          if (this.sitePromptId !== model.id || this.activeId !== model.tab) { return; }
-          const pass = filled.pageNodeInfos.find(n => n.id === 2 && n.autoFillType === autoFillManager.AutoFillType.PASSWORD);
-          const user = filled.pageNodeInfos.find(n => n.id === 1 && n.autoFillType === autoFillManager.AutoFillType.USER_NAME);
-          if (filled.bundleName !== data.bundleName || filled.pageUrl !== data.pageUrl || !pass?.value) {
-            this.finishSiteDialog(model.id, 'dismiss');
+          if (privateResult) {
+            privateResult(this.systemFillResult(model, data.bundleName, filled));
             return;
           }
-          this.finishSiteDialog(model.id, JSON.stringify({username: user?.value || '', password: pass.value}));
+          if (this.sitePromptId !== model.id) { return; }
+          this.resumeSystemFill(model, this.systemFillResult(model, data.bundleName, filled), 40);
         },
-        onFailure: () => { this.finishSiteDialog(model.id, 'dismiss'); }
+        onFailure: () => { cancel(); }
       });
     } catch (err) {
-      this.finishSiteDialog(model.id, 'dismiss');
+      cancel();
       this.showNotice('无法打开系统自动填充');
     }
   }
@@ -2725,6 +3101,14 @@ struct PhoneBrowser {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
     }
+    const passwords = model.kind === 'passwordSources' || model.kind === 'allPasswords';
+    if (passwords) {
+      if (!this.canOfferAccessory(model.tab)) {
+        this.finishSiteDialog(model.id, 'dismiss');
+        return;
+      }
+      this.hideVisibleKeyboard();
+    }
     this.sitePromptId = model.id;
     if (model.kind === 'repost') { this.pullDistance = 0; }
     if (model.kind === 'credentialFill') { this.requestSystemFill(model); return; }
@@ -2736,7 +3120,8 @@ struct PhoneBrowser {
     this.siteController = new CustomDialogController({
       builder: PhoneSiteDialog({ colors: this.colors, model: model, mode: this.themeMode(),
         answer: (choice: string) => this.finishSiteDialog(model.id, choice) }),
-      autoCancel: true, alignment: DialogAlignment.Center, customStyle: true,
+      autoCancel: true, alignment: passwords ? DialogAlignment.Bottom : DialogAlignment.Center,
+      customStyle: true,
       cancel: () => this.finishSiteDialog(model.id, 'dismiss')
     });
     this.siteController.open();
@@ -2748,6 +3133,8 @@ struct PhoneBrowser {
     if (this.selectionMenu?.id === id) { this.selectionMenu = undefined; }
     this.siteDialogQueue = this.siteDialogQueue.filter((p: SiteDialogModel) => p.id !== id);
     if (this.sitePromptId === id) {
+      clearTimeout(this.fillTimeout);
+      clearTimeout(this.fillResume);
       this.sitePromptId = 0;
       const dialog = this.siteController;
       this.siteController = undefined;
@@ -2758,6 +3145,11 @@ struct PhoneBrowser {
   private finishSiteDialog(id: number, decision: string): void {
     const model = this.siteDialogQueue.find((p: SiteDialogModel) => p.id === id);
     if (this.fillingBar?.id !== id && this.passwordNotice?.id !== id && !model) { return; }
+    if ((model?.kind === 'passwordSources' || model?.kind === 'allPasswords') &&
+        (this.sitePromptId !== id || !this.canOfferAccessory(model.tab))) {
+      decision = 'dismiss';
+    }
+    const manage = model?.kind === 'passwordSources' && decision === 'manage';
     this.removeSiteDialog(id);
     if (model?.privateRepost) {
       if (decision === 'resend' && this.pageVisible && this.privateMode && !this.privateLocked &&
@@ -2767,18 +3159,22 @@ struct PhoneBrowser {
         model.privateRepost.cancel();
       }
     } else {
-      const reply: SiteDialogAnswer = { id, decision };
+      const reply: SiteDialogAnswer = { id, decision: manage ? 'dismiss' : decision };
       this.send('siteDialogReply', JSON.stringify(reply));
+      if (manage) { this.action('open', 'chrome://settings/passwords'); }
     }
     this.showNextSiteDialog();
   }
 
-  private dismissSiteDialogs(): void {
-    const pending = this.siteDialogQueue.slice();
-    this.siteDialogQueue = [];
+  private dismissSiteDialogs(allowSystemSheet: boolean = false): void {
+    const keep = allowSystemSheet && !this.privateMode ? this.siteDialogQueue.find(
+      (item: SiteDialogModel) => item.id === this.sitePromptId && item.kind === 'credentialFill' &&
+        item.tab === this.activeId) : undefined;
+    const pending = this.siteDialogQueue.filter((item: SiteDialogModel) => item !== keep);
+    this.siteDialogQueue = keep ? [keep] : [];
     if (this.passwordNotice) { pending.push(this.passwordNotice); this.passwordNotice = undefined; }
     if (this.fillingBar) { pending.push(this.fillingBar); this.fillingBar = undefined; }
-    if (this.sitePromptId) { this.removeSiteDialog(this.sitePromptId); }
+    if (this.sitePromptId && !keep) { this.removeSiteDialog(this.sitePromptId); }
     pending.forEach((model: SiteDialogModel) => {
       if (model.privateRepost) { model.privateRepost.cancel(); return; }
       const reply: SiteDialogAnswer = { id: model.id, decision: 'dismiss' };
@@ -2991,6 +3387,7 @@ struct PhoneBrowser {
       this.endPrivateFullscreen(this.privateFullscreenTab);
     }
     if (this.activeId !== page.id) {
+      this.stopPrivateFill();
       this.cancelPrivateRepost(this.activeId);
       this.clearPrivateSelection();
     }
@@ -3008,16 +3405,80 @@ struct PhoneBrowser {
     this.forward = page.attached && page.controller.accessForward();
   }
 
+  private closePrivatePasswordMenu(): void {
+    clearTimeout(this.privatePasswordTimer);
+    const menu = this.privatePasswordMenu;
+    this.privatePasswordMenu = undefined;
+    this.privatePasswordUrl = '';
+    if (menu) {
+      this.privateMore = undefined;
+      try { menu.closeContextMenu(); } catch (_) {}
+    }
+  }
+
   private clearPrivateSelection(): void {
+    this.closePrivatePasswordMenu();
     this.privateMore = undefined;
     this.privateSelectionText = '';
+  }
+
+  // Keep ArkWeb's system action for fields outside the paired login flow,
+  // including password inputs in a subframe.
+  private privatePasswordContext(id: number, event: OnContextMenuShowEvent): boolean {
+    if (!this.privateMode || id !== this.activePrivate || this.privateLocked || !this.pageVisible ||
+        this.tabSheet || this.library || this.editing || !event.param.isEditable() ||
+        event.param.getInputFieldType() !== ContextMenuInputFieldType.Password) { return false; }
+    const page = this.privatePages.get(id);
+    if (!page?.attached || !page.url.startsWith('https://') || page.controller.getUrl() !== page.url) { return false; }
+    this.clearPrivateSelection();
+    const actions: PhoneMenuAction[] = [];
+    const flags = event.param.getEditStateFlags();
+    if (flags & ContextMenuEditStateFlags.CAN_PASTE) {
+      actions.push({ key: 'paste', operation: 'paste', label: '粘贴' });
+    }
+    if (flags & ContextMenuEditStateFlags.CAN_SELECT_ALL) {
+      actions.push({ key: 'all', operation: 'all', label: '全选' });
+    }
+    actions.push({ key: 'vault', operation: 'vault', label: '自动填充' });
+    this.privatePasswordUrl = page.url;
+    this.privatePasswordMenu = event.result;
+    this.privateMore = { id, tab: id, kind: 'textSelection', title: '', positive: '', actions };
+    this.privatePasswordTimer = setTimeout(() => this.closePrivatePasswordMenu(), 30000);
+    return true;
+  }
+
+  private answerPrivateMenu(action: string): void {
+    const target = this.privatePasswordMenu;
+    const id = this.privateMore?.tab;
+    if (!target || id === undefined) { this.clearPrivateSelection(); return; }
+    this.privateMore = undefined;
+    try {
+      const page = this.privatePages.get(id);
+      if (!this.privateMode || id !== this.activePrivate || !this.pageVisible || this.privateLocked ||
+          this.tabSheet || this.library || this.editing || !page || page.url !== this.privatePasswordUrl ||
+          page.controller.getUrl() !== this.privatePasswordUrl) { return; }
+      // The system vault applies its own authentication and unlock policy.
+      if (action === 'vault') {
+        if (this.privateBar && this.privateChannel && this.privateBar.passwordFocused) {
+          this.choosePrivatePassword(this.privateChannel, this.privateBar, 'choose');
+        } else { target.requestPasswordAutoFill(); }
+      }
+      if (action === 'paste') { target.paste(); }
+      if (action === 'all') { target.selectAll(); }
+    } catch (_) {
+      this.showNotice('无法完成操作，请重试');
+    } finally {
+      this.closePrivatePasswordMenu();
+    }
   }
 
   private privateEditMenu(id: number): EditMenuOptions {
     const more = TextMenuItemId.of('chromium.more');
     return {
       onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
-        if (deviceInfo.sdkApiVersion < 23 || !items.some(item => item.id.equals(TextMenuItemId.COPY))) { return items; }
+        if (deviceInfo.sdkApiVersion < 23) { return items; }
+        items = items.filter(item => !item.id.equals(TextMenuItemId.passwordVault) && !item.id.equals(TextMenuItemId.autoFill));
+        if (!items.some(item => item.id.equals(TextMenuItemId.COPY))) { return items; }
         const editing = [TextMenuItemId.COPY, TextMenuItemId.CUT, TextMenuItemId.PASTE, TextMenuItemId.SELECT_ALL,
           TextMenuItemId.TRANSLATE];
         const leading = items.filter(item => editing.some(id => id.equals(item.id)));
@@ -3060,7 +3521,10 @@ struct PhoneBrowser {
       else { this.refreshPrivateTabs(); }
       return;
     }
-    if (page.url !== url && this.activePrivate === id) { this.clearPrivateSelection(); }
+    if (page.url !== url && this.activePrivate === id) {
+      this.stopPrivateFill();
+      this.clearPrivateSelection();
+    }
     page.url = url;
     if (this.activePrivate === id) { this.presentPrivate(); }
     else { this.refreshPrivateTabs(); }
@@ -3099,6 +3563,7 @@ struct PhoneBrowser {
   }
 
   private endPrivateSession(): void {
+    this.stopPrivateFill();
     this.privateLocked = false;
     this.clearPrivateSelection();
     this.endingPrivateSession = true;
@@ -3448,6 +3913,7 @@ struct PhoneBrowser {
     this.tabQuery = '';
     this.dismissPageAction();
     this.zoomPanel = false;
+    this.stopPrivateFill();
     this.privateMode = toPrivate;
     this.hubPrivate = toPrivate;
     this.tabSheet = route === 'tabs' || route === 'groups';
@@ -4426,6 +4892,45 @@ struct PhoneBrowser {
       .width('calc(100% - 32vp)').margin({ top: 5, bottom: 5 })
   }
 
+  private stripMenuAction(id: number, action: string): void {
+    if (this.stripMenuId !== id || this.stripMenuPrivate !== this.privateMode) { return; }
+    this.stripMenuId = -1;
+    const tab = this.tabs.find((item: PhoneTab) => item.id === id);
+    if (!tab) { return; }
+    if (action === 'share') { this.showSystemShare(tab.url, tab.title); }
+    else if (action === 'close') { this.closeStripTab(id); }
+    else if (action === 'new') { this.switchMode(this.privateMode); }
+    else if (action === 'group') {
+      this.pageCommand(tab.group ? 'ungroup' : 'groupTabs', tab.group ? String(id) : JSON.stringify([id]));
+    }
+  }
+
+  // Keep the menu in the same touch window as the strip. A long press may
+  // continue into a reorder without another pointer down.
+  @Builder
+  stripContextMenu(tab: PhoneTab) {
+    Stack({alignContent:Alignment.TopStart}) {
+      Column().width('100%').height('100%').accessibilityLevel('no')
+        .onClick(() => { this.stripMenuId = -1; })
+      Scroll() {
+        Column() {
+          this.menuItem($r('app.media.phone_menu_new_tab'), '打开新的标签页', () => this.stripMenuAction(tab.id, 'new'))
+          this.menuItem($r('app.media.phone_menu_group'), tab.group ? '从标签页组中移除' : '添加到新标签页组',
+            () => this.stripMenuAction(tab.id, 'group'))
+          if (/^https?:\/\//i.test(tab.url)) {
+            this.menuItem($r('app.media.phone_share'), '分享…', () => this.stripMenuAction(tab.id, 'share'))
+          }
+          this.menuDivider()
+          this.menuItem($r('app.media.phone_close'), '关闭', () => this.stripMenuAction(tab.id, 'close'))
+        }.width('100%').padding({top:8,bottom:8})
+      }.id('phoneStripMenu').width(230).scrollBar(BarState.Auto)
+        .constraintSize({maxHeight:'calc(100% - ' + (this.toolbarTop() + this.bottomInset + 16) + 'vp)'})
+        .position({x:Math.max(8,Math.min(this.windowWidth - 238,this.stripMenuAnchor - 115)),y:this.toolbarTop() + 4})
+        .backgroundColor(this.colors.menu).borderRadius(24).clip(true)
+        .shadow({radius:6,color:'#30000000',offsetY:2}).transition(popupTransition('50%', '0%'))
+    }.width('100%').height('100%').transition(TransitionEffect.IDENTITY)
+  }
+
   @Builder
   menu() {
     Stack({ alignContent: (!this.tabSheet && this.toolbarAtBottom()) ? Alignment.BottomEnd : Alignment.TopEnd }) {
@@ -5087,6 +5592,91 @@ struct PhoneBrowser {
     this.openBrowserLink(url);
   }
 
+  private updateSyncProblem(next: PhoneAccount): void {
+    if (next.revision === this.account.revision && next.syncError === this.account.syncError &&
+        next.email === this.account.email) { return; }
+    this.syncProblem = next.email ? syncIssue(next.syncError || 0) : undefined;
+    this.syncMessagePending = !!this.syncProblem && syncMessageDue(this.syncMessageTime, Date.now());
+  }
+
+  private resolveSyncProblem(fromBanner: boolean, request: SyncResolution): void {
+    const issue = this.syncProblem;
+    if (!issue || !this.account.email || request.revision !== this.account.revision ||
+        request.error !== this.account.syncError) { return; }
+    this.syncMessagePending = false;
+    if (this.account.vaultRestartRequired && request.error >= 3 && request.error <= 6) {
+      this.confirmVaultRestart(request);
+      return;
+    }
+    if (issue.action === 'passphrase') {
+      if (fromBanner) { this.openAccount(); }
+      else { this.pushSetting('加密'); }
+      return;
+    }
+    if (this.privateMode) { this.changeModel(false, 'page'); }
+    if (issue.action === 'upgrade') {
+      this.googleLink('https://github.com/nimmi114514/chromium-desktop-ohos/releases');
+      return;
+    }
+    this.library = '';
+    this.settingsNav.clear(false);
+    this.send('resolveSyncError', JSON.stringify(request));
+  }
+
+  private confirmVaultRestart(request: SyncResolution): void {
+    if (this.vaultPending) { return; }
+    this.getUIContext().showAlertDialog({
+      title: '验证您的身份',
+      message: 'Chromium 将保存普通标签页，并重新启动以单独打开 Google 验证页。无痕标签页会关闭，未提交的内容可能丢失。',
+      primaryButton: {value: '取消', action: () => {}},
+      secondaryButton: {value: '继续', action: () => {
+        if (this.vaultPending || !this.pageVisible || this.account.revision !== request.revision ||
+            this.account.syncError !== request.error || !this.account.email) { return; }
+        this.vaultPending = request;
+        this.vaultTimer = setTimeout(() => this.finishVaultPreparation(''), 10000);
+        this.send('resolveSyncError', JSON.stringify(request));
+      }}
+    });
+  }
+
+  private finishVaultPreparation(request: string): void {
+    const pending = this.vaultPending;
+    if (!pending) { return; }
+    this.vaultPending = undefined;
+    clearTimeout(this.vaultTimer);
+    if (!this.pageVisible || this.account.revision !== pending.revision ||
+        this.account.syncError !== pending.error || !this.account.email) { return; }
+    if (!validVaultRequest(request) || !request.startsWith(pending.error.toString() + ':')) {
+      this.showNotice('无法准备身份验证，请稍后重试');
+      return;
+    }
+    try {
+      restartForVault(this.getUIContext().getHostContext() as common.UIAbilityContext, request);
+    } catch {
+      this.showNotice('无法打开身份验证，请稍后重试');
+    }
+  }
+
+  private watchVaultPage(): void {
+    clearTimeout(this.vaultTimer);
+    this.vaultLate = false;
+    this.vaultTimer = setTimeout(() => { this.vaultLate = true; }, 60000);
+  }
+
+  private retryVault(signIn: boolean): void {
+    this.watchVaultPage();
+    this.vaultPhase = 'loading';
+    this.send(signIn ? 'vaultSignin' : 'vaultRetry');
+  }
+
+  private returnFromVault(): void {
+    try {
+      restartForVault(this.getUIContext().getHostContext() as common.UIAbilityContext, '');
+    } catch {
+      this.vaultReturnFailed = true;
+    }
+  }
+
   private setGoogleOption(key: string, enabled: boolean, service: boolean): void {
     const selection: SyncSelection = { revision: this.account.revision, type: key, enabled: enabled };
     this.send(service ? 'googlePreference' : 'accountSelect', JSON.stringify(selection));
@@ -5133,8 +5723,9 @@ struct PhoneBrowser {
               .width('100%').fontSize(14).fontColor(this.colors.subtle).maxLines(2)
           }
         }.layoutWeight(1)
+        if (!service && this.syncProblem) { this.syncErrorIcon($r('app.media.phone_account_error')) }
       }.width('100%')
-    }.width('calc(100% - 32vp)').height(service ? 68 : 80).padding({ left: 16, right: 16 })
+    }.id(service ? 'phoneGoogleServices' : 'phoneAccountSettings').width('calc(100% - 32vp)').height(service ? 68 : 80).padding({ left: 16, right: 16 })
       .backgroundColor(this.colors.module).margin({ top: 1, bottom: 1 })
       .borderRadius({ topLeft: service ? 4 : 16, topRight: service ? 4 : 16,
         bottomLeft: service ? 16 : 4, bottomRight: service ? 16 : 4 })
@@ -5166,6 +5757,62 @@ struct PhoneBrowser {
   }
 
   @Builder
+  syncErrorIcon(source: Resource) {
+    Image(source).width(24).height(24).fillColor(this.darkArtwork() ? '#F28B82' : '#D93025')
+      .accessibilityText('账号需要处理')
+  }
+
+  @Builder
+  syncErrorSurface(banner: boolean) {
+    // Rebuild the text and its callback together when an error is replaced
+    // without passing through NONE (for example, reauth followed by decryption).
+    ForEach([{ revision: this.account.revision, error: this.account.syncError || 0 } as SyncResolution],
+      (request: SyncResolution) => {
+        if (this.syncProblem) {
+          if (banner) { this.syncErrorBanner(this.syncProblem, request) }
+          else { this.syncErrorCard(this.syncProblem, request) }
+        }
+      }, (request: SyncResolution) => request.revision + '/' + request.error)
+  }
+
+  @Builder
+  syncErrorCard(issue: SyncIssue, request: SyncResolution) {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        this.syncErrorIcon($r('app.media.phone_account_error'))
+        Text(issue.card).layoutWeight(1).fontSize(14).fontColor(this.colors.ink).margin({ top: 2 })
+      }.width('100%').alignItems(VerticalAlign.Top)
+      Button(issue.cardButton).id('phoneSyncErrorCardAction').fontSize(14)
+        .backgroundColor(this.colors.accent).fontColor(this.colors.onSelected)
+        .onClick(() => this.resolveSyncProblem(false, request))
+    }.id('phoneSyncErrorCard').width('calc(100% - 32vp)').padding(16).margin({ top: 16 })
+      .alignItems(HorizontalAlign.End).borderRadius(16).backgroundColor(this.colors.module)
+  }
+
+  @Builder
+  syncErrorBanner(issue: SyncIssue, request: SyncResolution) {
+    Column() {
+      PhoneMessageBanner({ messageKey: 'sync-' + request.revision + '-' + request.error,
+        timeoutMs: this.topMessageTimeout(10000), dismiss: () => { this.syncMessagePending = false; } }) {
+        Row({ space: 12 }) {
+          this.syncErrorIcon(request.error === 3 ? $r('app.media.phone_key_off') : $r('app.media.phone_sync_error'))
+          Column({ space: 4 }) {
+            Text(issue.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
+            Text(issue.message).fontSize(14).fontColor(this.colors.subtle)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Button(issue.button).id('phoneSyncErrorBannerAction').fontSize(14)
+            .fontColor(this.colors.accent).backgroundColor(Color.Transparent)
+            .onClick(() => this.resolveSyncProblem(true, request))
+        }.id('phoneSyncErrorBanner').width('100%').constraintSize({ minHeight: 72 })
+          .padding({ left: 16, right: 8, top: 12, bottom: 12 }).borderRadius(16)
+          .backgroundColor(this.colors.module).shadow(ShadowStyle.OUTER_DEFAULT_XS)
+      }
+    }.topMessageBounds().align(Alignment.Top)
+      .transition(TransitionEffect.asymmetric(barTransition(-18), TransitionEffect.IDENTITY))
+      .onAppear(() => { this.syncMessageTime = Date.now(); })
+  }
+
+  @Builder
   accountPage() {
     PhonePageScroll({ endInset: this.bottomInset }) {
       Column() {
@@ -5175,7 +5822,9 @@ struct PhoneBrowser {
         if (this.account.name) {
           Text(this.account.email).fontSize(14).fontColor(this.colors.subtle).margin({ top: 2 })
         }
-        if (this.account.status !== 'active' || this.account.offerSync) {
+        if (this.syncProblem) {
+          this.syncErrorSurface(false)
+        } else if (this.account.status !== 'active' || this.account.offerSync) {
           PreferenceRow({ label: syncStatus.get(this.account.status) || '同步', summary: this.account.status === 'reauth' ?
             '重新登录' : (this.account.offerSync ? '开启同步' : ''),
             open: () => {
@@ -5743,7 +6392,7 @@ struct PhoneBrowser {
           this.nativeSwitch('passwords', '提示保存密码')
           this.nativeSwitch('autoSignIn', '自动登录', '使用已保存的凭据自动登录网站')
           PreferenceSwitch({ label: '填充密码前验证身份',
-            detail: this.passwordAuthAvailable ? '使用指纹、面容或锁屏密码验证身份' : '需要在系统中设置屏幕锁定',
+            detail: this.passwordAuthAvailable ? '验证后填充浏览器保存的密码。密码保险箱由系统验证。' : '需要在系统中设置屏幕锁定',
             isOn: this.passwordAuthEnabled, available: this.passwordAuthEditable,
             change: (on: boolean) => {
               if (!this.passwordAuthEditable) { return; }
@@ -6132,13 +6781,19 @@ struct PhoneBrowser {
       Column() {
         Refresh({refreshing:this.privateRefreshId === id}) {
         Web({ src: 'about:blank', controller: this.privatePages.get(id)!.controller, incognitoMode: true })
+          .javaScriptOnDocumentStart([{script: PRIVATE_LOGIN_SCRIPT, scriptRules: ['*']}])
           .javaScriptAccess(true).domStorageAccess(true).databaseAccess(true).fileAccess(false)
           .onTextSelectionChange((text: string) => {
             if (this.privateMode && this.activePrivate === id) { this.privateSelectionText = text; }
           })
+          .enableAutoFill(false)
+          .onContextMenuShow((event) => event ? this.privatePasswordContext(id, event) : false)
+          .onContextMenuHide(() => { if (this.activePrivate === id) { this.closePrivatePasswordMenu(); } })
           .editMenuOptions(this.privateEditMenu(id))
           .onTouch((event: TouchEvent) => {
+            if (event.type === TouchType.Up && this.activePrivate === id) { this.schedulePrivateFill(id); }
             if (event.type === TouchType.Down && event.touches.length && this.activePrivate === id) {
+              this.closePrivatePasswordMenu();
               this.privateMore = undefined;
               this.privateSelectionX = event.touches[0].windowX;
               this.privateSelectionY = event.touches[0].windowY;
@@ -6186,6 +6841,10 @@ struct PhoneBrowser {
             if (event) { this.askPrivateRepost(id, event.handler); }
           })
           .onPageBegin((event) => {
+            if (this.activePrivate === id) {
+              this.stopPrivateFill();
+              this.clearPrivateSelection();
+            }
             this.cancelPrivateRepost(id);
             if (event) { this.privateLocation(id, event.url); }
           })
@@ -6305,6 +6964,11 @@ struct PhoneBrowser {
               icons: this.icons, fetchIcon: (url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
               activate: (id: number) => this.action('select', String(id)),
               close: (id: number) => this.closeStripTab(id),
+              tabMenu: (id: number, anchor: number) => {
+                this.stripMenuAnchor = anchor;
+                this.stripMenuPrivate = this.privateMode;
+                this.stripMenuId = id;
+              },
               moveTab: (from: number, to: number) => this.moveStripTab(from, to),
               addTab: () => this.switchMode(this.privateMode), toggleModel: () => this.changeModel(!this.privateMode, 'page') })
           }.width('100%').padding({top: this.topInset})
@@ -6410,7 +7074,7 @@ struct PhoneBrowser {
     if (model.selectedText) {
       entries.push({content: '更多', action: () => { this.selectionExpanded = true; }});
     }
-    if (model.hasLoginForm && deviceInfo.sdkApiVersion >= 26) {
+    if (model.hasLoginForm) {
       entries.push({content: '自动填充', action: () => this.finishSiteDialog(model.id, 'vault')});
     }
     return entries;
@@ -6530,6 +7194,16 @@ struct PhoneBrowser {
       Row({ space: 4 }) {
         Scroll() {
           Row({ space: 8 }) {
+            if (model.hasLoginForm && !model.accounts?.length && !model.passkeys?.length) {
+              Button({type:ButtonType.Capsule}) {
+                Row({space:8}) {
+                  Image($r('app.media.phone_password_key')).width(20).height(20).fillColor(this.colors.accent)
+                  Text('选择密码…').fontSize(14).fontColor(this.colors.accent)
+                }
+              }.id('phoneChoosePasswordLabel').height(44).padding({left:14,right:16})
+                .backgroundColor(this.colors.field).focusable(false).focusOnTouch(false)
+                .onClick(() => this.acceptAccessory(model, 'choose'))
+            }
             if (model.kind === 'generatePassword') {
               Button({ type: ButtonType.Capsule }) {
                 Row({space:8}) {
@@ -6540,12 +7214,7 @@ struct PhoneBrowser {
               }.id('phoneGeneratePassword').height(48).padding({left:14,right:16})
                 .border({width:1,color:this.colors.outline}).backgroundColor(this.colors.page)
                 .focusable(false).focusOnTouch(false)
-                .onClick(() => {
-                  if (this.fillingBar?.id === model.id && this.canOfferAccessory(model) &&
-                      !this.sitePromptId && this.keyboardHeight > 0 && !this.keyboardHiding) {
-                    this.finishSiteDialog(model.id, 'generate');
-                  }
-                })
+                .onClick(() => this.acceptAccessory(model, 'generate'))
             }
             ForEach(model.rows ?? [], (row: PhoneAutofillRow, index: number) => {
               Button({type:ButtonType.Capsule}) {
@@ -6584,7 +7253,7 @@ struct PhoneBrowser {
               }.id('phoneSavedLogin' + index).height(48).padding({left:14,right:16})
                 .border({width:1,color:this.colors.outline}).backgroundColor(this.colors.page)
                 .focusable(false).focusOnTouch(false)
-                .onClick(() => this.finishSiteDialog(model.id, String(index)))
+                .onClick(() => this.acceptAccessory(model, String(index)))
             }, (_name: string, index: number) => model.id + ':' + index)
             ForEach(model.passkeys ?? [], (name: string, index: number) => {
               Button({type:ButtonType.Capsule}) {
@@ -6602,31 +7271,26 @@ struct PhoneBrowser {
               }.id('phonePasskey' + index).height(48).padding({left:14,right:16})
                 .border({width:1,color:this.colors.outline}).backgroundColor(this.colors.page)
                 .focusable(false).focusOnTouch(false)
-                .onClick(() => this.finishSiteDialog(model.id, 'passkey:' + index))
+                .onClick(() => this.acceptAccessory(model, 'passkey:' + index))
             }, (_name: string, index: number) => model.id + ':key:' + index)
           }.padding({ left: 12, right: 4 })
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
-        if (model.hasLoginForm && deviceInfo.sdkApiVersion >= 26) {
-          if (model.accounts?.length || model.passkeys?.length) {
-            Button({type:ButtonType.Circle}) {
-              Image($r('app.media.phone_password_key')).width(24).height(24).fillColor(this.colors.subtle)
-            }.id('phoneSystemVault').accessibilityText('从密码保险箱填充').width(48).height(48)
-              .backgroundColor(Color.Transparent).focusable(false).focusOnTouch(false)
-              .onClick(() => this.finishSiteDialog(model.id, 'vault'))
-          } else {
-            Button('密码保险箱', { type: ButtonType.Capsule })
-              .id('phoneSystemVault').height(44).fontSize(14)
-              .fontColor(this.colors.accent).backgroundColor(this.colors.field)
-              .focusable(false).focusOnTouch(false)
-              .onClick(() => this.finishSiteDialog(model.id, 'vault'))
-          }
+        if (model.hasLoginForm && (model.accounts?.length || model.passkeys?.length)) {
+          Button({type:ButtonType.Circle}) {
+            Image($r('app.media.phone_password_key')).width(24).height(24).fillColor(this.colors.subtle)
+          }.id('phoneChoosePassword').accessibilityText('选择密码').width(48).height(48)
+            .backgroundColor(Color.Transparent).focusable(false).focusOnTouch(false)
+            .onClick(() => this.acceptAccessory(model, 'choose'))
         }
         Button('×', { type: ButtonType.Circle }).width(44).height(44).fontSize(21)
           .id(model.kind === 'autofillBar' ? 'phoneAutofillDismiss' : 'phonePasswordDismiss')
           .accessibilityText(model.kind === 'autofillBar' ? '关闭填充建议' : '关闭密码建议')
           .fontColor(this.colors.subtle).backgroundColor(Color.Transparent)
           .focusable(false).focusOnTouch(false)
-          .onClick(() => this.finishSiteDialog(model.id, 'dismiss'))
+          .onClick(() => {
+            if (model.privateLogin) { this.acceptAccessory(model, 'dismiss'); }
+            else { this.finishSiteDialog(model.id, 'dismiss'); }
+          })
       }.id(model.kind === 'autofillBar' ? 'phoneAutofillBar' : 'phonePasswordBar')
         .width('100%').height(64).backgroundColor(this.colors.page)
         .onVisibleAreaChange([0.01], (visible: boolean) => {
@@ -6657,10 +7321,16 @@ struct PhoneBrowser {
         }.topMessageBounds()
           .align(Alignment.Top).transition(TransitionEffect.asymmetric(barTransition(-18), TransitionEffect.IDENTITY))
       }
+      if (this.syncProblem && this.syncMessagePending && this.pageVisible && !this.privateMode &&
+          !this.library && !this.tabSheet && !this.menuOpen && !this.editing && !this.finding &&
+          !this.signinStage && !this.signinSheet && !this.notificationDialog && !this.customizingHome &&
+          !this.pageFullscreen && !this.passwordNotice && !this.pageActionMessage && !this.translationPhase) {
+        this.syncErrorSurface(true)
+      }
       if (this.privateMode && this.privateMore && this.activePrivate === this.privateMore.tab &&
           !this.menuOpen && !this.library && !this.editing && !this.tabSheet) {
-        PhoneNativeSelection({ model: this.privateMore, expanded: true, copyWithText: true,
-          answer: () => this.clearPrivateSelection(),
+        PhoneNativeSelection({ model: this.privateMore, expanded: !this.privatePasswordMenu, copyWithText: true,
+          answer: (key: string) => this.answerPrivateMenu(key),
           share: (text: string) => { this.clearPrivateSelection(); this.shareSelection(text); },
           search: (text: string) => this.searchPrivateSelection(this.activePrivate, text) })
           .width(24).position({x: Math.max(0, this.privateSelectionX - 12),
@@ -6721,7 +7391,12 @@ struct PhoneBrowser {
             else { this.beginSignin(this.selectedSigninAccount().key); }
           }, secondary:() => this.endSignin(), terms:() => this.beginSignin('', true)})
       }
-      if (this.keyboardHeight > 0 && this.fillingBar && this.canOfferAccessory(this.fillingBar)) {
+      if (this.keyboardHeight > 0 && this.privateBar && this.canFillPrivate(this.privateBar.tab)) {
+        ForEach([this.privateBar], (offer: SiteDialogModel) => {
+          this.fillingAccessory(offer)
+        }, (offer: SiteDialogModel) => String(offer.id))
+      }
+      if (this.keyboardHeight > 0 && this.fillingBar && this.canOfferAccessory(this.fillingBar.tab)) {
         // ArkUI can retain the old event closures when a fresh offer replaces
         // the previous one in the same frame. Key buttons to the native request.
         ForEach([this.fillingBar], (offer: SiteDialogModel) => {
@@ -6745,6 +7420,12 @@ struct PhoneBrowser {
             } })
         }
       }, (bar: PhoneSnackbarItem) => String(bar.id))
+      if (this.stripMenuId >= 0 && this.stripMenuPrivate === this.privateMode && this.stripHeight() > 0 &&
+          !this.menuOpen && !this.tabSheet && !this.editing && !this.library) {
+        ForEach(this.tabs.filter((tab: PhoneTab) => tab.id === this.stripMenuId), (tab: PhoneTab) => {
+          this.stripContextMenu(tab)
+        }, (tab: PhoneTab) => String(tab.id))
+      }
       // Give the menu a separate target from the sign-in sheet. It must
       // cover the page and its embedded sheets without replacing the snackbar.
       Column().width(0).height(0).accessibilityLevel('no')
@@ -6775,9 +7456,63 @@ struct PhoneBrowser {
       })
   }
 
+  @Builder
+  vaultPage() {
+    Column() {
+      Row({ space: 8 }) {
+        Button('返回').id('phoneVaultBack').type(ButtonType.Capsule).backgroundColor(Color.Transparent)
+          .fontColor(this.colors.accent).onClick(() => this.returnFromVault())
+        Text('accounts.google.com').layoutWeight(1).fontSize(16).fontColor(this.colors.ink)
+      }.width('100%').height(56)
+      if (this.vaultReturnFailed) {
+        Text('系统限制了连续重启，请稍等几秒后再点返回。').fontColor(this.colors.ink).padding(12)
+      }
+      if (this.vaultLate && this.vaultPhase === 'ready') {
+        Row({space: 8}) {
+          Text('还未收到验证结果。如果页面没有响应，请重试。').fontColor(this.colors.ink).fontSize(14).layoutWeight(1)
+          Button('重试').onClick(() => this.retryVault(false))
+        }.width('100%').padding(12)
+      }
+      Stack() {
+        if (this.useNodes) {
+          WebNodeHandleWindow({phoneUi: true})
+        } else {
+          WebWindow({phoneUi: true})
+        }
+        if (this.vaultPhase !== 'ready') {
+          Column({ space: 16 }) {
+            if (this.vaultPhase === 'done') {
+              Text(this.vaultRequest.startsWith('3:') ? '密码同步已恢复' : '身份验证已完成')
+                .id('phoneVaultDone').fontSize(20).fontColor(this.colors.ink)
+            } else if (this.vaultPhase === 'signin') {
+              Text('请在 Google 网页上重新登录当前账号，然后完成身份验证。').id('phoneVaultSignin')
+                .fontSize(16).fontColor(this.colors.ink).textAlign(TextAlign.Center)
+              Button('登录 Google').id('phoneVaultSigninButton').onClick(() => this.retryVault(true))
+            } else if (this.vaultPhase === 'failed' || this.vaultLate) {
+              Text('无法打开 Google 验证页，请检查网络连接后重试。').id('phoneVaultFailed')
+                .fontSize(16).fontColor(this.colors.ink).textAlign(TextAlign.Center)
+              Button('重试').onClick(() => this.retryVault(false))
+            } else {
+              LoadingProgress().height(36).width(36).color(this.colors.accent)
+              Text('正在打开 Google 验证页…').id('phoneVaultLoading').fontSize(16).fontColor(this.colors.ink)
+            }
+            if (this.vaultPhase === 'done') {
+              Button('返回 Chromium').onClick(() => this.returnFromVault())
+            }
+          }.width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center)
+            .backgroundColor(this.colors.module).hitTestBehavior(HitTestMode.Block)
+        }
+      }.id('phoneVaultPage').width('100%').layoutWeight(1).clip(true)
+        .onAreaChange((_previous: Area, area: Area) => this.updateWindowMetrics(area))
+    }.padding({top: this.topInset, bottom: this.bottomInset}).width('100%').height(LayoutPolicy.matchParent)
+      .backgroundColor(this.colors.module)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+  }
+
   build() {
     WithTheme({ colorMode: this.themeMode(), theme: this.colors.arkTheme }) {
-      this.browserContent()
+      if (this.vaultRequest) { this.vaultPage() }
+      else { this.browserContent() }
     }
   }
 }

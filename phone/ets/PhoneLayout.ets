@@ -92,6 +92,23 @@ export function showTabClose(width: number, selected: boolean): boolean {
   return selected || width + OVERLAP >= 156;
 }
 
+// Android StripLayoutUtils switches sides after 53% overlap. Retain the
+// previous index inside the small dead band so a stationary finger can't jitter.
+export function stripDropIndex(from: number, current: number, count: number, pitch: number, dx: number): number {
+  if (pitch <= 0 || from < 0 || from >= count || !Number.isFinite(dx)) { return from; }
+  const position = from + dx / pitch;
+  const target = Math.max(Math.ceil(position - 0.53), Math.min(current, Math.floor(position + 0.53)));
+  return Math.max(0, Math.min(count - 1, target));
+}
+
+// ReorderDelegate ramps from zero to 1000 dp/s at the outer edge.
+export function stripEdgeVelocity(x: number, width: number): number {
+  const edge = Math.min(87.4, width / 2);
+  if (edge <= 18.4) { return 0; }
+  const distance = Math.min(x, width - x);
+  return Math.sign(x - width / 2) * 1000 * Math.min(1, Math.max(0, (edge - distance) / (edge - 18.4)));
+}
+
 // StripLayoutHelper animates the *effective* width. The two overlapping
 // shoulders still occupy their normal area at either end of the strip.
 export interface StripSlot {
