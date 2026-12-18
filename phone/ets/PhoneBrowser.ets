@@ -4584,8 +4584,15 @@ struct PhoneBrowser {
     if (this.hubPrivate === incognito && this.groupsPane === groups) { return; }
     this.resetTabMotion();
     if (incognito) { this.clearSnackbars('tabs'); }
-    this.hubPrivate = incognito;
-    this.groupsPane = groups;
+    if (this.groupsPane !== groups) {
+      // Change both flags in one frame, including direct incognito ↔ groups switches.
+      this.getUIContext().animateTo({ curve: settingsPageSpring }, () => {
+        this.hubPrivate = incognito;
+        this.groupsPane = groups;
+      });
+    } else {
+      this.hubPrivate = incognito;
+    }
     this.groupId = '';
     this.tabQuery = '';
     this.chosenTabs = [];
@@ -4814,7 +4821,9 @@ struct PhoneBrowser {
           }.width(40).height(40).borderRadius(12).padding(0).backgroundColor(this.colors.selected)
             .accessibilityText('新建标签页').onClick(() => this.switchMode(this.hubPrivate))
           Blank()
-          PhoneActionButton({ source: $r('app.media.phone_more'), label: '标签页菜单', activate: () => this.openMenu() })
+          if (!this.groupsPane) {
+            PhoneActionButton({ source: $r('app.media.phone_more'), label: '标签页菜单', activate: () => this.openMenu() })
+          }
         }
       }.width('100%').height(56).padding({ left: 16, right: 0 })
       if (!this.choosingTabs) {
@@ -4849,29 +4858,37 @@ struct PhoneBrowser {
       }.height(56 + this.topInset).width('100%').padding({top:this.topInset})
         .backgroundColor(this.colors.toolbar)
         .opacity(this.hubFlying && this.flightTab ? this.hubOpacity : 1)
-      Column() {
-        if (!this.choosingTabs && !this.groupsPane) {
-          TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
-            .placeholderColor(this.colors.subtle).fontColor(this.colors.ink).height(40)
-            .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor(this.colors.field)
-            .onChange((query: string) => { this.tabQuery = query; })
-            .margin({ top: 8, bottom: 8 })
-            .width('calc(100% - 32vp)')
+      Stack({alignContent:Alignment.TopStart}) {
+        if (this.groupsPane) {
+          Column() { this.hubList(true) }
+            .width('100%').height('100%').backgroundColor(this.colors.toolbar).zIndex(1)
+            .transition(TransitionEffect.translate({x:'100%'}))
+        } else {
+          Column() {
+            if (!this.choosingTabs) {
+              TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
+                .placeholderColor(this.colors.subtle).fontColor(this.colors.ink).height(40)
+                .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor(this.colors.field)
+                .onChange((query: string) => { this.tabQuery = query; })
+                .margin({ top: 8, bottom: 8 })
+                .width('calc(100% - 32vp)')
+            }
+            Column() {
+              PhonePaneMotion({route:this.hubPrivate ? 'hub/regular/private' : 'hub/regular'}) {
+                this.hubList(false)
+              }
+            }.width('100%').layoutWeight(1).clip(true)
+          }.width('100%').height('100%').transition(TransitionEffect.translate({x:'-20%'}))
         }
-        Column() {
-          PhonePaneMotion({route:this.groupsPane ? 'hub/regular/private/groups' : this.hubPrivate ? 'hub/regular/private' : 'hub/regular'}) {
-            this.hubList()
-          }
-        }.width('100%').layoutWeight(1).clip(true)
-      }.layoutWeight(1).width('100%').backgroundColor(this.colors.toolbar)
+      }.layoutWeight(1).width('100%').clip(true).backgroundColor(this.colors.toolbar)
     }.height('100%').width('100%')
       .opacity(this.largeScreen || this.hubFlying && this.flightTab ? 1 : this.hubOpacity)
       .translate({y: this.largeScreen ? (1 - this.hubOpacity) * this.windowHeight : 0})
   }
 
   @Builder
-  hubList() {
-      if (this.groupsPane && !this.choosingTabs) {
+  hubList(groups: boolean) {
+      if (groups) {
         PhoneEdgeStretch({ scroller: this.groupsScroller }) {
           List({ scroller: this.groupsScroller, space: 4 }) {
             ForEach(this.shownTabs().filter((tab: PhoneTab) => !!tab.group), (tab: PhoneTab) => {

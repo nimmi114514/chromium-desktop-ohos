@@ -7193,15 +7193,18 @@
  }
 
  void DownloadBubbleUIController::OnOfflineItemRemoved(const ContentId& id) {
-@@ -205,6 +218,12 @@
+@@ -205,6 +218,15 @@
                    !IsItemInProgress(item));
    if (model.IsDangerous()) {
      RecordDangerousDownloadShownToUser(item);
 +  }
-+  if (may_show_details && !model.IsDangerous() && !item->IsInsecure() &&
-+      item->GetState() == download::DownloadItem::COMPLETE &&
-+      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
-+    // The profile observer handles real completions, including background ones.
++  if (may_show_details &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
++      (item->GetState() == download::DownloadItem::CANCELLED ||
++       (item->GetState() == download::DownloadItem::COMPLETE &&
++        !model.IsDangerous() && !item->IsInsecure()))) {
++    // Android removes cancelled items silently. ArkUI handles completed files.
++    // Keep the controller update below so the progress indicator is cleared.
 +    may_show_details = false;
    }
    display_controller_->OnUpdatedItem(is_done, may_show_details);

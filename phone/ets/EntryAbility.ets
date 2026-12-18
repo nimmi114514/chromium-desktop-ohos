@@ -11,7 +11,12 @@ export default class EntryAbility extends WebAbility {
     const request = consumeVaultRequest(this.context.cacheDir, typeof token === 'string' ? token : '');
     AppStorage.setOrCreate('phoneVaultRequest', request);
     super.onCreate(want, launchParam);
+    // Reset a mission label retained from a previous version after an upgrade.
+    super.setWindowTitle('Chromium');
   }
+
+  // One phone mission hosts all tabs. Keep document titles inside the browser.
+  setWindowTitle(_title: string): void {}
 
   protected usesMeasuredSurfaceBounds(): boolean {
     return true;
