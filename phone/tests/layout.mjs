@@ -116,6 +116,24 @@ test('window width controls strip, overview and settings independently', () => {
   }
 });
 
+test('overview uses the measured bottom toolbar boundary including gesture space exactly once', () => {
+  const host = { x: 4, y: 39, width: 346, height: 743 };
+  const page = layout.tabPageBounds(host, 698.25, 56, 28, true, true);
+  assert.deepEqual(page, { x: 4, y: 39, width: 346, height: 659.25, bottomControls: 83.75 });
+  assert.equal(page.y + page.height + page.bottomControls, host.y + host.height);
+  assert.equal(layout.tabPageBounds(host, 39, 56, 28, true, true), undefined);
+});
+
+test('switching between home and web in the grid targets the selected toolbar edge', () => {
+  const host = { x: 0, y: 0, width: 360, height: 800 };
+  const home = layout.tabPageBounds(host, 0, 56, 24, false, false);
+  const web = layout.tabPageBounds(host, 720, 56, 24, true, true);
+  assert.deepEqual(home, { ...host, y: 56, height: 744, bottomControls: 0 });
+  assert.deepEqual(web, { ...host, height: 720, bottomControls: 80 });
+  assert.deepEqual(layout.tabPageBounds(host, 0, 56, 24, false, true), web);
+  assert.deepEqual(layout.tabPageBounds(host, 720, 56, 24, true, false), home);
+});
+
 test('overview waits for the last row to scroll into the grid before shrinking', () => {
   const before = { x: 577, y: 2054, width: 441, height: 519 };
   const after = { ...before, y: 1776 };

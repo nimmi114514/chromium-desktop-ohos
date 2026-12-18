@@ -93,6 +93,10 @@
       "value": "分享链接"
     },
     {
+      "name": "phone_background_tab_opened",
+      "value": "标签页已在后台打开。"
+    },
+    {
       "name": "phone_context_private_tab",
       "value": "在无痕式标签页中打开"
     },

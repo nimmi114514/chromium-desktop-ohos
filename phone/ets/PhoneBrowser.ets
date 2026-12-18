@@ -22,7 +22,7 @@ import notificationManager from '@ohos.notificationManager';
 import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlpha, homeSearchWidth, homeSideInset,
   homeTileEdge, internalAddressLabel, nativeAddress, nativePageInset, nativeTabScene, settingsAddressPage,
   SELECTION_MENU_GAP, SelectionMenuPlacement, selectionMenuPlacement, showStrip, splitSettings, sameTabBounds,
-  TabBounds, tabColumns, tabletDisplay, tabTargetVisible,
+  TabBounds, tabColumns, tabletDisplay, TabPageBounds, tabPageBounds, tabTargetVisible,
   TabletToolbar, tabletToolbar, tabletLocation, twoColumnFeed } from './PhoneLayout';
 import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
@@ -223,6 +223,7 @@ interface BrowserState extends PhoneSiteDetails {
   pendingClosedTabs?: ClosedHubTab[];
   emptyOverview?: boolean;
   privateLink?: string;
+  backgroundTabFrom?: number;
   signinWebTab?: number;
   navigationTab?: number;
   fullscreenTab?: number;
@@ -230,6 +231,7 @@ interface BrowserState extends PhoneSiteDetails {
   fullscreenOrigin?: string;
   showStartPage?: boolean;
   startupContentReady?: boolean;
+  restorePreviewKey?: string;
   previewReady?: boolean;
   webDocument?: boolean;
   loadProgress?: number;
@@ -512,6 +514,8 @@ struct PhoneBrowser {
   @LocalStorageLink('startUri') launchUri: string = '';
   @StorageLink('phoneRegularLaunchSurface') lastRegularSurface: string = 'home';
   @State private restoringWebPage: boolean = false;
+  @State private restorePreviewKey: string = '';
+  private restoreTimer: number = -1;
   @StorageLink('phoneLastSearchEngine') lastSearchEngine: string = '';
   @StorageLink('phoneLastHomeProvider') lastHomeProvider: string = '';
   @StorageLink('phoneBackdrop') savedBackdrop: string = '';
@@ -844,7 +848,7 @@ struct PhoneBrowser {
   @State homePreviews: HomeTabPreview[] = [];
   private hubImageUrl: string = '';
   @State hubBounds: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
-  @State flightPage: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
+  @State flightPage: TabPageBounds = { x: 0, y: 0, width: 1, height: 1, bottomControls: 0 };
   @State hubFlying: boolean = false;
   @State hubOpacity: number = 1;
   @State hubCornerFraction: number = 0;
@@ -1009,6 +1013,17 @@ struct PhoneBrowser {
         this.showNextSiteDialog();
         return;
       }
+      if (state.backgroundTabFrom !== undefined) {
+        if (this.pageVisible && !this.privateMode && !this.tabSheet && !this.library &&
+            state.backgroundTabFrom === this.activeId) {
+          this.getUIContext().getPromptAction().showToast({
+            message: $r('app.string.phone_background_tab_opened'),
+            duration: 2000,
+            bottom: this.toolbarAtBottom() ? 56 + 16 : 64
+          });
+        }
+        return;
+      }
       if (state.privateLink !== undefined) {
         if (this.pageVisible && !this.privateMode && state.shareTab === this.activeId && /^https?:\/\//i.test(state.privateLink)) {
           this.switchMode(true);
@@ -1081,6 +1096,12 @@ struct PhoneBrowser {
         return;
       }
       if (state.navigationTab !== undefined) {
+        // Do not replay an expired preview when returning from private mode.
+        const regular = this.regularState;
+        if (regular && regular.tabs[regular.active]?.id === state.navigationTab) {
+          regular.restorePreviewKey = state.restorePreviewKey;
+          regular.startupContentReady = state.startupContentReady;
+        }
         if (!this.privateMode && this.activeId === state.navigationTab) { this.updateNavigation(state); }
         return;
       }
@@ -1350,7 +1371,7 @@ struct PhoneBrowser {
         if (origin?.previewKey && origin.previewKey === state.previewKey && state.jpeg && state.previewWidth && state.previewHeight) {
           const width = state.previewWidth;
           const height = state.previewHeight;
-          this.previews.set(origin.id, { url: origin.url, source: 'data:image/jpeg;base64,' + state.jpeg, aspect: width / height });
+          this.previews.set(origin.id, { key: origin.previewKey, url: origin.url, source: 'data:image/jpeg;base64,' + state.jpeg, aspect: width / height });
           const key = origin.previewKey;
           new util.Base64Helper().decode(state.jpeg).then((bytes: Uint8Array) => {
             this.previewCache?.save(key, width, height, bytes.buffer as ArrayBuffer);
@@ -1394,7 +1415,6 @@ struct PhoneBrowser {
       const focusOnRestore = this.awaitingRestore && state.regularModelReady && this.editing;
       if (this.awaitingRestore && state.regularModelReady) {
         this.awaitingRestore = false;
-        this.restoringWebPage = !state.emptyOverview && !(state.showStartPage ?? this.showStartPage);
         this.maybeOfferNotifications();
       }
       if (!this.privateMode && !this.awaitingRestore) { this.presentRegular(state); }
@@ -1423,7 +1443,7 @@ struct PhoneBrowser {
     this.desktopSite = !!state.desktopSite;
     if (state.emptyOverview) {
       this.setPageFullscreen(false);
-      this.restoringWebPage = false;
+      this.updateRestorePreview('');
       if (this.lastRegularSurface !== 'hub') { this.lastRegularSurface = 'hub'; }
       if (!this.emptyRegularHub) {
         this.resetTabMotion();
@@ -1509,11 +1529,35 @@ struct PhoneBrowser {
       const surface = this.showStartPage ? 'home' : 'web';
       if (this.lastRegularSurface !== surface) { this.lastRegularSurface = surface; }
     }
-    if (this.showStartPage || state.startupContentReady) { this.restoringWebPage = false; }
     this.loading = !!state.loading;
     this.loadProgress = state.loadProgress ?? -1;
     const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
+    const restore = !this.showStartPage && !state.startupContentReady && !this.privateMode &&
+      !this.signinStage && !this.pageFullscreen && !!tab?.previewKey &&
+      tab.previewKey === state.restorePreviewKey && /^https?:\/\//i.test(tab.url);
+    this.updateRestorePreview(restore ? state.restorePreviewKey! : '');
     if (tab?.previewKey && (state.previewReady || this.isStart(tab.url))) { this.scheduleTabPreview(tab); }
+  }
+
+  private updateRestorePreview(key: string): void {
+    // A late progress notification must not reopen a dismissed or timed-out
+    // preview. Only a different tab/URL or a new restore gets another window.
+    if (this.restorePreviewKey === key && (key || !this.restoringWebPage)) { return; }
+    clearTimeout(this.restoreTimer);
+    this.restorePreviewKey = key;
+    this.restoringWebPage = !!key;
+    if (key) {
+      this.restoreTimer = setTimeout(() => {
+        if (this.restorePreviewKey === key) { this.restoringWebPage = false; }
+      }, 4000);
+    }
+  }
+
+  private restoreImage(): TabPreview | undefined {
+    const tab = this.regularTabs.find((candidate: PhoneTab) => candidate.id === this.activeId);
+    if (!this.restorePreviewKey || tab?.previewKey !== this.restorePreviewKey ||
+        tab.url !== this.currentUrl || this.privateMode) { return undefined; }
+    return this.cardPreview(tab);
   }
 
   private invalidateHomePreviews(): void {
@@ -2023,6 +2067,7 @@ struct PhoneBrowser {
     this.clearSnackbars();
     clearTimeout(this.bookmarkTimer);
     clearTimeout(this.previewTimer);
+    clearTimeout(this.restoreTimer);
     this.dismissSiteDialogs();
     this.dismissPageAction();
     this.pageVisible = false;
@@ -2268,24 +2313,19 @@ struct PhoneBrowser {
     this.flightTab = undefined;
   }
 
-  private pageBounds(bottom: boolean = this.toolbarAtBottom()): TabBounds | undefined {
+  private pageBounds(bottom: boolean = this.toolbarAtBottom()): TabPageBounds | undefined {
     const ui = this.getUIContext();
     try {
       const nodes = ui.getComponentUtils();
       const root = nodes.getRectangleById('phoneTabScene');
       const host = nodes.getRectangleById('phoneViewportHost');
       const toolbar = nodes.getRectangleById('phoneBrowserToolbar');
-      const x = ui.px2vp(host.windowOffset.x - root.windowOffset.x);
-      const top = ui.px2vp(host.windowOffset.y - root.windowOffset.y);
-      const end = top + ui.px2vp(host.size.height);
-      const barHeight = ui.px2vp(toolbar.size.height);
-      const barY = ui.px2vp(toolbar.windowOffset.y - root.windowOffset.y);
-      const sameEdge = bottom === this.toolbarAtBottom();
-      const y = bottom ? top : (sameEdge ? barY + barHeight : top + barHeight);
-      // With a top toolbar the web surface extends behind the system gesture bar.
-      const bottomY = bottom ? (sameEdge ? barY : end - this.bottomInset - barHeight) : end;
-      if (host.size.width <= 0 || barHeight <= 0 || bottomY <= y) { return undefined; }
-      return { x, y, width: ui.px2vp(host.size.width), height: bottomY - y };
+      return tabPageBounds({
+        x: ui.px2vp(host.windowOffset.x - root.windowOffset.x),
+        y: ui.px2vp(host.windowOffset.y - root.windowOffset.y),
+        width: ui.px2vp(host.size.width), height: ui.px2vp(host.size.height)
+      }, ui.px2vp(toolbar.windowOffset.y - root.windowOffset.y), ui.px2vp(toolbar.size.height),
+        this.bottomInset, this.toolbarAtBottom(), bottom);
     } catch (_) { return undefined; }
   }
 
@@ -2309,7 +2349,7 @@ struct PhoneBrowser {
     } catch (_) { return undefined; }
   }
 
-  private animateTab(entering: boolean, page?: TabBounds, tile?: TabBounds): void {
+  private animateTab(entering: boolean, page?: TabPageBounds, tile?: TabBounds): void {
     const run = ++this.hubRun;
     const ui = this.getUIContext();
     const tab = this.flightTab;
@@ -2722,8 +2762,27 @@ struct PhoneBrowser {
     }
   }
 
-  private tabletHasSiteControls(): boolean {
+  private hasSiteControls(): boolean {
     return !this.privateMode && !this.showStartPage && /^https?:/i.test(this.currentUrl);
+  }
+
+  @Builder
+  addressStatus() {
+    Button({ type: ButtonType.Circle }) {
+      if (this.largeScreen) {
+        this.tabletStatusIcon()
+      } else if (this.hasSiteControls()) {
+        this.icon(() => $r('app.media.phone_tune'), 18)
+      } else {
+        this.icon(() => this.privateMode ? $r('app.media.phone_menu_incognito') : $r('app.media.phone_search'), 18)
+      }
+    }.id('phoneAddressStatus').width(this.largeScreen ? 48 : 40).height(this.largeScreen ? 48 : 40)
+      .padding({ left: this.largeScreen ? 0 : 4 }).backgroundColor(Color.Transparent)
+      .accessibilityText(this.hasSiteControls() ? '网站控件' : '编辑网址')
+      .onClick(() => {
+        if (this.hasSiteControls()) { this.openSiteControls(); }
+        else { this.editAddress(); }
+      })
   }
 
   @Builder
@@ -2734,14 +2793,7 @@ struct PhoneBrowser {
       Row().width('100%').height(40).borderRadius(24).backgroundColor((this.colors.field))
         .hitTestBehavior(HitTestMode.None)
       Row() {
-        Button({type:ButtonType.Circle}) {
-          this.tabletStatusIcon()
-        }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText(this.tabletHasSiteControls() ? '网站控件' : '编辑网址')
-          .onClick(() => {
-            if (this.tabletHasSiteControls()) { this.openSiteControls(); }
-            else { this.editAddress(); }
-          })
+        this.addressStatus()
         Button({type:ButtonType.Normal}) {
           Text() {
             if (this.showStartPage || !this.currentUrl) {
@@ -2794,15 +2846,16 @@ struct PhoneBrowser {
       if (this.largeScreen) {
         this.tabletAddress()
       } else if (!this.showStartPage || this.privateMode) {
-        Button({ type: ButtonType.Capsule }) {
-          Row({ space: 9 }) {
-            this.icon(() => this.currentUrl ? $r('app.media.phone_tune') : $r('app.media.phone_search'), 18)
+        Row() {
+          this.addressStatus()
+          Button({ type: ButtonType.Normal }) {
             Text(this.currentUrl ? this.host(this.currentUrl) : '搜索或输入网址').fontSize(16)
-              .fontColor((this.colors.ink)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-          }.width('100%')
-        }.height(40).layoutWeight(1).padding({ left: 13, right: 12 })
-          .backgroundColor((this.colors.field)).accessibilityText('地址栏').onClick(() => this.editAddress())
+              .fontColor(this.colors.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%').textAlign(TextAlign.Start)
+          }.height(40).layoutWeight(1).padding({ right: 12 }).backgroundColor(Color.Transparent)
+            .accessibilityText('地址栏').onClick(() => this.editAddress())
+        }.height(40).layoutWeight(1).borderRadius(20).clip(true)
+          .backgroundColor(this.colors.field)
           .bindContextMenu(this.addressPositionMenu(), ResponseType.LongPress)
       } else {
         Blank().layoutWeight(1)
@@ -4507,7 +4560,7 @@ struct PhoneBrowser {
   private cardPreview(tab: PhoneTab): TabPreview | undefined {
     if (this.hubPrivate) { return undefined; }
     const preview = this.previews.get(tab.id);
-    if (preview?.url === tab.url) { return preview; }
+    if (preview?.url === tab.url && preview.key === tab.previewKey) { return preview; }
     const saved = tab.previewKey ? this.savedPreviews.get(tab.previewKey) : undefined;
     return saved ? { key: tab.previewKey, url: tab.url, source: saved.source, aspect: saved.aspect } : undefined;
   }
@@ -4761,6 +4814,7 @@ struct PhoneBrowser {
         .backgroundColor(this.isStart(tab.url) ? this.colors.ntp : this.colors.page)
     }.id('phoneTabCard' + tab.id).width('100%').padding({ left: 4, right: 4, bottom: 4 }).borderRadius(24)
       .backgroundColor(tab.id === this.hubActive() ? this.colors.selected : this.colors.card)
+      .opacity(this.animatingBottomToolbar() && this.flightTab?.id === tab.id ? this.hubOpacity : 1)
       .onClick(() => {
         if (this.choosingTabs) { this.toggleTab(tab.id); } else { this.hubCommand({ command: 'select', ids: [tab.id] }); }
       })
@@ -4859,7 +4913,9 @@ struct PhoneBrowser {
       }
       }.height(56 + this.topInset).width('100%').padding({top:this.topInset})
         .backgroundColor(this.colors.toolbar)
-        .opacity(this.hubFlying && this.flightTab ? this.hubOpacity : 1)
+        // Only a top toolbar can cross-fade into the hub header. On bottom
+        // layouts a transparent header would reveal a second copy of the page.
+        .opacity(this.hubFlying && this.flightTab && !this.flightPage.bottomControls ? this.hubOpacity : 1)
       if (!this.choosingTabs) {
         Row() {
           TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
@@ -5166,7 +5222,7 @@ struct PhoneBrowser {
             }
             if (!this.privateMode) {
             this.menuItem($r('app.media.phone_history_delete'), '删除浏览数据', () => this.openClearBrowsingData())
-            if (/^https?:/.test(this.currentUrl)) {
+            if (this.hasSiteControls()) {
               this.menuItem($r('app.media.phone_tune'), '网站控件', () => this.openSiteControls())
             }
             }
@@ -7204,6 +7260,10 @@ struct PhoneBrowser {
     }, (id: number) => String(id))
   }
 
+  private animatingBottomToolbar(): boolean {
+    return this.hubFlying && !!this.flightTab && this.flightPage.bottomControls > 0;
+  }
+
   @Builder
   browserScene() {
     Stack({ alignContent: Alignment.Top }) {
@@ -7221,12 +7281,23 @@ struct PhoneBrowser {
         }, (tab: PhoneTab) => String(this.privateMode) + ':' + tab.id + ':' + tab.url)
         if (this.showStartPage) {
           if (this.privateMode) { this.privateStartPage() } else { this.startPage() }
-        } else if (this.restoringWebPage && !this.privateMode && !this.signinStage) {
+        } else if (this.restoringWebPage && !this.privateMode && !this.signinStage &&
+            !this.pageFullscreen && !this.nativeScene()) {
           Column() {
-            LoadingProgress().width(32).height(32).color(this.colors.accent)
-              .accessibilityText('正在恢复标签页')
-          }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-            .backgroundColor(this.colors.toolbar).hitTestBehavior(HitTestMode.None)
+            Stack() {
+              if (this.restoreImage()) {
+                this.cachedTabImage(this.restoreImage()!)
+              } else {
+                LoadingProgress().width(32).height(32).color(this.colors.accent)
+              }
+            }.id('phoneRestorePreview').width('100%').layoutWeight(1).clip(true)
+              .backgroundColor(this.colors.page).accessibilityText('正在恢复标签页')
+              // Never send a tap on a static preview to the page behind it.
+              .hitTestBehavior(HitTestMode.Block).onClick(() => { this.restoringWebPage = false; })
+          }.width('100%').height('100%').padding({
+            top: this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
+            bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0
+          })
         }
       }.id('phoneTabSurface').width('100%').height('100%')
         .translate({ x: this.toolbarDragX * 0.72, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
@@ -7262,7 +7333,7 @@ struct PhoneBrowser {
         } else if (this.finding) {
           Column() { this.findToolbar() }.width('100%').padding({top:this.toolbarTop()})
             .backgroundColor(this.colors.toolbar).transition(barTransition(-8))
-        } else {
+        } else if (!this.animatingBottomToolbar()) {
           // Keep the system inset and toolbar on one surface when a narrow window hides the tab strip.
           Column() { this.browserToolbar() }.width('100%')
             .padding({ top: this.toolbarAtBottom() ? 0 : this.toolbarTop(), bottom: this.toolbarAtBottom() ? this.bottomInset : 0 })
@@ -7308,6 +7379,23 @@ struct PhoneBrowser {
         if (this.groupId) { this.groupDialog() }
       }
       if (this.hubFlying && this.flightTab) {
+        // Mirror Android's ShrinkExpandHubLayoutAnimatorProvider. The bar
+        // stays on the window edge and scales independently of the page crop.
+        if (this.flightPage.bottomControls > 0) {
+          Stack({alignContent:Alignment.Top}) {
+            Column().width('100%').height('100%').backgroundColor(this.colors.toolbar)
+              .scale({ x: 1, y: 1 - this.hubOpacity, centerY: '100%' })
+            // Keep the controls at their normal size. Never show the previous
+            // tab's address while the new page is being selected.
+            if (this.flightTab.id === this.activeId && this.toolbarAtBottom()) {
+              Column() { this.browserToolbar() }.width('100%')
+                .translate({ y: this.flightPage.bottomControls * this.hubOpacity })
+                .opacity(1 - this.hubOpacity)
+            }
+          }.width('100%').height(this.flightPage.bottomControls).clip(true)
+            .position({ left: 0, bottom: 0 })
+            .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        }
         Stack({alignContent:Alignment.TopStart}) {
           Stack({alignContent:Alignment.TopStart}) {
             if (this.flightPreview) { this.cachedTabImage(this.flightPreview) }

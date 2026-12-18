@@ -527,7 +527,7 @@
 
  using namespace ohos::adapter;
 
-@@ -53,6 +298,4686 @@
+@@ -53,6 +298,4736 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -1459,6 +1459,8 @@
 +  state.Set("fullscreenOrigin", base::UTF16ToUTF8(label));
 +}
 +
++std::string PhoneRestorePreviewKey(content::WebContents* contents, bool finished);
++
 +// An ordinary link also starts life with an empty document. Only an explicit
 +// NTP entry should display the start page.
 +void SetPhoneNavigationState(content::WebContents* contents, base::DictValue& state) {
@@ -1468,9 +1470,13 @@
 +  const auto* entry = pending ? pending : contents->GetController().GetLastCommittedEntry();
 +  if (entry && !entry->IsInitialEntry())
 +    state.Set("showStartPage", PhoneStartPage(entry->GetVirtualURL()) || PhoneStartPage(entry->GetURL()));
-+  state.Set("previewReady", contents->CompletedFirstVisuallyNonEmptyPaint());
-+  state.Set("startupContentReady", contents->CompletedFirstVisuallyNonEmptyPaint() || (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
-+       !contents->GetController().GetLastCommittedEntry()->IsInitialEntry()));
++  const bool painted = contents->CompletedFirstVisuallyNonEmptyPaint();
++  const bool ready = painted || contents->GetPrimaryMainFrame()->IsErrorDocument() ||
++      (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
++       !contents->GetController().GetLastCommittedEntry()->IsInitialEntry());
++  state.Set("previewReady", painted);
++  state.Set("startupContentReady", ready);
++  state.Set("restorePreviewKey", PhoneRestorePreviewKey(contents, ready));
 +  state.Set("loading", contents->IsLoading());
 +  state.Set("loadProgress", contents->ShouldShowLoadingUI() ? contents->GetLoadProgress() : -1.0);
 +}
@@ -1528,6 +1534,12 @@
 +    state.Set("fullscreenTab", tab_id_);
 +    SetPhoneFullscreenState(web_contents(), entered, state);
 +    SendPhoneMessage(widget_, std::move(state));
++  }
++  void DidRedirectNavigation(content::NavigationHandle* handle) override {
++    if (handle->IsInPrimaryMainFrame()) {
++      PhoneRestorePreviewKey(web_contents(), /*finished=*/true);
++      PublishNavigation();
++    }
 +  }
 +  void DidStartLoading() override { PublishNavigation(); }
 +  void DidStopLoading() override { PublishNavigation(); }
@@ -2916,11 +2928,15 @@
 +
 +// Runtime tab handles change on restore. Keep the thumbnail identity on the
 +// logical tab across both session restores and a discarded WebContents.
++std::string PhonePreviewKey(tabs::TabInterface* tab);
++
 +struct PhonePreviewId : base::SupportsUserData::Data {
 +  static inline const char kKey = 0;
 +  explicit PhonePreviewId(tabs::TabInterface* tab)
 +      : discard(tab->RegisterWillDiscardContents(base::BindRepeating(
-+            [](tabs::TabInterface*, content::WebContents* old_contents, content::WebContents* replacement) {
++            [](tabs::TabInterface* tab, content::WebContents* old_contents, content::WebContents* replacement) {
++              auto* id = static_cast<PhonePreviewId*>(old_contents->GetUserData(&kKey));
++              id->restore_key = PhonePreviewKey(tab);
 +              replacement->SetUserData(&kKey, old_contents->TakeUserData(&kKey));
 +            }))) {}
 +  static PhonePreviewId* Get(tabs::TabInterface* tab) {
@@ -2930,6 +2946,7 @@
 +    return static_cast<PhonePreviewId*>(contents->GetUserData(&kKey));
 +  }
 +  base::Token token = base::Token::CreateRandom();
++  std::string restore_key;
 +  base::CallbackListSubscription discard;
 +};
 +
@@ -2944,6 +2961,21 @@
 +  return PhonePreviewId::Get(tab)->token.ToString() + "-" +
 +         base::HexEncode(crypto::hash::Sha256(PhoneStartPage(url) ? "newtab" : url.spec()));
 +}
++
++// A stored image may stand in only for the exact tab and URL that was
++// restored or discarded. A normal reload never enables this path.
++std::string PhoneRestorePreviewKey(content::WebContents* contents, bool finished) {
++  auto* id = static_cast<PhonePreviewId*>(contents->GetUserData(&PhonePreviewId::kKey));
++  if (!id || id->restore_key.empty())
++    return {};
++  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  if (finished || !tab || !contents->GetVisibleURL().SchemeIsHTTPOrHTTPS() ||
++      id->restore_key != PhonePreviewKey(tab)) {
++    id->restore_key.clear();
++  }
++  return id->restore_key;
++}
++
 +std::unique_ptr<base::Pickle> SnapshotPhoneTabs(BrowserWindowInterface* browser) {
 +  auto* tabs = browser->GetTabStripModel();
 +  auto checkpoint = std::make_unique<base::Pickle>();
@@ -3078,8 +3110,12 @@
 +          data.extra_data, false, std::nullopt);
 +    }
 +    if (!tab) return false;
-+    if (auto token = base::Token::FromString(entry->preview_id); token && !token->is_zero())
-+      PhonePreviewId::Get(tabs->GetTabAtIndex(tabs->GetIndexOfWebContents(tab)))->token = *token;
++    if (auto token = base::Token::FromString(entry->preview_id); token && !token->is_zero()) {
++      auto* restored_tab = tabs->GetTabAtIndex(tabs->GetIndexOfWebContents(tab));
++      auto* id = PhonePreviewId::Get(restored_tab);
++      id->token = *token;
++      id->restore_key = PhonePreviewKey(restored_tab);
++    }
 +    restored.push_back(tab);
 +    if (!entry->group.empty() && !entry->tab.pinned) titles[entry->group] = entry->title;
 +  }
@@ -5036,6 +5072,20 @@
 +    PhoneAccount::For(window->GetProfile(), PhoneWidget(window)).OfferPasskeyUnlock();
 +}
 +
++void NotifyPhoneBackgroundTabOpened(BrowserWindowInterface* browser,
++                                    content::WebContents* opened) {
++  auto* model = browser->GetTabStripModel();
++  auto* active = model->GetActiveTab();
++  if (!active || !opened || model->GetActiveWebContents() == opened ||
++      model->GetIndexOfWebContents(opened) < 0) {
++    return;
++  }
++  if (const int widget = PhoneWidget(browser)) {
++    SendPhoneMessage(widget, base::DictValue().Set(
++        "backgroundTabFrom", static_cast<int>(active->GetHandle().raw_value())));
++  }
++}
++
 +void DispatchPhoneContextLink(content::WebContents* contents, const GURL& url, bool in_private) {
 +  auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
 +  if (!tab || !tab->IsActivated() || !url.SchemeIsHTTPOrHTTPS())
@@ -5323,7 +5373,20 @@
  
  #include <algorithm>
  #include <memory>
-@@ -842,6 +846,16 @@
+@@ -283,6 +287,12 @@
+ BrowserViewTabbedLayoutImpl::SeparatorInfo
+ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+   SeparatorInfo info;
++#if BUILDFLAG(IS_OHOS)
++  // ArkUI owns the toolbar. A desktop separator would stay above the
++  // web viewport even when the phone toolbar moves to the bottom.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return info;
++#endif
+
+   const bool has_side_panel = layout_data_->horizontal_layout.has_side_panel();
+   const bool is_force_to_top =
+@@ -842,6 +852,16 @@
    }
  
    BrowserLayoutParams params = layout_data_->revised_params;
@@ -5340,7 +5403,7 @@
    bool needs_exclusion = true;
    const HorizontalLayout& horizontal_layout = layout_data_->horizontal_layout;
  
-@@ -1594,6 +1608,12 @@
+@@ -1594,6 +1614,12 @@
  
  void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      const BrowserLayoutParams& params) {
@@ -6044,7 +6107,7 @@
      if (navigation_handle->IsInPrimaryMainFrame()) {
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_browser.h
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,28 @@
 +#ifndef CHROME_BROWSER_UI_OHOS_PHONE_BROWSER_H_
 +#define CHROME_BROWSER_UI_OHOS_PHONE_BROWSER_H_
 +
@@ -6059,6 +6122,8 @@
 +namespace chrome {
 +int ShowPhoneSiteDialog(content::WebContents* contents, base::DictValue model,
 +                        base::OnceCallback<void(const std::string&)> answer);
++void NotifyPhoneBackgroundTabOpened(BrowserWindowInterface* browser,
++                                    content::WebContents* opened);
 +void DispatchPhoneContextLink(content::WebContents* contents, const GURL& url, bool in_private);
 +void ClosePhoneSiteDialog(content::WebContents* contents, int id);
 +void UpdatePhoneSiteDialog(content::WebContents* contents, int id,
@@ -6159,16 +6224,19 @@
  
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,11 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/ui/navigator/browser_navigator.h"
 +
 +#include "base/command_line.h"
++#if BUILDFLAG(IS_OHOS)
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#endif
  
  #include <algorithm>
  #include <memory>
-@@ -781,6 +783,13 @@
+@@ -781,6 +786,13 @@
    }
  #endif
  
@@ -6182,6 +6250,21 @@
    if (!AdjustNavigateParamsForURL(params)) {
      return nullptr;
    }
+@@ -1095,6 +1107,14 @@
+     params->browser->GetTabStripModel()->AddTab(
+         std::move(tab_to_insert), params->tabstrip_index, params->transition,
+         params->tabstrip_add_types, group);
++#if BUILDFLAG(IS_OHOS)
++    if (params->started_from_context_menu &&
++        params->disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      chrome::NotifyPhoneBackgroundTabOpened(params->browser,
++                                            contents_to_navigate_or_insert);
++    }
++#endif
+
+     // For NEW_SPLIT_VIEW, pair the new tab with the active tab. The
+     // "already split" case is handled in
 --- a/chrome/browser/ui/startup/bad_flags_prompt.cc
 +++ b/chrome/browser/ui/startup/bad_flags_prompt.cc
 @@ -303,6 +303,15 @@
@@ -6947,7 +7030,7 @@
 +#endif  // CONTENT_PUBLIC_BROWSER_OHOS_PHONE_REFRESH_CLIENT_H_
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -170,6 +170,9 @@
+@@ -175,6 +175,9 @@
                               static_cast<InputScope>(-1))
  #endif
  
@@ -6957,7 +7040,24 @@
  namespace content {
  
  BASE_FEATURE(kPreventReentrantInternalSetBounds,
-@@ -1363,8 +1366,32 @@
+@@ -870,6 +873,16 @@
+   SkColor4f background_color =
+       SkColor4f::FromColor(GetBackgroundColor().value());
+   window_->SetTransparent(!background_color.isOpaque());
++#if BUILDFLAG(IS_OHOS)
++  // A missing surface (e.g. after paint holding expires) should reveal the
++  // browser default, not the previous document's CSS canvas color. Keep the
++  // actual compositor frames and transparent surfaces untouched.
++  if (background_color.isOpaque() && default_background_color_ &&
++      SkColorGetA(*default_background_color_) == SK_AlphaOPAQUE &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    background_color = SkColor4f::FromColor(*default_background_color_);
++  }
++#endif
+   window_->layer()->AsSurface()->SetFallbackBackgroundColor(background_color);
+ }
+
+@@ -1368,8 +1381,32 @@
    }
  }
  
@@ -6990,7 +7090,7 @@
    if (overscroll_controller_)
      overscroll_controller_->OnDidOverscroll(params);
  }
-@@ -1376,6 +1403,20 @@
+@@ -1381,6 +1418,20 @@
    TRACE_EVENT1("input", "RenderWidgetHostViewAura::GestureEventAck", "type",
                 blink::WebInputEvent::GetName(event.GetType()));
    const blink::WebInputEvent::Type event_type = event.GetType();
@@ -7011,7 +7111,7 @@
    if (event_type == blink::WebGestureEvent::Type::kGestureScrollBegin ||
        event_type == blink::WebGestureEvent::Type::kGestureScrollEnd) {
      if (host()->delegate()) {
-@@ -2835,6 +2876,10 @@
+@@ -2861,6 +2912,10 @@
      return;
    }
    ScopedInputDispatchPin pin(this);
@@ -7022,7 +7122,7 @@
    last_pointer_type_ = event->pointer_details().pointer_type;
  
  #if BUILDFLAG(IS_WIN)
-@@ -2880,6 +2925,10 @@
+@@ -2906,6 +2961,10 @@
      return;
    }
    ScopedInputDispatchPin pin(this);
@@ -13829,3 +13929,53 @@
  }
 
  void BindSheet(int id, const std::string& qr_string) {
+--- a/chrome/browser/ui/color/chrome_color_mixer.cc
++++ b/chrome/browser/ui/color/chrome_color_mixer.cc
+@@ -7,6 +7,7 @@
+ #include <optional>
+ #include <string>
+
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/logging.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -885,6 +886,14 @@
+   mixer[kColorSettingsWebuiPageBackground] = {ui::kColorSysSurface2};
+   mixer[kColorWebContentsBackground] =
+       ui::SetAlpha(kColorNewTabPageBackground, SK_AlphaOPAQUE);
++#if BUILDFLAG(IS_OHOS)
++  // The phone NTP may use a wallpaper palette. Do not flash that palette
++  // underneath a loading web page when the compositor has no frame.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    mixer[kColorWebContentsBackground] = {
++        dark_mode ? gfx::kGoogleGrey900 : SK_ColorWHITE};
++  }
++#endif
+   mixer[kColorWebContentsBackgroundLetterboxing] =
+       ui::AlphaBlend(kColorWebContentsBackground, SK_ColorBLACK, 0x33);
+   mixer[kColorWindowControlButtonBackgroundActive] = {ui::kColorFrameActive};
+--- a/content/browser/renderer_host/delegated_frame_host_client_aura.cc
++++ b/content/browser/renderer_host/delegated_frame_host_client_aura.cc
+@@ -4,6 +4,7 @@
+
+ #include "content/browser/renderer_host/delegated_frame_host_client_aura.h"
+
++#include "base/command_line.h"
+ #include "content/browser/renderer_host/render_widget_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_view_aura.h"
+ #include "ui/aura/window.h"
+@@ -38,6 +39,14 @@
+       render_widget_host_view_->host()->delegate()->IsFullscreen()) {
+     return SK_ColorBLACK;
+   }
++#if BUILDFLAG(IS_OHOS)
++  // Surface swaps and evictions must keep the fallback chosen by
++  // RenderWidgetHostViewAura, even when the document has a CSS background.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    return render_widget_host_view_->window()->layer()->AsSurface()
++        ->GetFallbackBackgroundColor().toSkColor();
++  }
++#endif
+   if (render_widget_host_view_->GetBackgroundColor())
+     return *render_widget_host_view_->GetBackgroundColor();
+   return SK_ColorWHITE;

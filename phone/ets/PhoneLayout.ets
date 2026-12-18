@@ -70,6 +70,21 @@ export interface TabBounds {
   height: number;
 }
 
+export interface TabPageBounds extends TabBounds {
+  bottomControls: number;
+}
+
+// The selected page can dock its toolbar on the opposite edge from the
+// current page (notably when switching between a web page and the NTP).
+export function tabPageBounds(host: TabBounds, barY: number, barHeight: number,
+  bottomInset: number, currentBottom: boolean, targetBottom: boolean): TabPageBounds | undefined {
+  const end = host.y + host.height;
+  const top = targetBottom ? host.y : (currentBottom ? host.y : barY) + barHeight;
+  const bottom = targetBottom ? (currentBottom ? barY : end - bottomInset - barHeight) : end;
+  if (host.width <= 0 || barHeight <= 0 || bottom <= top || bottom > end) { return undefined; }
+  return { x: host.x, y: top, width: host.width, height: bottom - top, bottomControls: end - bottom };
+}
+
 // The grid can lay out an off-screen row before scrollToIndex takes effect.
 // In a short window the thumbnail may itself be taller than the viewport.
 export function tabTargetVisible(top: number, height: number, gridTop: number, gridHeight: number): boolean {

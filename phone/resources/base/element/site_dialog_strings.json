@@ -93,6 +93,10 @@
       "value": "Share link"
     },
     {
+      "name": "phone_background_tab_opened",
+      "value": "Tab opened in background."
+    },
+    {
       "name": "phone_context_private_tab",
       "value": "Open in Incognito tab"
     },
