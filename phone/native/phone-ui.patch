@@ -9233,7 +9233,7 @@
 +  // This is recomputed on each redirect. A requested desktop site wins.
 +  if (!is_overriding_user_agent() &&
 +      ohos_phone::NeedsCompatibilityToken(common_params_->url)) {
-+    return ohos_phone::WithCompatibilityToken(
++    return ohos_phone::UserAgentForUrl(common_params_->url,
 +        GetContentClient()->browser()->GetUserAgent());
 +  }
 +#endif
@@ -9307,7 +9307,7 @@
        std::move(renderer_preferences), std::move(preference_watcher_receiver),
 --- /dev/null
 +++ b/content/public/common/ohos_phone_user_agent.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,63 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9327,14 +9327,22 @@
 +
 +namespace content::ohos_phone {
 +
-+// The ArkUI shell supplies the same exact hosts to Chromium and ArkWeb.
++// AppGallery checks navigator.userAgent for "arkweb" before offering its
++// store:// button. Signal compatibility without claiming an ArkWeb version.
++inline bool IsAppGallery(const GURL& url) {
++  return url.SchemeIs("https") && url.host() == "appgallery.huawei.com" &&
++         !url.has_port();
++}
++
++// The ArkUI shell supplies the same mobile search hosts to Chromium and ArkWeb.
 +// Match a parsed destination, never a substring, referrer or previous tab URL.
 +inline bool NeedsCompatibilityToken(const GURL& url) {
 +  static const base::NoDestructor<std::vector<std::string>> hosts(
 +      base::SplitString(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +                            "ohos-phone-ua-hosts"),
 +                        ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY));
-+  return url.SchemeIsHTTPOrHTTPS() && std::ranges::contains(*hosts, url.host());
++  return IsAppGallery(url) ||
++         (url.SchemeIsHTTPOrHTTPS() && std::ranges::contains(*hosts, url.host()));
 +}
 +
 +// Keep the native platform in both the UA and Client Hints. Only the legacy
@@ -9349,6 +9357,12 @@
 +}
 +
 +inline std::string UserAgentForUrl(const GURL& url, std::string agent) {
++  if (IsAppGallery(url)) {
++    if (agent.starts_with("Mozilla/5.0 (Phone; OpenHarmony ") &&
++        agent.find("ArkWeb") == std::string::npos)
++      agent.append(" ArkWebCompat");
++    return agent;
++  }
 +  if (NeedsCompatibilityToken(url))
 +    return WithCompatibilityToken(std::move(agent));
 +  return agent;
@@ -9376,8 +9390,8 @@
 +  // Blink uses this for navigator.userAgent and the document's subresources.
 +  const auto* loader = frame_ ? frame_->GetDocumentLoader() : nullptr;
 +  if (loader && ohos_phone::NeedsCompatibilityToken(loader->GetUrl())) {
-+    return WebString::FromUtf8(ohos_phone::WithCompatibilityToken(
-+        RenderThread::Get()->GetUserAgent().Utf8()));
++    return WebString::FromUtf8(ohos_phone::UserAgentForUrl(
++        loader->GetUrl(), RenderThread::Get()->GetUserAgent().Utf8()));
 +  }
 +#endif
    return blink::WebString();
@@ -12405,7 +12419,7 @@
 -    using Destination = content::PhonePasskeyChooser::Destination;
 -    offer->picker = chooser->Choose(
 -        web_contents_, authenticator_delegate->dialog_model()->relying_party_id,
--        false, true, false, security_key_or_hybrid_flow_available_.value(),
+-        false, {}, true, false, security_key_or_hybrid_flow_available_.value(),
 -        base::BindOnce([](base::WeakPtr<ChromeWebAuthnCredentialsDelegate> self,
 -                          base::UnguessableToken token, Destination choice) {
 -          if (!self)
@@ -13232,12 +13246,18 @@
  #include "base/check_op.h"
  #include "base/compiler_specific.h"
  #include "base/containers/span.h"
-@@ -137,68 +136,87 @@
+@@ -137,36 +136,35 @@
 
  namespace {
 
 -// The UI never receives the challenge, credential IDs or authenticator output.
 -// Keep the chooser scoped to this tab and dismiss it when the request ends.
+ bool SkipGpmPasskeyCreationForOwnAccount(
+     device::FidoRequestType request_type,
+     const std::string& rp_id,
+     std::string_view user_name,
+     const CoreAccountInfo& primary_account_info);
+
 -class OhosPasskeyChooser final : public content::PhonePasskeyChooser {
 +class PhonePasskeyChooserImpl final : public content::PhonePasskeyChooser {
   public:
@@ -13249,12 +13269,14 @@
    base::ScopedClosureRunner Choose(content::WebContents* tab,
 -                                   const std::string& rp_id,
 -                                   bool create,
+-                                   std::string_view user_name,
 -                                   bool system,
 -                                   bool google,
 -                                   bool external,
 -                                   Reply reply) override {
 +                                    const std::string& rp_id,
 +                                    bool create,
++                                    std::string_view user_name,
 +                                    bool system,
 +                                    bool google,
 +                                    bool external,
@@ -13270,6 +13292,15 @@
 +      google = google &&
 +          prefs->GetBoolean(password_manager::prefs::kCredentialsEnableService) &&
 +          prefs->GetBoolean(password_manager::prefs::kCredentialsEnablePasskeys);
+       // Apply the same eligibility check as ConfigureDiscoveries before
+-      // offering Google in the platform picker.
++      // resolving the saved preference. Never send the account name to ArkUI.
+       if (google) {
+         auto* identity = IdentityManagerFactory::GetForProfile(
+             profile->GetOriginalProfile());
+@@ -177,45 +175,65 @@
+                      user_name, identity->GetPrimaryAccountInfo(consent));
+       }
      } else if (google) {
 +      // The signed-in account alone is not a credential for this site.
        auto* model = PasskeyModelFactory::GetForProfile(profile);
@@ -13307,6 +13338,11 @@
 -    if (!request || request->dialog_model()->relying_party_id != rp_id) {
 -      finish.Run(Destination::kCancel);
 -      return {};
+-    }
+-    auto* widget = constrained_window::ShowWebModal(
+-        ohos_passkey_picker::Build(request->dialog_model(), create, google,
+-                                   external, finish),
+-        tab);
 +
 +    base::ListValue rows;
 +    if (system) {
@@ -13316,11 +13352,7 @@
 +    if (google) {
 +      rows.Append(base::DictValue().Set("kind", "google")
 +          .Set("title", "Google 密码管理工具"));
-     }
--    auto* widget = constrained_window::ShowWebModal(
--        ohos_passkey_picker::Build(request->dialog_model(), create, google,
--                                   external, finish),
--        tab);
++    }
 +    if (external) {
 +      rows.Append(base::DictValue().Set("kind", "external")
 +          .Set("title", "其他设备或安全密钥"));
@@ -13355,12 +13387,11 @@
 +        }, tab->GetWeakPtr(), id));
    }
  };
-
 +
+
  ChromeAuthenticatorRequestDelegate::TestObserver* g_observer = nullptr;
 
- static constexpr char kGoogleRpId[] = "google.com";
-@@ -458,6 +476,7 @@
+@@ -476,6 +494,7 @@
  // static
  void ChromeAuthenticatorRequestDelegate::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
@@ -13368,7 +13399,7 @@
    registry->RegisterListPref(prefs::kSecurityKeyPermitAttestation);
    registry->RegisterIntegerPref(
        webauthn::pref_names::kEnclaveDeclinedGPMCredentialCreationCount, 0);
-@@ -503,10 +522,12 @@
+@@ -521,10 +540,12 @@
            GetRenderFrameHost())),
        barrier_(
            std::make_unique<UiReadinessBarrier>(this, dialog_model_.get())) {
@@ -13385,7 +13416,7 @@
    }
    dialog_model_->observers.AddObserver(this);
    if (g_observer) {
-@@ -783,8 +804,13 @@
+@@ -801,8 +822,13 @@
        request_source == RequestSource::kWebAuthentication) {
      // Creating credentials in GPM can be disabled by policy, but get() is
      // always allowed.
@@ -13437,7 +13468,7 @@
    }
 --- a/content/public/browser/phone_passkey_offer.h
 +++ b/content/public/browser/phone_passkey_offer.h
-@@ -74,7 +74,6 @@
+@@ -77,7 +77,6 @@
                     offer->select_ ? offer : nullptr;
    }
 

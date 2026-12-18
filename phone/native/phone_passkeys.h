@@ -20,6 +20,7 @@
 #include "crypto/hash.h"
 #include "device/fido/attestation_object.h"
 #include "device/fido/authenticator_data.h"
+#include "device/fido/public/fido_transport_protocol.h"
 #include "net/base/url_util.h"
 #include "third_party/blink/public/mojom/webauthn/authenticator.mojom.h"
 #include "url/origin.h"
@@ -149,14 +150,42 @@ inline uint32_t Timeout(std::optional<base::TimeDelta> timeout) {
       base::Minutes(10)).InMilliseconds());
 }
 
-// Transport hints are optional but credential IDs must never be dropped.
+// The NDK and Chromium assign different numbers to internal and hybrid.
+inline std::optional<FIDO2_AuthenticatorTransport> Transport(
+    device::FidoTransportProtocol value) {
+  using Protocol = device::FidoTransportProtocol;
+  switch (value) {
+    case Protocol::kInternal: return FIDO2_INTERNAL;
+    case Protocol::kHybrid: return FIDO2_HYBRID;
+    case Protocol::kUsbHumanInterfaceDevice: return FIDO2_USB;
+    case Protocol::kBluetoothLowEnergy: return FIDO2_BLE;
+    case Protocol::kNearFieldCommunication: return FIDO2_NFC;
+    case Protocol::kSmartCard: return FIDO2_SMART_CARD;
+    case Protocol::kDeprecatedAoa: break;
+  }
+  return std::nullopt;
+}
+
+// Preserve every ID. Both the descriptors and their transport arrays must
+// outlive the synchronous NDK call. The request owns the ID buffers.
 struct Descriptors {
   std::vector<FIDO2_PublicKeyCredentialDescriptor> entries;
+  std::vector<std::vector<FIDO2_AuthenticatorTransport>> transports;
   FIDO2_PublicKeyCredentialDescriptorArray Bind(
       std::vector<device::PublicKeyCredentialDescriptor>& list) {
+    entries.clear();
+    transports.clear();
     entries.reserve(list.size());
-    for (auto& item : list)
-      entries.push_back({FIDO2_PUBLIC_KEY, Input(item.id), {}});
+    transports.reserve(list.size());
+    for (auto& item : list) {
+      auto& hints = transports.emplace_back();
+      for (auto protocol : item.transports) {
+        if (auto hint = Transport(protocol))
+          hints.push_back(*hint);
+      }
+      entries.push_back({FIDO2_PUBLIC_KEY, Input(item.id),
+                         {base::checked_cast<uint32_t>(hints.size()), hints.data()}});
+    }
     return {base::checked_cast<uint32_t>(entries.size()), entries.data()};
   }
 };

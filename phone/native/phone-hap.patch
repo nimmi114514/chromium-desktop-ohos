@@ -254,7 +254,7 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
 -import LogUtil from '../utils/LogUtil';
 -
 -const TAG: string = 'ExternalProtocolAdapter';
-+import { externalTargetUrl } from '../utils/PhoneExternalLinks';
++import { externalTargetAction, externalTargetUrl } from '../utils/PhoneExternalLinks';
 +import { showPhoneNotice } from '../utils/PhoneNotice';
  
  @injectable()
@@ -308,7 +308,7 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
 -        LaunchHelper.Launch(this.ctxAdapter.getActiveContext(), jumpToStore);
 -      }
 +      uri: externalTargetUrl(urlStr),
-+      action: 'ohos.want.action.viewData'
++      action: externalTargetAction(urlStr)
 +    };
 +    const context = this.ctxAdapter.getActiveContext();
 +    if (!await LaunchHelper.AsyncLaunch(context, want)) {
