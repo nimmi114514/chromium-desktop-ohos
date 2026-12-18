@@ -105,6 +105,22 @@
       "value": "Open tabs to visit different pages at the same time"
     },
     {
+      "name": "phone_hub_groups_empty_title",
+      "value": "You'll find your tab groups here"
+    },
+    {
+      "name": "phone_hub_groups_empty_sync",
+      "value": "Tab groups automatically save and update across all your devices"
+    },
+    {
+      "name": "phone_hub_groups_empty_local",
+      "value": "Create groups to organize your tabs."
+    },
+    {
+      "name": "phone_hub_search_empty",
+      "value": "No results found"
+    },
+    {
       "name": "phone_fullscreen_exit",
       "value": "Swipe in from the left or right edge to exit full screen."
     },

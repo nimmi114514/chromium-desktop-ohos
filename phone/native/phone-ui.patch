@@ -527,7 +527,7 @@
 
  using namespace ohos::adapter;
 
-@@ -53,6 +298,4684 @@
+@@ -53,6 +298,4686 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -2032,6 +2032,8 @@
 +    const std::string_view passkeys = info.IsEmpty() ? "signedOut" :
 +        PasskeySyncStatus(available ? service : nullptr, paused);
 +    state.Set("passkeySync", passkeys);
++    state.Set("tabGroupSyncActive",
++              available && service->GetActiveDataTypes().Has(syncer::SAVED_TAB_GROUP));
 +    if (passkeys == "active") {
 +      auto* enclave = EnclaveManagerFactory::GetForProfile(profile_);
 +      if (enclave && enclave->IsLoaded())
@@ -5212,7 +5214,7 @@
  }
 
  // static
-@@ -103,12 +5026,34 @@
+@@ -103,12 +5028,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {

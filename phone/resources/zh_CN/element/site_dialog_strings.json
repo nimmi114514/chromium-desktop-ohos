@@ -105,6 +105,22 @@
       "value": "打开多个标签页即可同时访问不同网页"
     },
     {
+      "name": "phone_hub_groups_empty_title",
+      "value": "您的标签页分组会显示在此处"
+    },
+    {
+      "name": "phone_hub_groups_empty_sync",
+      "value": "标签页分组会自动保存并在您的所有设备上更新"
+    },
+    {
+      "name": "phone_hub_groups_empty_local",
+      "value": "创建分组来整理标签页。"
+    },
+    {
+      "name": "phone_hub_search_empty",
+      "value": "未找到任何搜索结果"
+    },
+    {
       "name": "phone_fullscreen_exit",
       "value": "从屏幕左侧或右侧边缘向内滑动即可退出全屏模式。"
     },

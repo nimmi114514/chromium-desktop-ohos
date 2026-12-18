@@ -128,6 +128,7 @@ interface PhoneSigninRequest { firstRun: boolean; key: string }
 interface PhraseInput { revision: number; create: boolean; phrase: string }
 interface PhoneAccount {
   passkeySync?: string;
+  tabGroupSyncActive?: boolean;
   passkeyReady?: boolean;
   accounts?: PhoneSigninAccount[];
   syncError?: number;
@@ -4639,10 +4640,11 @@ struct PhoneBrowser {
   }
 
   private shownTabs(): PhoneTab[] {
+    const query = this.tabQuery.trim().toLowerCase();
     const visible = this.hubTabs().filter((tab: PhoneTab) =>
-      (tab.title + ' ' + tab.url + ' ' + (tab.groupName || '')).toLowerCase().includes(this.tabQuery.trim().toLowerCase()));
+      (tab.title + ' ' + tab.url + ' ' + (tab.groupName || '')).toLowerCase().includes(query));
     if (this.choosingTabs) { return visible.filter((tab: PhoneTab) => !tab.group); }
-    if (this.tabQuery) { return visible; }
+    if (query) { return visible; }
     return visible.filter((tab: PhoneTab, index: number) => !tab.group ||
       visible.findIndex((other: PhoneTab) => other.group === tab.group) === index);
   }
@@ -4858,26 +4860,25 @@ struct PhoneBrowser {
       }.height(56 + this.topInset).width('100%').padding({top:this.topInset})
         .backgroundColor(this.colors.toolbar)
         .opacity(this.hubFlying && this.flightTab ? this.hubOpacity : 1)
+      if (!this.choosingTabs) {
+        Row() {
+          TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
+            .placeholderColor(this.colors.subtle).fontColor(this.colors.ink).height(40).width('100%')
+            .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor(this.colors.field)
+            .onChange((query: string) => { this.tabQuery = query; })
+        }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .backgroundColor(this.colors.toolbar)
+      }
       Stack({alignContent:Alignment.TopStart}) {
-        if (this.groupsPane) {
-          Column() { this.hubList(true) }
+        if (this.groupsPane && !this.tabQuery.trim()) {
+          Column() { this.hubGroupList() }
             .width('100%').height('100%').backgroundColor(this.colors.toolbar).zIndex(1)
             .transition(TransitionEffect.translate({x:'100%'}))
         } else {
           Column() {
-            if (!this.choosingTabs) {
-              TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
-                .placeholderColor(this.colors.subtle).fontColor(this.colors.ink).height(40)
-                .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor(this.colors.field)
-                .onChange((query: string) => { this.tabQuery = query; })
-                .margin({ top: 8, bottom: 8 })
-                .width('calc(100% - 32vp)')
+            PhonePaneMotion({route:this.hubPrivate ? 'hub/regular/private' : 'hub/regular'}) {
+              this.hubList()
             }
-            Column() {
-              PhonePaneMotion({route:this.hubPrivate ? 'hub/regular/private' : 'hub/regular'}) {
-                this.hubList(false)
-              }
-            }.width('100%').layoutWeight(1).clip(true)
           }.width('100%').height('100%').transition(TransitionEffect.translate({x:'-20%'}))
         }
       }.layoutWeight(1).width('100%').clip(true).backgroundColor(this.colors.toolbar)
@@ -4887,36 +4888,50 @@ struct PhoneBrowser {
   }
 
   @Builder
-  hubList(groups: boolean) {
-      if (groups) {
-        PhoneEdgeStretch({ scroller: this.groupsScroller }) {
-          List({ scroller: this.groupsScroller, space: 4 }) {
-            ForEach(this.shownTabs().filter((tab: PhoneTab) => !!tab.group), (tab: PhoneTab) => {
-              ListItem() {
-                Row({ space: 16 }) {
-                  Stack() { this.icon(() => $r('app.media.phone_hub_groups'), 28) }.width(48).height(48)
-                    .borderRadius(12).backgroundColor(this.colors.field)
-                  Column({ space: 3 }) {
-                    Text(tab.groupName || '标签页组').width('100%').fontSize(16).fontColor(this.colors.ink)
-                    Text(this.hubTabs().filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页').width('100%')
-                      .fontSize(14).fontColor(this.colors.subtle)
-                  }.layoutWeight(1)
-                }.width('100%').padding(12).borderRadius(16).backgroundColor(this.colors.module)
-                  .onClick(() => { this.groupId = tab.group || ''; })
-              }
-            }, (tab: PhoneTab) => tab.group || '')
-            if (!this.hubTabs().some((tab: PhoneTab) => !!tab.group)) {
-              ListItem() {
-                Column({ space: 16 }) {
-                  this.icon(() => $r('app.media.phone_hub_groups'), 48)
-                  Text('暂无标签页组').fontSize(18).fontColor(this.colors.ink)
-                }.width('100%').padding({ top: 96 })
-              }
+  hubGroupList() {
+    if (!this.hubTabs().some((tab: PhoneTab) => !!tab.group)) {
+      PhonePageScroll({ alignment: Alignment.Center }) {
+        Column() {
+          Image(this.largeScreen ? $r('app.media.phone_empty_tablet_groups') : $r('app.media.phone_empty_groups'))
+            .width(130).height(130).accessibilityLevel('no')
+          Text($r('app.string.phone_hub_groups_empty_title')).fontSize(18).lineHeight('24fp')
+            .fontWeight(FontWeight.Medium).textAlign(TextAlign.Center).fontColor(this.colors.subtle)
+            .constraintSize({maxWidth:341}).margin({top:18})
+          Text(this.account.tabGroupSyncActive ? $r('app.string.phone_hub_groups_empty_sync') :
+            $r('app.string.phone_hub_groups_empty_local')).fontSize(14).lineHeight('20fp')
+            .textAlign(TextAlign.Center).fontColor(this.colors.subtle)
+            .constraintSize({maxWidth:341}).margin({top:8})
+        }.width('100%').padding({left:16,right:16,bottom:this.bottomInset + 56})
+      }
+    } else {
+      PhoneEdgeStretch({ scroller: this.groupsScroller }) {
+        List({ scroller: this.groupsScroller, space: 4 }) {
+          ForEach(this.shownTabs().filter((tab: PhoneTab) => !!tab.group), (tab: PhoneTab) => {
+            ListItem() {
+              Row({ space: 16 }) {
+                Stack() { this.icon(() => $r('app.media.phone_hub_groups'), 28) }.width(48).height(48)
+                  .borderRadius(12).backgroundColor(this.colors.field)
+                Column({ space: 3 }) {
+                  Text(tab.groupName || '标签页组').width('100%').fontSize(16).fontColor(this.colors.ink)
+                  Text(this.hubTabs().filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页').width('100%')
+                    .fontSize(14).fontColor(this.colors.subtle)
+                }.layoutWeight(1)
+              }.width('100%').padding(12).borderRadius(16).backgroundColor(this.colors.module)
+                .onClick(() => { this.groupId = tab.group || ''; })
             }
-          }.edgeEffect(EdgeEffect.None).width('100%').padding(16).layoutWeight(1)
-            .contentEndOffset(this.bottomInset)
-        }
-      } else if (!this.hubPrivate && !this.tabQuery && this.hubTabs().length === 0) {
+          }, (tab: PhoneTab) => tab.group || '')
+        }.edgeEffect(EdgeEffect.None).width('100%').padding(16).layoutWeight(1)
+          .contentEndOffset(this.bottomInset)
+      }
+    }
+  }
+
+  @Builder
+  hubList() {
+      if (this.tabQuery.trim() && !this.shownTabs().length) {
+        Text($r('app.string.phone_hub_search_empty')).fontSize(16).fontColor(this.colors.subtle)
+          .width('100%').textAlign(TextAlign.Center).margin({top:32})
+      } else if (!this.hubPrivate && !this.tabQuery.trim() && this.hubTabs().length === 0) {
         PhoneEdgeStretch({}) {
           Column() {
             Image($r('app.media.phone_empty_tabs')).width(130).height(130).accessibilityLevel('no')
@@ -4932,7 +4947,7 @@ struct PhoneBrowser {
         Grid(this.hubScroller) {
           ForEach(this.shownTabs(), (tab: PhoneTab) => {
             GridItem() {
-              if (tab.group && !this.tabQuery) { this.groupCard(tab) } else { this.card(tab) }
+              if (tab.group && !this.tabQuery.trim()) { this.groupCard(tab) } else { this.card(tab) }
             }
           }, (tab: PhoneTab) => String(this.hubPrivate) + ':' + tab.id + ':' + tab.title + ':' + tab.url + ':' + (tab.group || '') + ':' + (tab.groupName || ''))
         }.id('phoneTabGrid').edgeEffect(EdgeEffect.None).width('100%').layoutWeight(1).columnsTemplate(tabColumns(this.largeScreen, this.windowWidth)).columnsGap(16).rowsGap(16)
