@@ -73,6 +73,8 @@ def stage_shared_sources(project):
     # The per-display capabilities must match the shared native ScreenAdapter.
     display_adapter = Path('web_engine/src/main/ets/adapter/DisplayAdapter.ets')
     copy(ROOT / display_adapter, project / display_adapter)
+    # git archive brings the base commit's Hvigor settings, not the current ones.
+    copy(PHONE / 'hvigor-config.json5', project / 'hvigor/hvigor-config.json5')
     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1',
                     '-i', PHONE / 'native/phone-hap.patch'], cwd=project, check=True)
 
