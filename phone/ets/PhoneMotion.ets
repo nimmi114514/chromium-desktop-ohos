@@ -42,11 +42,19 @@ export function barTransition(from: number): TransitionEffect {
     .animation({ curve: settingsPageSpring });
 }
 
+// The previewer needs a runtime-independent default for every BuilderParam.
+// Call sites still supply their own builder, so this never renders.
+@Builder
+function EmptyContent(): void {}
+
+@Builder
+function EmptyPage(_name: string): void {}
+
 // Stretch only the viewport's contents. A fixed header, footer or sheet
 // handle stays outside this clip. No controller is needed for an empty state.
 @Component
 export struct PhoneEdgeStretch {
-  @BuilderParam content: () => void;
+  @BuilderParam content: () => void = EmptyContent;
   scroller?: Scroller;
   @Prop fit: boolean = false;
   @Prop refreshEnabled: boolean = false;
@@ -108,7 +116,7 @@ export struct PhoneEdgeStretch {
 
 @Component
 export struct PhonePageScroll {
-  @BuilderParam content: () => void;
+  @BuilderParam content: () => void = EmptyContent;
   scroller: Scroller = new Scroller();
   @Prop endInset: number = 0;
   @Prop bar: BarState = BarState.Auto;
@@ -147,7 +155,7 @@ export struct PhonePageScroll {
 @Component
 export struct PhonePaneMotion {
   @Prop @Watch('changed') route: string = '';
-  @BuilderParam content: () => void;
+  @BuilderParam content: () => void = EmptyContent;
   @Prop fit: boolean = false;
   @Prop insetTop: number = 0;
   @Prop surface: ResourceColor = Color.Transparent;
@@ -193,7 +201,7 @@ export struct PhoneSheetPages {
   @Prop @Watch('changed') route: string = '';
   @Prop fit: boolean = true;
   @Prop surface: ResourceColor = Color.Transparent;
-  @BuilderParam page: (name: string) => void;
+  @BuilderParam page: (name: string) => void = EmptyPage;
   @State private panes: string[] = [];
   @State private previous: string = '';
   @State private returning: boolean = false;
@@ -242,7 +250,7 @@ export struct PhoneSheetPages {
 
 @Component
 export struct PhoneSwipeDismiss {
-  @BuilderParam content: () => void;
+  @BuilderParam content: () => void = EmptyContent;
   @Prop enabledSwipe: boolean = true;
   dismiss: () => void = () => {};
   @State private dragOffset: number = 0;
@@ -291,7 +299,7 @@ export struct PhoneSwipeDismiss {
 
 @Component
 export struct PhoneMessageBanner {
-  @BuilderParam content: () => void;
+  @BuilderParam content: () => void = EmptyContent;
   @Prop @Watch('resetDrag') messageKey: string = '';
   // Zero pauses a top message. Bottom snackbars own their undo deadlines.
   @Prop @Watch('restartTimer') timeoutMs: number = 0;
