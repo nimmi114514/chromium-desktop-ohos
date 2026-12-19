@@ -33,7 +33,7 @@ import { systemShare } from '@kit.ShareKit';
 import defaultAppMgr from '@ohos.bundle.defaultAppManager';
 import { autoFillManager, common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { webview } from '@kit.ArkWeb';
 import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackbar';
@@ -2917,9 +2917,20 @@ struct PhoneBrowser {
   @Builder
   addressPositionMenu() {
     Menu() {
+      if (this.currentUrl) {
+        MenuItem({ content: '复制链接' }).onClick(() => this.copyAddressLink())
+      }
       MenuItem({ content: this.bottomToolbar ? '将地址栏移至顶部' : '将地址栏移至底部' })
         .onClick(() => { this.bottomToolbar = !this.bottomToolbar; })
     }
+  }
+
+  private async copyAddressLink(): Promise<void> {
+    try {
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.currentUrl));
+      this.showNotice('已复制网址');
+    } catch (_) { this.showNotice('无法复制网址'); }
   }
 
   private canFillPrivate(tab: number): boolean {
