@@ -26,7 +26,7 @@
       "srcEntry": "./ets/entryability/EntryAbility.ets",
       "label": "$string:phone_app_name",
       "icon": "$media:phone_launcher",
-      "startWindowIcon": "$media:app_icon",
+      "startWindowIcon": "$media:phone_start_icon",
       "startWindowBackground": "$color:start_window_background",
       "launchType": "singleton",
       "backgroundModes": ["dataTransfer"],
