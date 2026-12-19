@@ -12,6 +12,9 @@
         "name": "ohos.permission.ACCESS_BLUETOOTH",
         "reason": "$string:phone_cable_permission",
         "usedScene": { "when": "inuse", "abilities": ["EntryAbility"] }
+      },
+      {
+        "name": "ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY"
       }
     ],
     "querySchemes": ["baidu", "baiduapp", "baiduboxapp", "clash"],
