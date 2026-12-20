@@ -1,4 +1,39 @@
+import { curves } from '@kit.ArkUI';
 import { PhoneColors } from './PhoneThemeColors';
+
+// Adapted from Chromium's toolbar_position_top_to_bottom.xml and its reverse.
+// Copyright 2025 The Chromium Authors. BSD-style license.
+// Approximate Android's AccelerateDecelerateInterpolator on the compositor.
+const toolbarMotion = curves.cubicBezierCurve(0.3642, 0, 0.6358, 1);
+
+@Component
+export struct AddressBarPreview {
+  @Prop bottom: boolean;
+  @Prop dark: boolean;
+
+  private highlight(): string { return this.dark ? '#34466E' : '#D9E2FF'; }
+  private ink(): string { return this.dark ? '#B4C6FA' : '#465D91'; }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row().width(88).height(56).borderRadius(28).backgroundColor(this.highlight())
+        .position({ x:36, y:24 }).translate({ y:this.bottom ? 57 : 0 })
+        .animation({ duration:500, curve:toolbarMotion })
+      Stack({ alignContent: Alignment.Top }) {
+        Row() {
+          Row().width(30).height(5).borderRadius(2.5).backgroundColor(this.highlight())
+        }.width(44).height(9).justifyContent(FlexAlign.Center).backgroundColor(this.ink())
+          .translate({ y:this.bottom ? 81 : 0 })
+          .animation({ duration:500, curve:toolbarMotion })
+      }.width(44).height(90).backgroundColor(this.highlight()).borderRadius(3).clip(true)
+        .position({ x:58, y:35 })
+      Row().width(46).height(92).border({ width:2, color:this.ink(), radius:4 })
+        .position({ x:57, y:34 })
+    }.id('phoneAddressBarPreview').width(160).height(160).margin({top:16,bottom:16})
+      .accessibilityGroup(true).accessibilityText(this.bottom ? '地址栏目前位于底部' : '地址栏目前位于顶部')
+  }
+}
+
 // Shared search_toolbar used by Android's tablet history and download lists.
 @Component
 export struct PhoneInlineSearch {

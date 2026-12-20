@@ -203,6 +203,7 @@ export struct PhonePaneMotion {
 export struct PhoneSheetPages {
   @Prop @Watch('changed') route: string = '';
   @Prop fit: boolean = true;
+  @Prop crossfade: boolean = false;
   @Prop surface: ResourceColor = Color.Transparent;
   @BuilderParam page: (name: string) => void = EmptyPage;
   @State private panes: string[] = [];
@@ -286,6 +287,11 @@ export struct PhoneSheetPages {
 
   private paneOffset(pane: string): string {
     if (this.panes.length < 2) { return '0%'; }
+    if (this.crossfade) {
+      // Android's PrivacyGuidePageTransformer cancels 85% of the pager's travel.
+      const distance = this.returning ? -15 : 15;
+      return distance * (pane === this.previous ? -this.progress : 1 - this.progress) + '%';
+    }
     if (this.returning) { return (pane === this.previous ? 100 * this.progress : -20 * (1 - this.progress)) + '%'; }
     return (pane === this.previous ? -20 * this.progress : 100 * (1 - this.progress)) + '%';
   }
@@ -298,6 +304,8 @@ export struct PhoneSheetPages {
           .onAreaChange((_previous: Area, area: Area) => this.recordPaneHeight(path, area))
           .position(path === this.route ? undefined : {x:0,y:0})
           .translate({x:this.paneOffset(path)})
+          .opacity(!this.crossfade || this.panes.length < 2 ? 1 :
+            (path === this.previous ? 1 - this.progress : this.progress))
           .hitTestBehavior(path === this.route ? HitTestMode.Default : HitTestMode.None)
           .accessibilityLevel(path === this.route ? 'auto' : 'no-hide-descendants')
       }, (path: string) => path)

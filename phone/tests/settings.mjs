@@ -36,6 +36,29 @@ test('privacy guide adapts to account, protection, and policy state', () => {
   assert.deepEqual(model.guideSteps(false,false,1,false), ['welcome','protection','done']);
 });
 
+test('Back steps through the active privacy guide before popping the settings page', () => {
+  const ui = read('../ets/PhoneBrowser.ets');
+  const methods = ['currentSettingsPage', 'consumeSettingsBack'].map(name => {
+    const begin = ui.indexOf('  private ' + name + '(');
+    const end = ui.indexOf('\n  }', begin);
+    assert.ok(begin >= 0 && end > begin, name);
+    return ui.slice(begin, end + 4);
+  });
+  const Settings = Function('settingsPageSpring', stripTypeScriptTypes('class Settings {\n' +
+    methods.join('\n') + '\n}') + '\nreturn Settings;')({});
+  const stack = ['隐私与安全', '隐私指南', 'Google 服务'];
+  const page = Object.assign(new Settings(), {
+    settingsNav: { getAllPathName: () => stack }, guideStep: 1,
+    getUIContext: () => ({ animateTo: (_, apply) => apply() }),
+    isLanguagePicker: () => false
+  });
+  assert.equal(page.consumeSettingsBack(), false);
+  stack.pop();
+  assert.equal(page.consumeSettingsBack(), true);
+  assert.equal(page.guideStep, 0);
+  assert.equal(page.consumeSettingsBack(), false);
+});
+
 test('empty, busy or incomplete password checks never report a clean result', () => {
   const full = {hasPasswords:true,compromised:0,weak:0,reused:0};
   assert.match(model.passwordSummary({}), /无法获取/);

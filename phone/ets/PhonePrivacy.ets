@@ -1,5 +1,5 @@
 import { PhoneColors } from './PhoneThemeColors';
-import { PhonePageScroll, settingsPageSpring } from './PhoneMotion';
+import { PhonePageScroll, PhoneSheetPages, settingsPageSpring } from './PhoneMotion';
 import { PhoneInlineSearch, PhoneActionButton, PreferenceRadio, PreferenceRow, PreferenceSwitch, PreferenceValue } from './PhonePreference';
 import { SiteData, filterSites, siteUsage, siteLabels, hasRiskCounts, DnsProvider, PrivacyState, SafetyState, SiteRule, SiteSetting, dnsSummary, guideSteps, httpsSummary,
   passwordRisk, passwordSummary, preloadNames, protectionNames } from './PhoneSecurityModel';
@@ -106,7 +106,6 @@ export struct PhonePrivacy {
   @State private endpoint: string = '';
   @Link step: number;
   @State private steps: string[] = [];
-  private guideScroll: Scroller = new Scroller();
 
   aboutToAppear(): void {
     this.initSteps();
@@ -343,12 +342,11 @@ export struct PhonePrivacy {
     if (this.step === 0) { this.initSteps(); }
     const next = this.step + delta;
     if (next < 0 || next >= this.steps.length) { this.step = 0; this.back(); return; }
-    this.guideScroll.scrollTo({xOffset:0,yOffset:0,animation:false});
     this.getUIContext().animateTo({curve:settingsPageSpring}, () => { this.step = next; });
   }
 
-  private art(): Resource {
-    switch (this.slide()) {
+  private art(page: string): Resource {
+    switch (page) {
       case 'improve': return $r('app.media.phone_privacy_guide_msbb');
       case 'history': return $r('app.media.phone_privacy_guide_history_sync');
       case 'cookies': return $r('app.media.phone_privacy_guide_cookies');
@@ -358,40 +356,46 @@ export struct PhonePrivacy {
     }
   }
 
+  @LocalBuilder
+  guidePage(page: string) {
+    PhonePageScroll() {
+      Column() {
+        Image(this.art(page)).width('100%').constraintSize({maxWidth:300}).height(180)
+          .objectFit(ImageFit.Contain).accessibilityLevel('no')
+        Text(guideTitle.get(page) || '').fontSize(24).textAlign(TextAlign.Center)
+          .fontColor(this.colors.ink).margin({left:24,right:24,top:8,bottom:16})
+        if (page === 'welcome') {
+          note(this.colors.subtle, '只需几步，即可选择适合您的隐私和安全设置。')
+          note(this.colors.subtle, '您所做的更改会立即保存。您可以随时返回设置进行调整。')
+        } else if (page === 'improve') {
+          PreferenceSwitch({label:'改善搜索和浏览体验',detail:'向 Google 发送您访问的网页的网址',
+            isOn:this.improve,available:this.canImprove,change:(on:boolean) => this.google('improve',on)})
+          section(this.colors.subtle, '开启后')
+          note(this.colors.subtle, 'Google 可以根据您访问的网页，提供更实用的搜索建议和浏览体验。')
+        } else if (page === 'history') {
+          PreferenceSwitch({label:'历史记录',isOn:this.history,available:this.canHistory,
+            change:(on:boolean) => this.google('typedUrls',on)})
+          section(this.colors.subtle, '开启后')
+          note(this.colors.subtle, '在您登录的设备上访问浏览历史记录。')
+        } else if (page === 'protection') {
+          this.choices(true,true)
+        } else if (page === 'cookies') {
+          this.cookies(true)
+        } else {
+          note(this.colors.subtle, '您还可以在以下位置管理其他隐私和安全设置。')
+          PreferenceRow({label:'Google 服务',open:() => this.open('Google 服务')})
+          PreferenceRow({label:'安全检查',open:() => this.open('安全检查')})
+        }
+      }.width('100%').padding({top:16,bottom:16})
+    }
+  }
+
   @Builder
   guide() {
     Column() {
       Column() {
-        PhonePageScroll({scroller:this.guideScroll}) {
-          Column() {
-            Image(this.art()).width('100%').constraintSize({maxWidth:300}).height(180)
-              .objectFit(ImageFit.Contain).accessibilityLevel('no')
-            Text(guideTitle.get(this.slide()) || '').fontSize(24).textAlign(TextAlign.Center)
-              .fontColor(this.colors.ink).margin({left:24,right:24,top:8,bottom:16})
-            if (this.slide() === 'welcome') {
-              note(this.colors.subtle, '只需几步，即可选择适合您的隐私和安全设置。')
-              note(this.colors.subtle, '您所做的更改会立即保存。您可以随时返回设置进行调整。')
-            } else if (this.slide() === 'improve') {
-              PreferenceSwitch({label:'改善搜索和浏览体验',detail:'向 Google 发送您访问的网页的网址',
-                isOn:this.improve,available:this.canImprove,change:(on:boolean) => this.google('improve',on)})
-              section(this.colors.subtle, '开启后')
-              note(this.colors.subtle, 'Google 可以根据您访问的网页，提供更实用的搜索建议和浏览体验。')
-            } else if (this.slide() === 'history') {
-              PreferenceSwitch({label:'历史记录',isOn:this.history,available:this.canHistory,
-                change:(on:boolean) => this.google('typedUrls',on)})
-              section(this.colors.subtle, '开启后')
-              note(this.colors.subtle, '在您登录的设备上访问浏览历史记录。')
-            } else if (this.slide() === 'protection') {
-              this.choices(true,true)
-            } else if (this.slide() === 'cookies') {
-              this.cookies(true)
-            } else {
-              note(this.colors.subtle, '您还可以在以下位置管理其他隐私和安全设置。')
-              PreferenceRow({label:'Google 服务',open:() => this.open('Google 服务')})
-              PreferenceRow({label:'安全检查',open:() => this.open('安全检查')})
-            }
-          }.width('100%').padding({top:16,bottom:16})
-        }
+        PhoneSheetPages({route:this.steps.slice(0, this.step + 1).join('/'), fit:false,
+          crossfade:true, page:this.guidePage})
       }.layoutWeight(1)
       Row() {
         if (this.step > 0) {
