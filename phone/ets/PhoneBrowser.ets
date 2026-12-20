@@ -6087,10 +6087,22 @@ struct PhoneBrowser {
 
   @Builder
   savedBookmarkSheet() {
-    PhoneMessageBanner({ messageKey: this.savedBookmark.id || '', horizontalOnly: true,
-      dismiss: () => { this.bookmarkSheet = false; }, hold: (held: boolean) => this.holdBookmarkSheet(held) }) {
-      this.savedBookmarkCard()
-    }
+    // Anchor the surface to the edge-to-edge page. Only the card contents
+    // need clearance above the gesture indicator when the keyboard is down.
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        PhoneMessageBanner({ messageKey: this.savedBookmark.id || '', atBottom: true,
+          dismiss: () => { this.bookmarkSheet = false; }, hold: (held: boolean) => this.holdBookmarkSheet(held) }) {
+          Column() {
+            this.savedBookmarkCard()
+          }.width('100%').padding({ bottom: Math.max(0, this.bottomInset - this.getUIContext().px2vp(this.keyboardHeight)) })
+            .backgroundColor(this.colors.bookmarkSurface).borderRadius({ topLeft: 28, topRight: 28 })
+            .shadow(ShadowStyle.OUTER_DEFAULT_SM)
+        }
+      }.width(this.fullToolbar() ? 480 : this.windowWidth > 680 ? 600 : '100%')
+        .margin({ bottom: this.getUIContext().px2vp(this.keyboardHeight) })
+        .transition(TransitionEffect.translate({ y: '100%' }).animation({ curve: settingsPageSpring }))
+    }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
   }
 
   @Builder
@@ -8334,10 +8346,7 @@ struct PhoneBrowser {
             targetSpace: SELECTION_MENU_GAP })
         }
       }
-      Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.bookmarkSheet, this.savedBookmarkSheet(), {
-        mode: SheetMode.EMBEDDED, height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false,
-        enableOutsideInteractive: true, backgroundColor: this.colors.bookmarkSurface
-      })
+      if (this.bookmarkSheet) { this.savedBookmarkSheet() }
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.zoomPanel, this.zoomControls(), {
         height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false, backgroundColor: this.colors.module
       })

@@ -253,7 +253,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,244 @@
+@@ -2,17 +2,245 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -434,6 +434,7 @@
 +#include "components/search_engines/ai_mode_button_service.h"
 +#include "components/search_engines/util.h"
 +#include "net/base/mime_sniffer.h"
++#include "net/base/schemeful_site.h"
 +#include "net/base/url_util.h"
 +#include "services/network/public/cpp/resource_request_body.h"
 +#include "components/omnibox/browser/autocomplete_classifier.h"
@@ -498,7 +499,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +254,28 @@
+@@ -27,10 +255,28 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -527,7 +528,7 @@
 
  using namespace ohos::adapter;
 
-@@ -53,6 +298,4754 @@
+@@ -53,6 +299,4786 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -2458,6 +2459,18 @@
 +    model.Set("id", id);
 +    model.Set("tab", tab);
 +    const auto* kind = model.FindString("kind");
++    if (kind && *kind == "external") {
++      // A redirect can try to open an app again. Keep the first prompt and
++      // its original URL-bound callback, never replace or queue a second one.
++      if (external_) {
++        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE, base::BindOnce(std::move(answer), std::string("dismiss")));
++        return 0;
++      }
++      external_ = ExternalPrompt{
++          id, net::SchemefulSite(web_contents()->GetPrimaryMainFrame()
++                                     ->GetLastCommittedOrigin())};
++    }
 +    if (kind && *kind == "repost")
 +      repost_id_ = id;
 +    if (kind && *kind == "credentialFill") {
@@ -2495,6 +2508,8 @@
 +  void Finish(int id, const std::string& result, bool notify_delegate) {
 +    auto it = answers_.find(id);
 +    if (it == answers_.end()) return;
++    if (external_ && id == external_->id)
++      external_.reset();
 +    if (id == repost_id_)
 +      repost_id_ = 0;
 +    if (id == vault_id_) {
@@ -2513,17 +2528,32 @@
 +    if (repost_id_)
 +      Finish(repost_id_, "dismiss", true);
 +  }
-+  void PrimaryPageChanged(content::Page&) override { CancelAll(); }
++  void PrimaryPageChanged(content::Page& page) override {
++    // App landing pages often reload or redirect as soon as they request
++    // the external handler. Only this confirmation can outlive a document.
++    auto& frame = page.GetMainDocument();
++    const bool keep_external =
++        external_ && !frame.IsErrorDocument() &&
++        frame.GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++        external_->site.IsSameSiteWith(frame.GetLastCommittedOrigin()) &&
++        web_contents()->GetVisibility() == content::Visibility::VISIBLE;
++    CancelAllExcept(keep_external ? external_->id : 0);
++  }
 +  void OnVisibilityChanged(content::Visibility visibility) override {
 +    if (visibility == content::Visibility::HIDDEN) {
 +      // A system credential picker can hide our ability. Keep only its
 +      // callback, and only for the same active tab and primary document.
 +      auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
-+      CancelAll(tab && tab->IsActivated());
++      CancelAllExcept(tab && tab->IsActivated() ? vault_id_ : 0);
 +    }
 +  }
-+  void WebContentsDestroyed() override { CancelAll(); }
++  void WebContentsDestroyed() override { CancelAllExcept(0); }
 + private:
++  struct ExternalPrompt {
++    int id;
++    net::SchemefulSite site;
++  };
++
 +  void SubmitPin(int id, std::string pin) {
 +    auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
 +    if (!tab || !tab->IsActivated() ||
@@ -2534,14 +2564,16 @@
 +    // Finish consumes the callback only if the same dialog still exists.
 +    Finish(id, "pin:" + std::move(pin), true);
 +  }
-+  void CancelAll(bool preserve_vault = false) {
++  void CancelAllExcept(int keep_id) {
 +    // Do not post a delayed cancellation against a future pending reload.
 +    if (repost_id_)
 +      Finish(repost_id_, "dismiss", true);
 +    auto pending = std::exchange(answers_, {});
-+    if (preserve_vault && vault_id_) {
-+      answers_.insert(pending.extract(vault_id_));
-+    } else {
++    if (keep_id)
++      answers_.insert(pending.extract(keep_id));
++    if (external_ && external_->id != keep_id)
++      external_.reset();
++    if (vault_id_ != keep_id) {
 +      vault_timeout_.Stop();
 +      vault_id_ = 0;
 +    }
@@ -2553,6 +2585,7 @@
 +    }
 +  }
 +  int widget_ = 0;
++  std::optional<ExternalPrompt> external_;
 +  int repost_id_ = 0;
 +  int vault_id_ = 0;
 +  base::OneShotTimer vault_timeout_;
@@ -5282,7 +5315,7 @@
  }
 
  // static
-@@ -103,12 +5046,34 @@
+@@ -103,12 +5079,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -7464,7 +7497,7 @@
  
  #include "base/strings/string_util.h"
  #include "base/types/optional_util.h"
-@@ -108,6 +110,30 @@
+@@ -108,6 +110,31 @@
      return;
    }
  
@@ -7485,7 +7518,8 @@
 +    chrome::ShowPhoneSiteDialog(web_contents, std::move(model), base::BindOnce(
 +        [](GURL url, base::WeakPtr<WebContents> contents, content::WeakDocumentPtr initiator,
 +           const std::string& decision) {
-+          const bool allow = decision == "allow" && contents;
++          const bool allow = decision == "allow" && contents &&
++              contents->GetVisibility() == content::Visibility::VISIBLE;
 +          ExternalProtocolHandler::RecordHandleStateMetrics(false,
 +              allow ? ExternalProtocolHandler::DONT_BLOCK : ExternalProtocolHandler::BLOCK);
 +          if (allow) ExternalProtocolHandler::LaunchUrlWithoutSecurityCheck(url, contents.get(), initiator);
