@@ -3,6 +3,7 @@ import { PhoneCable, CableState } from './PhoneCable';
 import deviceInfo from '@ohos.deviceInfo';
 import { PhoneColors } from './PhoneThemeColors';
 import { LengthMetrics } from '@kit.ArkUI';
+import { PHONE_IMAGE_PREVIEW_COMMAND, phoneImageContext } from './PhoneImagePreview';
 
 export interface HttpWarningParagraph {
   before: string;
@@ -119,6 +120,7 @@ export struct PhoneSiteDialog {
   cableAdvert: (advert: string) => void = () => {};
   private cable?: PhoneCable;
   @State private cableState: CableState = 'starting';
+  @State private thumbnailFailed: boolean = false;
 
   private startCable(ask: boolean): void {
     if (!this.cable) { this.cable = new PhoneCable(); }
@@ -330,25 +332,59 @@ export struct PhoneSiteDialog {
       .clip(true).backgroundColor(this.colors.module).id(this.model.kind === 'repost' ? 'phoneRepostDialog' : 'httpWarningDialog')
   }
 
+  private pageImageUrl(): string {
+    if (this.model.kind !== 'pageContext') { return ''; }
+    const actions = this.model.actions ?? [];
+    const info = phoneImageContext(actions.map((action: PhoneMenuAction): string => action.key),
+      this.model.title, this.model.body);
+    return info?.url ?? '';
+  }
+
+  private pageActions(): PhoneMenuAction[] {
+    const actions = this.model.actions ?? [];
+    if (!this.pageImageUrl()) { return actions; }
+    const preview: PhoneMenuAction = { key: PHONE_IMAGE_PREVIEW_COMMAND, label: '预览图片' };
+    return actions.length ? [actions[0], preview].concat(actions.slice(1)) : [preview];
+  }
+
+  @Builder
+  contextThumbnail() {
+    Stack() {
+      if (!this.thumbnailFailed) {
+        Image(this.pageImageUrl()).width('100%').height('100%').objectFit(ImageFit.Cover).draggable(false)
+          .onError(() => { this.thumbnailFailed = true; })
+      } else {
+        Image($r('app.media.phone_dl_image')).width(24).height(24).fillColor(this.colors.subtle)
+          .accessibilityLevel('no')
+      }
+    }.width(48).height(48).borderRadius(10).clip(true).backgroundColor(this.colors.field)
+      .accessibilityText('图片缩略图')
+  }
+
   @Builder
   pageContext() {
     Column() {
       if (this.model.title || this.model.body) {
-        Column({ space: 4 }) {
-          if (this.model.title) {
-            Text(this.model.title).width('100%').fontSize(16).fontWeight(FontWeight.Medium)
-              .fontColor(this.colors.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 12 }) {
+          if (this.pageImageUrl()) {
+            this.contextThumbnail()
           }
-          if (this.model.body) {
-            Text(this.model.body).width('100%').fontSize(14).fontColor(this.colors.subtle)
-              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-        }.width('100%').padding({ left: 24, right: 24, top: 20, bottom: 12 })
+          Column({ space: 4 }) {
+            if (this.model.title) {
+              Text(this.model.title).width('100%').fontSize(16).fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            if (this.model.body) {
+              Text(this.model.body).width('100%').fontSize(14).fontColor(this.colors.subtle)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        }.width('100%').alignItems(VerticalAlign.Center).padding({ left: 24, right: 24, top: 20, bottom: 12 })
         Divider().color(this.colors.outline)
       }
       Scroll() {
         Column() {
-          ForEach(this.model.actions || [], (action: PhoneMenuAction) => {
+          ForEach(this.pageActions(), (action: PhoneMenuAction) => {
             Button({ type: ButtonType.Normal }) {
               Text(action.key === 'shareLink' ? $r('app.string.phone_context_share_link') :
                 action.key === 'privateLink' ? $r('app.string.phone_context_private_tab') : action.label)

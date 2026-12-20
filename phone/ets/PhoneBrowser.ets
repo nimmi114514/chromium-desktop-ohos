@@ -54,6 +54,8 @@ import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import { PhoneHelp } from './PhoneHelp';
 import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList } from './PhoneSiteDialog';
+import { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND,
+  PHONE_IMAGE_OPEN_TAB_COMMAND } from './PhoneImagePreview';
 import { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSigninSheet } from './PhoneSignin';
 import { PhoneHistoryPage, HistoryNotice } from './PhoneHistory';
 import { PhoneLibrary, LibraryReply, LibraryRow, nextLibraryRequest } from './PhoneLibrary';
@@ -680,6 +682,20 @@ struct PhoneBrowser {
   @State selectionMenu: SiteDialogModel | undefined = undefined;
   @State private selectionExpanded: boolean = false;
   @State private privateMore: SiteDialogModel | undefined = undefined;
+  @State private imagePreview?: PhoneImagePreviewInfo = undefined;
+  @State private imagePreviewOpen: boolean = false;
+  @State private imageFlightOpen: boolean = false;
+  @State private imageFlightImage?: image.PixelMap = undefined;
+  @State private imageFlightBounds: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
+  @State private imageFlightCorner: number = 28;
+  @State private imageFlightOpacity: number = 1;
+  private imageFlightExpanded: boolean = false;
+  private imageFlightFading: boolean = false;
+  private imageFlightRun: number = 0;
+  private imageFlightFallback: number = -1;
+  private imageFlightUrl: string = '';
+  private imageFlightFrom: number = -1;
+  private imageBackgroundToastAt: number = 0;
   private privateSelectionText: string = '';
   private privateSelectionX: number = 0;
   private privateSelectionY: number = 0;
@@ -1015,13 +1031,13 @@ struct PhoneBrowser {
         return;
       }
       if (state.backgroundTabFrom !== undefined) {
-        if (this.pageVisible && !this.privateMode && !this.tabSheet && !this.library &&
+        // The image menu shows the system toast as soon as its command is
+        // accepted. The native notification for that same tab is redundant.
+        if (Date.now() - this.imageBackgroundToastAt < 2000) {
+          this.imageBackgroundToastAt = 0;
+        } else if (this.pageVisible && !this.privateMode && !this.tabSheet && !this.library &&
             state.backgroundTabFrom === this.activeId) {
-          this.getUIContext().getPromptAction().showToast({
-            message: $r('app.string.phone_background_tab_opened'),
-            duration: 2000,
-            bottom: this.toolbarAtBottom() ? 56 + 16 : 64
-          });
+          this.showBackgroundTabToast();
         }
         return;
       }
@@ -1516,6 +1532,7 @@ struct PhoneBrowser {
     this.requestDiscover();
     if (!this.editing) { this.address = this.currentUrl; }
     this.syncToolbarInset();
+    this.advanceImageFlight();
   }
 
   private updateNavigation(state: BrowserState): void {
@@ -2042,6 +2059,7 @@ struct PhoneBrowser {
     this.clearPrivateSelection();
     this.dismissSiteDialogs(true);
     this.resetTabMotion();
+    this.resetImagePreview();
     this.clearPhrase();
     this.stopTimer();
   }
@@ -2073,6 +2091,7 @@ struct PhoneBrowser {
     this.dismissPageAction();
     this.pageVisible = false;
     this.resetTabMotion();
+    this.resetImagePreview();
     this.insetWindow?.off('avoidAreaChange', this.onInsetsChanged);
     this.insetWindow?.off('windowSizeChange', this.onWindowSized);
     try { display.off('change', this.onDisplayChanged); } catch (_) {}
@@ -3400,7 +3419,14 @@ struct PhoneBrowser {
       model?.kind === 'passkeySheet' && model.offerBiometrics;
     if (enableBiometrics) { decision = 'dismiss'; }
     const manage = model?.kind === 'passwordSources' && decision === 'manage';
+    const imagePreview = model && decision === PHONE_IMAGE_PREVIEW_COMMAND && !manage ?
+      this.pageImageResource(model) : undefined;
+    const imageOpened = !!model && model.kind === 'pageContext' && decision === PHONE_IMAGE_OPEN_TAB_COMMAND;
     this.removeSiteDialog(id);
+    if (imageOpened) {
+      this.imageBackgroundToastAt = Date.now();
+      this.showBackgroundTabToast();
+    }
     if (model?.privateRepost) {
       if (decision === 'resend' && this.pageVisible && this.privateMode && !this.privateLocked &&
           model.tab === this.activePrivate && !this.tabSheet && !this.library) {
@@ -3415,6 +3441,191 @@ struct PhoneBrowser {
       if (enableBiometrics) { this.enableGoogleBiometrics(); }
     }
     this.showNextSiteDialog();
+    if (imagePreview) { this.presentImagePreview(imagePreview); }
+  }
+
+  private showBackgroundTabToast(): void {
+    if (!this.pageVisible || this.privateMode || this.tabSheet || this.library) { return; }
+    this.getUIContext().getPromptAction().showToast({
+      message: $r('app.string.phone_background_tab_opened'),
+      duration: 2000,
+      bottom: this.toolbarAtBottom() ? 56 + 16 : 64
+    });
+  }
+
+  private pageImageResource(model: SiteDialogModel): PhoneImagePreviewInfo | undefined {
+    if (model.kind !== 'pageContext') { return undefined; }
+    return phoneImageContext((model.actions ?? []).map((action: PhoneMenuAction): string => action.key),
+      model.title, model.body);
+  }
+
+  private presentImagePreview(image: PhoneImagePreviewInfo): void {
+    this.imagePreview = image;
+    this.imagePreviewOpen = true;
+  }
+
+  private imagePreviewBounds(): TabBounds | undefined {
+    const ui = this.getUIContext();
+    try {
+      const rect = ui.getComponentUtils().getRectangleById('phoneImagePreviewContent');
+      const width = ui.px2vp(rect.size.width);
+      const height = ui.px2vp(rect.size.height);
+      if (width <= 0 || height <= 0) { return undefined; }
+      return { x: ui.px2vp(rect.windowOffset.x), y: ui.px2vp(rect.windowOffset.y), width: width, height: height };
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  private async cropImagePreviewContent(source: image.PixelMap): Promise<image.PixelMap | undefined> {
+    const ui = this.getUIContext();
+    try {
+      const surface = ui.getComponentUtils().getRectangleById('phoneImagePreviewSurface');
+      const content = ui.getComponentUtils().getRectangleById('phoneImagePreviewContent');
+      const pixels = source.getImageInfoSync().size;
+      const x = Math.max(0, Math.round(content.windowOffset.x - surface.windowOffset.x));
+      const y = Math.max(0, Math.round(content.windowOffset.y - surface.windowOffset.y));
+      const width = Math.min(pixels.width - x, Math.round(content.size.width));
+      const height = Math.min(pixels.height - y, Math.round(content.size.height));
+      if (width <= 0 || height <= 0) { return undefined; }
+      return await source.createCroppedAndScaledPixelMap({ x: x, y: y, size: { width: width, height: height } }, 1, 1);
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  private async openPreviewInChromium(): Promise<void> {
+    if (!this.imagePreviewOpen || !this.imagePreview || this.imageFlightOpen || this.imageFlightFading) { return; }
+    const ui = this.getUIContext();
+    const run = ++this.imageFlightRun;
+    const info = this.imagePreview;
+    const bounds = this.imagePreviewBounds();
+    let picture: image.PixelMap | undefined = undefined;
+    let whole: image.PixelMap | undefined = undefined;
+    if (bounds) {
+      try {
+        whole = await ui.getComponentSnapshot().get('phoneImagePreviewSurface');
+        if (whole) { picture = await this.cropImagePreviewContent(whole); }
+      } catch (_) {
+        picture = undefined;
+      } finally {
+        if (whole) { whole.release().catch(() => {}); }
+      }
+    }
+    if (run !== this.imageFlightRun || !this.imagePreviewOpen || this.imagePreview?.url !== info.url) {
+      if (picture) { picture.release().catch(() => {}); }
+      return;
+    }
+    if (!bounds || !picture) {
+      if (picture) { picture.release().catch(() => {}); }
+      this.imagePreviewOpen = false;
+      this.action('new', info.url);
+      return;
+    }
+    this.imageFlightImage = picture;
+    this.imageFlightBounds = bounds;
+    this.imageFlightCorner = 0;
+    this.imageFlightOpacity = 1;
+    this.imageFlightExpanded = false;
+    this.imageFlightFading = false;
+    this.imageFlightUrl = info.url;
+    this.imageFlightFrom = this.activeId;
+    this.imageFlightOpen = true;
+    this.imagePreviewOpen = false;
+    const page = this.pageBounds();
+    this.action('new', info.url);
+    // The hero is only the ArkWeb region. The sheet's handle and toolbar
+    // dismiss on their own, and the image grows into the new tab viewport.
+    const target: TabBounds = page ? { x: page.x, y: page.y, width: page.width, height: page.height } :
+      { x: 0, y: 0, width: this.windowWidth, height: this.windowHeight };
+    const play = (): void => {
+      if (run !== this.imageFlightRun || !this.imageFlightOpen) { return; }
+      ui.animateTo({ curve: settingsPageSpring, onFinish: () => this.imageFlightArrived(run) }, () => {
+        this.imageFlightBounds = target;
+      });
+    };
+    // Mount the cropped ArkWeb content above the dismissing sheet before the
+    // spring starts. Both callback frames precede the next layout pass.
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      ui.postFrameCallback(new PhoneMotionFrame(play));
+    }));
+  }
+
+  private imageFlightReady(): boolean {
+    return this.imageFlightOpen && this.activeId !== this.imageFlightFrom && this.currentUrl === this.imageFlightUrl &&
+      !this.showStartPage && !this.loading && !this.privateMode && this.nativeScene() === '';
+  }
+
+  private imageFlightArrived(run: number): void {
+    if (run !== this.imageFlightRun || !this.imageFlightOpen || this.imageFlightFading) { return; }
+    this.imageFlightExpanded = true;
+    if (this.imageFlightReady()) {
+      this.fadeImageFlight();
+      return;
+    }
+    this.imageFlightFallback = setTimeout(() => {
+      if (run === this.imageFlightRun) { this.fadeImageFlight(); }
+    }, 1800);
+  }
+
+  private fadeImageFlight(): void {
+    if (!this.imageFlightOpen || this.imageFlightFading) { return; }
+    this.imageFlightFading = true;
+    if (this.imageFlightFallback >= 0) {
+      clearTimeout(this.imageFlightFallback);
+      this.imageFlightFallback = -1;
+    }
+    const run = this.imageFlightRun;
+    this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut, onFinish: () => {
+      if (run === this.imageFlightRun) { this.closeImageFlight(); }
+    } }, () => {
+      this.imageFlightOpacity = 0;
+    });
+  }
+
+  private advanceImageFlight(): void {
+    if (this.imageFlightOpen && this.imageFlightExpanded && !this.imageFlightFading && this.imageFlightReady()) {
+      this.fadeImageFlight();
+    }
+  }
+
+  private closeImageFlight(): void {
+    const picture = this.imageFlightImage;
+    this.imageFlightOpen = false;
+    this.imageFlightImage = undefined;
+    this.imageFlightOpacity = 1;
+    this.imageFlightExpanded = false;
+    this.imageFlightFading = false;
+    this.imageFlightUrl = '';
+    this.imageFlightFrom = -1;
+    if (!this.imagePreviewOpen) { this.imagePreview = undefined; }
+    if (this.imageFlightFallback >= 0) {
+      clearTimeout(this.imageFlightFallback);
+      this.imageFlightFallback = -1;
+    }
+    if (picture) {
+      // Keep the bitmap alive until the cover has unmounted.
+      setTimeout(() => { picture.release().catch(() => {}); }, 120);
+    }
+  }
+
+  private resetImagePreview(): void {
+    ++this.imageFlightRun;
+    if (this.imageFlightFallback >= 0) {
+      clearTimeout(this.imageFlightFallback);
+      this.imageFlightFallback = -1;
+    }
+    const picture = this.imageFlightImage;
+    this.imagePreviewOpen = false;
+    this.imageFlightOpen = false;
+    this.imageFlightImage = undefined;
+    this.imageFlightOpacity = 1;
+    this.imageFlightExpanded = false;
+    this.imageFlightFading = false;
+    this.imageFlightUrl = '';
+    this.imageFlightFrom = -1;
+    this.imagePreview = undefined;
+    if (picture) { picture.release().catch(() => {}); }
   }
 
   private dismissSiteDialogs(allowSystemSheet: boolean = false): void {
@@ -7736,6 +7947,29 @@ struct PhoneBrowser {
   }
 
   @Builder
+  imagePreviewSheet() {
+    if (this.imagePreview) {
+      PhoneImagePreview({ request: this.imagePreview,
+        launch: () => { this.openPreviewInChromium(); },
+        dismiss: () => { this.imagePreviewOpen = false; } })
+    }
+  }
+
+  @Builder
+  imageFlightOverlay() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.imageFlightImage) {
+        Image(this.imageFlightImage)
+          .width(this.imageFlightBounds.width).height(this.imageFlightBounds.height)
+          .position({ x: this.imageFlightBounds.x, y: this.imageFlightBounds.y })
+          .objectFit(ImageFit.Fill).syncLoad(true)
+          .borderRadius(this.imageFlightCorner).clip(true).opacity(this.imageFlightOpacity)
+      }
+    }.width('100%').height('100%').backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
+  }
+
+  @Builder
   browserContent() {
     Stack({ alignContent: Alignment.Top }) {
       Stack({ alignContent: Alignment.Top }) {
@@ -7808,6 +8042,10 @@ struct PhoneBrowser {
       Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.translationPicker, this.translationOptions(), {
         height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.colors.module
       })
+      Column().width(0).height(0).accessibilityLevel('no').bindSheet($$this.imagePreviewOpen, this.imagePreviewSheet(), {
+        height: this.windowHeight * 4 / 5, dragBar: false, showClose: false, backgroundColor: this.colors.module,
+        onDisappear: () => { if (!this.imageFlightOpen) { this.imagePreview = undefined; } }
+      })
       }.width('100%').height('100%')
         .hitTestBehavior(this.lockCoversTabs() || this.signinCoversBrowser() || this.customizingHome ? HitTestMode.None : HitTestMode.Default)
         .accessibilityLevel(this.lockCoversTabs() || this.signinCoversBrowser() || this.customizingHome ? 'no-hide-descendants' : 'auto')
@@ -7863,6 +8101,10 @@ struct PhoneBrowser {
       // cover the page and its embedded sheets without replacing the snackbar.
       Column().width(0).height(0).accessibilityLevel('no')
         .bindContentCover($$this.menuOpen, this.menu(), {
+          backgroundColor: Color.Transparent, modalTransition: ModalTransition.NONE
+        })
+      Column().width(0).height(0).accessibilityLevel('no')
+        .bindContentCover($$this.imageFlightOpen, this.imageFlightOverlay(), {
           backgroundColor: Color.Transparent, modalTransition: ModalTransition.NONE
         })
       if (this.voiceRequest) {
