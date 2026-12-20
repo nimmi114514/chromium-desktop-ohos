@@ -195,7 +195,9 @@ export struct PhonePaneMotion {
 }
 
 // A fit-content sheet measures its active pane. Keep both panes mounted during
-// the stack transition so that the previous one can slide back into view.
+// the stack transition, but drive the container from the destination's own
+// measured height so shrinking starts with the route change rather than after
+// the outgoing pane is removed.
 @Component
 export struct PhoneSheetPages {
   @Prop @Watch('changed') route: string = '';
@@ -206,10 +208,38 @@ export struct PhoneSheetPages {
   @State private previous: string = '';
   @State private returning: boolean = false;
   @State private progress: number = 1;
+  // Non-zero only while a measured height transition is in flight.
+  @State private paneHeight: number = 0;
+  private heights: Map<string, number> = new Map();
+  private heightPending: string = '';
   private run: number = 0;
 
   aboutToAppear(): void { this.panes = [this.route]; }
   aboutToDisappear(): void { ++this.run; }
+
+  private recordPaneHeight(path: string, area: Area): void {
+    if (!this.fit || path !== this.route) { return; }
+    const height = Number(area.height);
+    if (height <= 0) { return; }
+    // During an animated height the active pane is constrained by the
+    // in-flight value. Only record natural heights while the sheet is auto-sized.
+    if (this.paneHeight > 0) { return; }
+    this.heights.set(path, height);
+    if (this.heightPending !== path) { return; }
+    this.heightPending = '';
+    const run = this.run;
+    this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
+      if (run !== this.run || this.paneHeight > 0 || this.route !== path) { return; }
+      this.getUIContext().animateTo({curve: settingsPageSpring}, () => { this.paneHeight = height; });
+    }));
+  }
+
+  private paneHeightFor(path: string): Length {
+    if (!this.fit) { return '100%'; }
+    if (path === this.route) { return 'auto'; }
+    const saved = this.heights.get(path);
+    return saved !== undefined && saved > 0 ? saved : 'auto';
+  }
 
   private changed(): void {
     const from = this.panes.find((pane: string) => pane !== this.previous) || this.panes[0];
@@ -218,13 +248,38 @@ export struct PhoneSheetPages {
     this.returning = from.startsWith(this.route + '/');
     this.panes = this.returning ? [this.route, from] : [from, this.route];
     this.progress = 0;
+    this.heightPending = '';
+    const target = this.fit ? this.heights.get(this.route) : undefined;
+    if (this.fit) {
+      if (target !== undefined && target > 0) {
+        // Start from the currently visible height. The first frame renders
+        // the new pane at its old position, then height and offset share a spring.
+        if (this.paneHeight <= 0) {
+          const current = this.heights.get(from);
+          if (current !== undefined && current > 0) { this.paneHeight = current; }
+        }
+      } else {
+        // A pane's first visit has no stored height. Let FIT_CONTENT measure
+        // it once; recordPaneHeight then animates to that natural height.
+        this.paneHeight = 0;
+        this.heightPending = this.route;
+      }
+    }
     const run = ++this.run;
+    const targetHeight = target ?? 0;
     const ui = this.getUIContext();
     ui.postFrameCallback(new PhoneMotionFrame(() => {
       if (run !== this.run) { return; }
       ui.animateTo({curve:settingsPageSpring, onFinish:() => {
-        if (run === this.run) { this.panes = [this.route]; this.previous = ''; }
-      }}, () => { this.progress = 1; });
+        if (run !== this.run) { return; }
+        this.panes = [this.route];
+        this.previous = '';
+        this.heightPending = '';
+        this.paneHeight = 0;
+      }}, () => {
+        this.progress = 1;
+        if (this.fit && targetHeight > 0) { this.paneHeight = targetHeight; }
+      });
     }));
   }
 
@@ -238,13 +293,14 @@ export struct PhoneSheetPages {
     Stack({alignContent:Alignment.TopStart}) {
       ForEach(this.panes, (path: string) => {
         Column() { this.page(path.slice(path.lastIndexOf('/') + 1)) }
-          .width('100%').height(this.fit ? 'auto' : '100%').backgroundColor(this.surface)
+          .width('100%').height(this.paneHeightFor(path)).backgroundColor(this.surface)
+          .onAreaChange((_previous: Area, area: Area) => this.recordPaneHeight(path, area))
           .position(path === this.route ? undefined : {x:0,y:0})
           .translate({x:this.paneOffset(path)})
           .hitTestBehavior(path === this.route ? HitTestMode.Default : HitTestMode.None)
           .accessibilityLevel(path === this.route ? 'auto' : 'no-hide-descendants')
       }, (path: string) => path)
-    }.width('100%').height(this.fit ? 'auto' : '100%').clip(true)
+    }.width('100%').height(this.fit ? (this.paneHeight > 0 ? this.paneHeight : 'auto') : '100%').clip(true)
   }
 }
 

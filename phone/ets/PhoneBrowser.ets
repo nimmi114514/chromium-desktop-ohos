@@ -5905,7 +5905,7 @@ struct PhoneBrowser {
               }, (rule: SiteSetting) => rule.key + rule.enabled)
             }.width('100%')
           }
-        }.constraintSize({maxHeight: '60%'})
+        }.width('100%').height(this.windowHeight / 2)
       } else if (pane === 'Cookie 和网站数据') {
         this.settingToggle('允许第三方 Cookie', () => !!this.siteDetails.thirdPartyCookies, () => !!this.siteDetails.canEditCookies, (on: boolean) => this.send('pageSettings', JSON.stringify({origin: this.siteOrigin, thirdPartyCookies: on})))
         if (this.siteDetails.allowedSites !== undefined) {
