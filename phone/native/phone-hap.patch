@@ -239,7 +239,7 @@ index 9eb6b3d..7cc1b06 100644
 +      if (!canStartRenderer) {
 +        vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
 +      }
-+      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');
++      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu', '--enable-features=UseOzonePlatform,MiddleClickAutoscroll,AutoPictureInPictureOnWindowOccluded');
 +      // Both normal and isolated verification launches discard external
 +      // JS flags. Preserve the original system decision without probing again.
 +      if (jsFlagsValue && jsFlagsValue.split(' ').includes('--jitless')) {

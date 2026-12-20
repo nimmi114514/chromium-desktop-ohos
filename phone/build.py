@@ -173,6 +173,8 @@ def main():
                        ('ets/PhoneSnackbar.ets', 'chromium/src/main/ets/pages/PhoneSnackbar.ets'),
                        ('ets/PhoneMotion.ets', 'chromium/src/main/ets/pages/PhoneMotion.ets'),
                        ('ets/PhoneImagePreview.ets', 'chromium/src/main/ets/pages/PhoneImagePreview.ets'),
+                       ('ets/PhoneNativeWindowSlot.ets', 'chromium/src/main/ets/pages/PhoneNativeWindowSlot.ets'),
+                       ('ets/PhonePipWindow.ets', 'chromium/src/main/ets/pages/PhonePipWindow.ets'),
                        ('ets/PhoneSiteIcon.ets', 'chromium/src/main/ets/pages/PhoneSiteIcon.ets'),
                        ('ets/PhoneUpload.ets', 'web_engine/src/main/ets/utils/PhoneUpload.ets'),
                        ('ets/PhoneUserAgent.ets', 'web_engine/src/main/ets/utils/PhoneUserAgent.ets'),
@@ -210,7 +212,7 @@ def main():
     shutil.copytree(PHONE / 'resources', project / 'chromium/src/main/resources', dirs_exist_ok=True)
     pages = project / 'chromium/src/main/resources/base/profile/main_pages.json'
     shared_pages = json.loads(pages.read_text())['src']
-    pages.write_text(json.dumps({'src': ['pages/PhoneBrowser'] + shared_pages}))
+    pages.write_text(json.dumps({'src': ['pages/PhoneBrowser', 'pages/PhonePipWindow'] + shared_pages}))
     for language in ('base', 'zh_CN'):
         path = project / f'AppScope/resources/{language}/element/phone.json'
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -45,7 +45,8 @@ import { ContextAdapter } from './ContextAdapter';
 import { DeviceInfoAdapter } from "../adapter/DeviceInfoAdapter";
 import { NativeThemeAdapter } from './NativeThemeAdapter';
 import { NodeHandleManager } from '../common/NodeHandleManager';
-import { kTitleBarHeightVP } from '../common/Constants';
+import { ConfigData, kTitleBarHeightVP } from '../common/Constants';
+import { PhonePipWindowBridge } from '../common/PhonePipWindowBridge';
 import CheckEmptyUtils from '../utils/CheckEmptyUtils';
 
 const TAG: string = 'AppWindow';
@@ -66,6 +67,9 @@ export class AppWindowAdapter extends BaseAdapter {
   // cannot snap a tab-dragged window back to a stale position.
   private pendingWindowBounds: Map<number, WindowBound> = new Map();
   private updatingWindowBounds: Set<number> = new Set();
+  private phoneFloatingWindows: Map<number, window.Window> = new Map();
+  private phoneFloatingCloseTimers: Map<number, number> = new Map();
+  private phoneReturningWindows: Set<number> = new Set();
 
   constructor(
     @inject(AbilityManager) abilityManager: AbilityManager,
@@ -94,7 +98,7 @@ export class AppWindowAdapter extends BaseAdapter {
   }
 
   private getWindow(id: number): window.Window | undefined {
-    return this.abilityManager.getProxy(id)?.getWindow();
+    return this.abilityManager.getProxy(id)?.getWindow() ?? this.phoneFloatingWindows.get(id);
   }
 
   private backgroundColor(useDarkMode: boolean): string {
@@ -104,9 +108,139 @@ export class AppWindowAdapter extends BaseAdapter {
     return NativeThemeAdapter.LIGHT_BACKGROUND_COLOR;
   }
 
+  private createPhoneFloatingWindow(param: NewWindowParam): void {
+    const activeContext = this.ctxAdapter.getActiveContext();
+    if (!activeContext) {
+      LogUtil.error(TAG, 'Failed to create the phone floating window: no active context.');
+      return;
+    }
+    const widget = Number(param.window_id.substring(ConfigData.WINDOW_PREFIX.length));
+    const config: window.Configuration = {
+      name: param.window_id,
+      windowType: window.WindowType.TYPE_FLOAT,
+      ctx: activeContext,
+      decorEnabled: false
+    };
+    window.createWindow(config, (err: BusinessError, data: window.Window) => {
+      if (err && err.code) {
+        LogUtil.error(TAG, 'Failed to create the phone floating window. Cause: ' + JSON.stringify(err));
+        return;
+      }
+      this.phoneFloatingWindows.set(widget, data);
+      const bounds = param.bounds;
+      if (bounds && bounds.width > 0 && bounds.height > 0) {
+        data.moveWindowTo(bounds.left, bounds.top).then(() => {
+          data.resize(bounds.width, bounds.height).catch((resizeErr: BusinessError) => {
+            LogUtil.error(TAG, 'Failed to resize the phone floating window. Cause: ' + JSON.stringify(resizeErr));
+          });
+        }).catch((moveErr: BusinessError) => {
+          LogUtil.error(TAG, 'Failed to move the phone floating window. Cause: ' + JSON.stringify(moveErr));
+        });
+      }
+      this.registerPhoneFloatingEvents(param.window_id, data);
+      const params: Record<string, string> = { 'xcomponentId': param.window_id, 'startUri': '' };
+      const storage: LocalStorage = new LocalStorage(params);
+      AppStorage.setOrCreate('phonePipWindowId', param.window_id);
+      data.loadContent('pages/PhonePipWindow', storage, (loadErr) => {
+        if (loadErr && loadErr.code) {
+          LogUtil.error(TAG, 'Failed to load the phone floating window. Cause: ' + JSON.stringify(loadErr));
+          return;
+        }
+        this.stylePhoneFloatingWindow(data);
+        data.showWindow().then(() => {
+          this.stylePhoneFloatingWindow(data);
+        }).catch((showErr: BusinessError) => {
+          LogUtil.error(TAG, 'Failed to show the phone floating window. Cause: ' + JSON.stringify(showErr));
+        });
+      });
+    });
+  }
+
+  private stylePhoneFloatingWindow(data: window.Window): void {
+    try {
+      data.setWindowBackgroundColor('#00000000');
+    } catch (err) {
+      LogUtil.error(TAG, 'Failed to make the phone floating window transparent. Cause: ' + JSON.stringify(err));
+    }
+    try {
+      data.setWindowCornerRadius(16).catch((err: BusinessError) => {
+        LogUtil.error(TAG, 'Failed to round the phone floating window. Cause: ' + JSON.stringify(err));
+      });
+    } catch (err) {
+      LogUtil.error(TAG, 'Failed to set phone floating corners. Cause: ' + JSON.stringify(err));
+    }
+  }
+
+  private registerPhoneFloatingEvents(windowId: string, data: window.Window): void {
+    try {
+      data.on('windowSizeChange', (size) => {
+        const prop = data.getWindowProperties();
+        const bound: WindowBound = {
+          left: prop.windowRect.left + prop.drawableRect.left,
+          top: prop.windowRect.top + prop.drawableRect.top,
+          width: size.width - prop.drawableRect.left - prop.drawableRect.left,
+          height: size.height - prop.drawableRect.top - prop.drawableRect.top
+        };
+        this.nativeContext.OnWindowSizeChange(windowId, bound);
+      });
+      data.on('windowRectChange', (option) => {
+        this.nativeContext.OnWindowRectChange(windowId, option.rect, option.reason.valueOf());
+      });
+      data.on('windowEvent', (type) => {
+        this.nativeContext.OnWindowEvent(windowId, type.valueOf());
+      });
+      data.on('windowVisibilityChange', (visible) => {
+        this.nativeContext.OnWindowVisibilityChange(windowId, visible);
+      });
+      data.on('displayIdChange', (displayId) => {
+        this.nativeContext.OnWindowDisplayIdChange(windowId, displayId);
+      });
+    } catch (err) {
+      LogUtil.error(TAG, 'Failed to register phone floating window events. Cause: ' + JSON.stringify(err));
+    }
+  }
+
+  private destroyPhoneFloating(id: number): void {
+    const timer = this.phoneFloatingCloseTimers.get(id);
+    if (timer !== undefined) { clearTimeout(timer); this.phoneFloatingCloseTimers.delete(id); }
+    this.phoneReturningWindows.delete(id);
+    const floating = this.phoneFloatingWindows.get(id);
+    if (!floating) { return; }
+    this.phoneFloatingWindows.delete(id);
+    floating.destroyWindow().catch((err: BusinessError) => {
+      LogUtil.error(TAG, 'Failed to destroy the phone floating window. Cause: ' + JSON.stringify(err));
+    });
+  }
+
+  private restorePhoneMainFromFloating(): void {
+    const ids: number[] = [];
+    this.phoneFloatingCloseTimers.forEach((_timer: number, id: number) => { ids.push(id); });
+    for (const id of ids) {
+      if (this.phoneReturningWindows.has(id)) { continue; }
+      const timer = this.phoneFloatingCloseTimers.get(id);
+      if (timer !== undefined) { clearTimeout(timer); this.phoneFloatingCloseTimers.delete(id); }
+      const floating = this.phoneFloatingWindows.get(id);
+      if (!floating) { continue; }
+      this.phoneReturningWindows.add(id);
+      floating.restoreMainWindow().then(() => {
+        LogUtil.info(TAG, 'Restored the main app from the phone floating window ' + id);
+        this.destroyPhoneFloating(id);
+      }).catch((err: BusinessError) => {
+        LogUtil.error(TAG, 'Failed to restore the main app from the phone floating window. Cause: ' + JSON.stringify(err));
+        this.showWindow(1);
+        this.destroyPhoneFloating(id);
+      });
+    }
+  }
+
   @LogMethod
   createWindow(param: NewWindowParam) {
     LogUtil.info(TAG, `[ohoswindow] in AppWindowAdapter createWindow, param is ${JSON.stringify(param)}`);
+    if (deviceInfo.deviceType === 'phone' && param.window_id &&
+      param.window_id.startsWith(ConfigData.WINDOW_PREFIX) && param.window_id !== ConfigData.DEFAULT_WINDOW_ID) {
+      this.createPhoneFloatingWindow(param);
+      return;
+    }
     let abilityName: string = kAbilityMap.get(param.ability_type) ?? 'EntryAbility';
     const want: Want = {
       bundleName: this.bundleName,
@@ -159,6 +293,16 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   closeWindow(id: number) {
+    if (this.phoneFloatingWindows.has(id)) {
+      if (this.phoneReturningWindows.has(id) || this.phoneFloatingCloseTimers.has(id)) { return; }
+      // Back-to-tab closes PiP then activates browser1; wait briefly to distinguish it.
+      const timer = setTimeout(() => {
+        this.phoneFloatingCloseTimers.delete(id);
+        this.destroyPhoneFloating(id);
+      }, 180);
+      this.phoneFloatingCloseTimers.set(id, timer);
+      return;
+    }
     let proxy = this.abilityManager.getProxy(id);
     proxy?.closeWindow();
   }
@@ -181,6 +325,9 @@ export class AppWindowAdapter extends BaseAdapter {
   @LogMethod
   activateWindow(id: number) {
     LogUtil.info(TAG, `[ohoswindow] in AppWindowAdapter activateWindow, id is ${id}`);
+    if (deviceInfo.deviceType === 'phone' && id === 1) {
+      this.restorePhoneMainFromFloating();
+    }
     this.showWindow(id);
   }
 
@@ -399,6 +546,10 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   startWindowMoving(id: number) {
+    if (deviceInfo.deviceType === 'phone' && this.phoneFloatingWindows.has(id)) {
+      const windowId = ConfigData.WINDOW_PREFIX + id;
+      if (!PhonePipWindowBridge.getInstance().noteNativeMove(windowId)) { return; }
+    }
     let window = this.getWindow(id);
     if (deviceInfo.sdkApiVersion >= 14) {
       window?.startMoving().then(() => {
@@ -412,6 +563,10 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   startWindowMovingWithOffset(id: number, offsetX: number, offsetY: number) {
+    if (deviceInfo.deviceType === 'phone' && this.phoneFloatingWindows.has(id)) {
+      const windowId = ConfigData.WINDOW_PREFIX + id;
+      if (!PhonePipWindowBridge.getInstance().noteNativeMove(windowId)) { return; }
+    }
     let window = this.getWindow(id);
     if (deviceInfo.sdkApiVersion >= 15) {
       window?.startMoving(offsetX, offsetY).then(() => {
@@ -456,6 +611,10 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   restore(id: number) {
+    if (deviceInfo.deviceType === 'phone' && id === 1 && this.phoneFloatingCloseTimers.size > 0) {
+      this.restorePhoneMainFromFloating();
+      return;
+    }
     let windowClass = this.getWindow(id);
     if (!windowClass) {
       LogUtil.error(TAG, 'Failed to obtain the main window.');
