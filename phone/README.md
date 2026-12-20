@@ -4,6 +4,9 @@
 
 ## 浏览与系统集成
 
+- 普通网页上长按已加载的网络图片，可在菜单中选择「预览图片」。预览支持双指缩放、双击、拖动和在新标签页打开。预览内容取自 Chromium 当前页面，只有主动打开原图时才会导航。
+- 支持视频画中画的网站可以请求鸿蒙系统画中画。能否自动进入还取决于网站、浏览器的自动画中画权限和系统支持。
+- 无痕网页和无痕标签列表启用系统窗口隐私保护。保护未就绪时会遮挡内容，失败后可重试或返回普通标签页。
 - 标签总览支持切换普通和无痕标签、标签分组，以及撤销关闭。普通模式会保存当前标签和前进、后退记录，等待撤销的标签会从恢复列表中排除。关闭最后一个无痕标签会清理该隐私会话的 Cookie 和站点存储。
 - 地址栏建议、常用网站、历史记录、书签、下载和网站设置接入 Chromium 服务。可从首页头像或「设置 → 账号和 Google 服务」登录、查看同步状态并选择同步内容。
 - 如果账号提示需要验证身份才能同步密码，在账号页点「请验证是您本人在操作」。单进程设备会先提示保存普通标签页，重启进入仅允许 Google 账号站点的验证页。请事先保存未提交的内容，无痕标签页将关闭。完成后点「返回 Chromium」恢复普通标签页。网络中断不会取消已选的同步项目。
@@ -21,7 +24,7 @@
 python3 phone/build.py
 ```
 
-脚本在 WSL 的私有 overlayfs 挂载中应用 `native/phone-ui.patch` 并增量编译。HAP 构建从固定的桌面壳提交提取共用源码到 `phone/build/project`，在该副本中应用 `native/phone-hap.patch`，再用 Windows DevEco Studio 26 打包。只修改 ArkTS 后可运行 `python3 phone/build.py --reuse-phone-engine`。
+构建前请同步更新 HAP 仓库和 [chromium-ohos 内核仓库](https://github.com/nimmi114514/chromium-ohos)。脚本在 WSL 的私有 overlayfs 挂载中先应用本目录的 `native/phone-ui.patch`，再应用内核仓库的 `phone/phone-media.patch`，最后增量编译。HAP 构建从固定的桌面壳提交提取共用源码到 `phone/build/project`，在该副本中应用 `native/phone-hap.patch`，再用 Windows DevEco Studio 26 打包。只修改 ArkTS 后可运行 `python3 phone/build.py --reuse-phone-engine`。更新原生补丁后需先重新编译手机内核，或换用同一版本的手机版 `libadapter.so`、`libchrome_main_web.so` 和 `resources.pak`。旧版运行库无法向菜单提供预览数据。
 
 默认产物为 `phone/outputs/Chromium_phone_unsigned.hap`，包含网页通行密钥权限声明。安装需要已获该权限的手机签名 Profile。没有授权时，请使用下文的兼容包。若已获授权，可复用上一步编译的手机内核生成签名包并安装。
 

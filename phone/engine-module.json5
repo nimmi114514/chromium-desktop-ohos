@@ -8,6 +8,7 @@
       { "name": "ohos.permission.ACCESS_BIOMETRIC" },
       { "name": "ohos.permission.GET_NETWORK_INFO" },
       { "name": "ohos.permission.MICROPHONE", "reason": "$string:microphone" },
+      { "name": "ohos.permission.PRIVACY_WINDOW" },
       { "name": "ohos.permission.CAMERA", "reason": "$string:camera" }
     ]
   }
