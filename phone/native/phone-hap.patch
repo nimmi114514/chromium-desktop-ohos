@@ -211,7 +211,7 @@ index 9eb6b3d..7cc1b06 100644
      if (appId !== undefined) {
        vec_args.push(appId);
      }
-@@ -167,6 +169,37 @@ export class CmdArgsHelper {
+@@ -167,6 +169,41 @@ export class CmdArgsHelper {
        }
      }
  
@@ -240,6 +240,10 @@ index 9eb6b3d..7cc1b06 100644
 +        vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
 +      }
 +      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');
++      // The phone hosts a video surface, but has no document PiP window.
++      // Match Android's default so dual-mode players select the video API
++      // before moving their video into a document the shell cannot display.
++      vec_args.push('--disable-blink-features=DocumentPictureInPictureAPI');
 +      // Both normal and isolated verification launches discard external
 +      // JS flags. Preserve the original system decision without probing again.
 +      if (jsFlagsValue && jsFlagsValue.split(' ').includes('--jitless')) {

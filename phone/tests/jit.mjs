@@ -25,7 +25,7 @@ try {
 
 for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verification', phone]]) {
   const code = stripTypeScriptTypes(source.replace(/^import .*$/gm, '').replaceAll('export ', ''));
-  function flags(native, deviceType = 'phone', sdkApiVersion = 26) {
+  function launchArgs(native, deviceType = 'phone', sdkApiVersion = 26) {
     const helper = runInNewContext(code + '\nCmdArgsHelper', {
       deviceInfo: { deviceType, sdkApiVersion },
       JsBindingUtils: { getNativeContext: () => native },
@@ -37,8 +37,18 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
     helper.prepareGoogleConfig = () => null;
     const args = Array.from(helper.buildArgs('about:blank', undefined, undefined, name !== 'desktop'));
     assert.equal(args.includes('--ohos-phone-vault=3:4321'), name === 'verification');
-    return args.filter(arg => arg.startsWith('--js-flags='));
+    return args;
   }
+
+  function flags(...params) {
+    return launchArgs(...params).filter(arg => arg.startsWith('--js-flags='));
+  }
+
+  test(name + ': only the phone shell omits document PiP, keeping video PiP available', () => {
+    const args = launchArgs({ ShouldDisableJit: () => false });
+    const pipFlags = args.filter(arg => arg.startsWith('--disable-') && /PictureInPicture/.test(arg));
+    assert.deepEqual(pipFlags, name === 'desktop' ? [] : ['--disable-blink-features=DocumentPictureInPictureAPI']);
+  });
 
   test(name + ': only a successful explicit approval enables JIT', () => {
     let calls = 0;
