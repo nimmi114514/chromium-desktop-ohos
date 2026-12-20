@@ -633,6 +633,7 @@ struct PhoneBrowser {
   @State homeInvalid: boolean = false;
   @State private addressLeft: number = 0;
   @State private addressWidth: number = 0;
+  @State private addressMenuVisible: boolean = false;
   private fromHomeSearch: boolean = false;
   private languageScroller: Scroller = new Scroller();
   private translationScroller: Scroller = new Scroller();
@@ -2786,26 +2787,50 @@ struct PhoneBrowser {
   }
 
   @Builder
+  addressText() {
+    // Android's url_bar.xml has no pressed background. Anchor the long-press
+    // menu to the URL text, leaving the adjacent icon buttons independent.
+    Button({ type: ButtonType.Normal, stateEffect: false }) {
+      Text() {
+        if (!this.largeScreen) {
+          Span(this.currentUrl ? this.host(this.currentUrl) : '搜索或输入网址').fontColor(this.colors.ink)
+        } else if (this.showStartPage || !this.currentUrl) {
+          Span(this.searchHint()).fontColor(this.colors.subtle)
+        } else {
+          Span(tabletLocation(this.currentUrl).origin).fontColor(this.colors.ink)
+          Span(tabletLocation(this.currentUrl).rest).fontColor(this.colors.subtle)
+        }
+      }.width('100%').fontSize(16).maxLines(1).textAlign(TextAlign.Start)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        // Anchor to the line box, not the 40/48 vp hit target. Compensate
+        // for the menu's content inset to align its labels with the URL.
+        .bindContextMenu(this.addressMenuVisible, this.addressMenu(), {
+          placement: this.toolbarAtBottom() ? Placement.TopLeft : Placement.BottomLeft,
+          offset: { x: -16, y: 0 },
+          onDisappear: () => { this.addressMenuVisible = false; }
+        })
+    }.height(this.largeScreen ? 48 : 40).layoutWeight(1)
+      .padding({ left: 0, right: this.largeScreen ? (this.tabletButtons().bookmark ? 0 : 16) : 12 })
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).draggable(false)
+      .accessibilityText('地址栏').onClick(() => this.editAddress())
+      .priorityGesture(LongPressGesture({ duration: 500 }).onAction(() => {
+        if (!this.editing && (!this.largeScreen || (!this.showStartPage && !!this.currentUrl))) {
+          this.addressMenuVisible = true;
+        }
+      }))
+      .onDisAppear(() => { this.addressMenuVisible = false; })
+  }
+
+  @Builder
   tabletAddress() {
     // Android's modern_toolbar_tablet_text_box_background has 4 dp insets.
     // Anchor the focused popover to the full hit area, not the inset fill.
     Stack() {
-      Row().width('100%').height(40).borderRadius(24).backgroundColor((this.colors.field))
+      Row().width('100%').height(40).borderRadius(24).backgroundColor(this.colors.field)
         .hitTestBehavior(HitTestMode.None)
       Row() {
         this.addressStatus()
-        Button({type:ButtonType.Normal}) {
-          Text() {
-            if (this.showStartPage || !this.currentUrl) {
-              Span(this.searchHint()).fontColor((this.colors.subtle))
-            } else {
-              Span(tabletLocation(this.currentUrl).origin).fontColor((this.colors.ink))
-              Span(tabletLocation(this.currentUrl).rest).fontColor((this.colors.subtle))
-            }
-          }.width('100%').fontSize(16).maxLines(1).textAlign(TextAlign.Start)
-            .textOverflow({overflow:TextOverflow.Ellipsis})
-        }.height(48).layoutWeight(1).padding({left:0, right:this.tabletButtons().bookmark ? 0 : 16})
-          .backgroundColor(Color.Transparent).accessibilityText('地址栏').onClick(() => this.editAddress())
+        this.addressText()
         if (this.tabletButtons().bookmark) {
           Button({type:ButtonType.Circle}) {
             Image(this.canSharePage() ? this.bookmarkIcon() : $r('app.media.phone_menu_star')).width(24).height(24)
@@ -2848,15 +2873,9 @@ struct PhoneBrowser {
       } else if (!this.showStartPage || this.privateMode) {
         Row() {
           this.addressStatus()
-          Button({ type: ButtonType.Normal }) {
-            Text(this.currentUrl ? this.host(this.currentUrl) : '搜索或输入网址').fontSize(16)
-              .fontColor(this.colors.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%').textAlign(TextAlign.Start)
-          }.height(40).layoutWeight(1).padding({ right: 12 }).backgroundColor(Color.Transparent)
-            .accessibilityText('地址栏').onClick(() => this.editAddress())
+          this.addressText()
         }.height(40).layoutWeight(1).borderRadius(20).clip(true)
           .backgroundColor(this.colors.field)
-          .bindContextMenu(this.addressPositionMenu(), ResponseType.LongPress)
       } else {
         Blank().layoutWeight(1)
         Button({ type: ButtonType.Circle }) { this.accountAvatar(28, true) }
@@ -2915,13 +2934,15 @@ struct PhoneBrowser {
   }
 
   @Builder
-  addressPositionMenu() {
+  addressMenu() {
     Menu() {
+      if (!this.largeScreen) {
+        MenuItem({ content: this.bottomToolbar ? '将地址栏移至顶部' : '将地址栏移至底部' })
+          .onClick(() => { this.bottomToolbar = !this.bottomToolbar; })
+      }
       if (this.currentUrl) {
         MenuItem({ content: '复制链接' }).onClick(() => this.copyAddressLink())
       }
-      MenuItem({ content: this.bottomToolbar ? '将地址栏移至顶部' : '将地址栏移至底部' })
-        .onClick(() => { this.bottomToolbar = !this.bottomToolbar; })
     }
   }
 

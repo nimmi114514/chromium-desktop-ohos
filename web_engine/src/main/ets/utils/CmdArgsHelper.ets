@@ -111,13 +111,13 @@ export class CmdArgsHelper {
     }
 
     // 获取devConfig参数并整合
-    const nativeContext = CmdArgsHelper.getNativeContext();
-    if (typeof nativeContext.GetDevCommandLines === 'function') {
-      try {
+    try {
+      const nativeContext = CmdArgsHelper.getNativeContext();
+      if (typeof nativeContext.GetDevCommandLines === 'function') {
         vec_args = vec_args.concat(nativeContext.GetDevCommandLines());
-      } catch (err) {
-        LogUtil.warn(TAG, 'GetDevCommandLines unavailable; using built-in arguments');
       }
+    } catch (err) {
+      LogUtil.warn(TAG, 'GetDevCommandLines unavailable; using built-in arguments');
     }
 
     let resDir = '--bundle-installation-dir=' + getContext().resourceDir;
@@ -176,16 +176,15 @@ export class CmdArgsHelper {
     const isTablet = (deviceType === 'tablet');
     const needJitlessForTablet = isTablet && (sdkVersion < SDK_VERSION_19);
 
-    // 安全模式+权限判断需要jitless
-    // Older adapter libraries do not export this optional capability.
-    let securityJitless = false;
-    const nativeContext = CmdArgsHelper.getNativeContext();
-    if (typeof nativeContext.ShouldDisableJit === 'function') {
-      try {
-        securityJitless = nativeContext.ShouldDisableJit();
-      } catch (err) {
-        LogUtil.warn(TAG, 'ShouldDisableJit unavailable; keeping JIT enabled');
+    // Only an explicit false from the native probe permits JIT.
+    let securityJitless = true;
+    try {
+      const nativeContext = CmdArgsHelper.getNativeContext();
+      if (typeof nativeContext.ShouldDisableJit === 'function') {
+        securityJitless = nativeContext.ShouldDisableJit() !== false;
       }
+    } catch (err) {
+      LogUtil.warn(TAG, 'ShouldDisableJit unavailable; using JITless');
     }
 
     // 合并系统需求(平板+安全模式)

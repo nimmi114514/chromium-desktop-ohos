@@ -211,7 +211,7 @@ index 9eb6b3d..7cc1b06 100644
      if (appId !== undefined) {
        vec_args.push(appId);
      }
-@@ -167,6 +169,45 @@ export class CmdArgsHelper {
+@@ -167,6 +169,37 @@ export class CmdArgsHelper {
        }
      }
  
@@ -240,17 +240,9 @@ index 9eb6b3d..7cc1b06 100644
 +        vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
 +      }
 +      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');
-+      // Let the runtime's permission and security check decide whether JIT
-+      // must be disabled. Older adapters without the query keep JIT enabled.
-+      let disableJit = false;
-+      if (typeof nativeContext.ShouldDisableJit === 'function') {
-+        try {
-+          disableJit = nativeContext.ShouldDisableJit();
-+        } catch (err) {
-+          LogUtil.warn(TAG, 'ShouldDisableJit unavailable; keeping JIT enabled');
-+        }
-+      }
-+      if (disableJit) {
++      // Both normal and isolated verification launches discard external
++      // JS flags. Preserve the original system decision without probing again.
++      if (jsFlagsValue && jsFlagsValue.split(' ').includes('--jitless')) {
 +        vec_args.push('--js-flags=--jitless');
 +      }
 +    }

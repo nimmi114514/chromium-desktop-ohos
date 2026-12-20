@@ -70,9 +70,10 @@ def stage_shared_sources(project):
             archive.extractall(project, filter='data')
         if process.wait():
             raise RuntimeError('Cannot stage shared sources for the phone build')
-    # The per-display capabilities must match the shared native ScreenAdapter.
-    display_adapter = Path('web_engine/src/main/ets/adapter/DisplayAdapter.ets')
-    copy(ROOT / display_adapter, project / display_adapter)
+    # Both products must use the current display and JIT capability checks.
+    for path in ('adapter/DisplayAdapter.ets', 'utils/CmdArgsHelper.ets'):
+        source = Path('web_engine/src/main/ets') / path
+        copy(ROOT / source, project / source)
     # git archive brings the base commit's Hvigor settings, not the current ones.
     copy(PHONE / 'hvigor-config.json5', project / 'hvigor/hvigor-config.json5')
     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1',
@@ -200,6 +201,10 @@ def main():
                        ('ets/PhoneTabStrip.ets', 'chromium/src/main/ets/pages/PhoneTabStrip.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
+    # The pinned shell still contains a 64px splash icon. Use the shared
+    # full-resolution logo while retaining the phone's layered launcher.
+    splash = Path('AppScope/resources/base/media/app_icon.png')
+    copy(ROOT / splash, project / splash)
     shutil.copytree(PHONE / 'app-resources', project / 'AppScope/resources', dirs_exist_ok=True)
     shutil.copytree(PHONE / 'resources', project / 'chromium/src/main/resources', dirs_exist_ok=True)
     pages = project / 'chromium/src/main/resources/base/profile/main_pages.json'

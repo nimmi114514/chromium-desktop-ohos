@@ -32,7 +32,7 @@ hdc install -r phone/outputs/Chromium_phone_signed.hap
 
 ## 运行限制
 
-当前为 API 26 开发预览。自编 Chromium 的 V8 使用 JITless，启动时会查询系统是否支持 Native 子进程。在不支持的手机上，普通网页与浏览器共享一个进程。可参阅 [Orbira 的手机运行模式](https://github.com/ShixmSimon/orbira-browser/blob/cc330252c0e014a64f4bf09ec5921df592e031e6/docs/OHOS_RENDERER_ISOLATION.md)。
+当前为 API 26 开发预览。手机版声明了 `ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY`。构建前请确认手机签名 Profile 已包含该授权。每次启动时，只有确认系统未开启高级安全模式、应用具备该权限，且一页临时内存通过 V8 所需的权限切换检查，才启用 JIT。查询异常、结果未知或检查失败时自动使用 JITless。浏览器还会单独查询系统是否支持 Native 子进程。在不支持的手机上，普通网页与浏览器共享一个进程。可参阅 [Orbira 的手机运行模式](https://github.com/ShixmSimon/orbira-browser/blob/cc330252c0e014a64f4bf09ec5921df592e031e6/docs/OHOS_RENDERER_ISOLATION.md)。
 
 ## 网页通行密钥
 
