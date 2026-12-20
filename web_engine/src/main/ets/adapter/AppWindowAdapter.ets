@@ -127,6 +127,11 @@ export class AppWindowAdapter extends BaseAdapter {
         return;
       }
       this.phoneFloatingWindows.set(widget, data);
+      if (AppStorage.get<boolean>('phoneIncognitoPrivacy') === true) {
+        data.setWindowPrivacyMode(true).catch((privacyErr: BusinessError) => {
+          LogUtil.warn(TAG, 'Failed to protect the phone floating window. Cause: ' + JSON.stringify(privacyErr));
+        });
+      }
       const bounds = param.bounds;
       if (bounds && bounds.width > 0 && bounds.height > 0) {
         data.moveWindowTo(bounds.left, bounds.top).then(() => {

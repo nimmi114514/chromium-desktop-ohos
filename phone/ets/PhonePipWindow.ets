@@ -1,4 +1,5 @@
 import { display, window } from '@kit.ArkUI';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { PhoneNativeWindowSlot } from './PhoneNativeWindowSlot';
 import { PhonePipWindowBridge } from 'web_engine/src/main/ets/common/PhonePipWindowBridge';
 
@@ -27,6 +28,7 @@ function copyRect(rect: PhoneFloatRect): PhoneFloatRect {
 @Component
 struct PhonePipWindow {
   @StorageLink('phonePipWindowId') windowId: string = '';
+  @StorageLink('phoneIncognitoPrivacy') @Watch('onIncognitoPrivacyChanged') private incognito: boolean = false;
   @State private dockedSide: string = '';
   @State private dockInteractive: boolean = false;
   @State private dockOpacity: number = 1;
@@ -54,12 +56,14 @@ struct PhonePipWindow {
   private animating: boolean = false;
   private animationTimer: number = -1;
   private animationGeneration: number = 0;
+  private privacyRequest: number = 0;
   private dockedTarget: PhoneFloatRect | undefined = undefined;
 
   aboutToAppear(): void {
     try {
       const target = window.findWindow(this.windowId);
       this.floatWindow = target;
+      this.applyWindowPrivacy(this.incognito);
       this.bridge.attach(this.windowId);
       const screen = display.getDefaultDisplaySync();
       this.density = screen.densityPixels > 0 ? screen.densityPixels : 1;
@@ -144,6 +148,33 @@ struct PhonePipWindow {
     } finally {
       this.applying = false;
     }
+  }
+
+  private onIncognitoPrivacyChanged(): void {
+    this.applyWindowPrivacy(this.incognito);
+  }
+
+  private applyWindowPrivacy(enabled: boolean): void {
+    const target = this.floatWindow;
+    if (!target) { return; }
+    const request = ++this.privacyRequest;
+    try {
+      target.setWindowPrivacyMode(enabled).then(() => {
+        if (request === this.privacyRequest) {
+          console.info('PhonePipWindow privacy=' + enabled);
+        }
+      }).catch((err: BusinessError) => {
+        if (request === this.privacyRequest) {
+          console.warn('PhonePipWindow privacy mode failed: ' + err.code);
+        }
+      });
+    } catch (err) {
+      console.warn('PhonePipWindow privacy mode unavailable: ' + JSON.stringify(err));
+    }
+  }
+
+  onPageShow(): void {
+    this.applyWindowPrivacy(this.incognito);
   }
 
   private waitFrame(milliseconds: number): Promise<void> {

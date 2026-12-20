@@ -107,6 +107,7 @@ interface PhoneLanguage {
   editable: boolean;
 }
 const toolbarActions: string[] = ['打开新的标签页','分享此页','添加到书签','翻译'];
+const privacyModeTimeoutMs = 2500;
 const selectionButtonHeight = 28;
 const selectionMenuPadding = 6;
 const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
@@ -748,7 +749,7 @@ struct PhoneBrowser {
   private stripMenuPrivate: boolean = false;
   @State @Watch('syncBarColors') showStartPage: boolean = false;
   @State loadProgress: number = -1;
-  @State @Watch('syncBarColors') privateMode: boolean = false;
+  @State @Watch('onPrivateModeChanged') privateMode: boolean = false;
   @State pageFullscreen: boolean = false;
   private privateFullscreenHandler?: FullScreenExitHandler;
   private privateFullscreenTab: number = -1;
@@ -922,6 +923,8 @@ struct PhoneBrowser {
       this.mountingEngine = true;
       return;
     }
+    AppStorage.setOrCreate('phoneIncognitoPrivacy', this.privateMode);
+    this.updateWindowPrivacy();
     this.getUIContext().getHostContext()?.eventHub.on(PHONE_NOTICE_EVENT, this.showNotice);
     const context = this.getUIContext().getHostContext();
     if (context) {
@@ -1658,6 +1661,7 @@ struct PhoneBrowser {
   }
 
   private secondaryChanged(): void {
+    this.updateWindowPrivacy();
     if (this.library && this.selectionMenu) { this.dismissSiteDialogs(); }
     this.homeOverlayChanged();
     const path = this.menuNav.getAllPathName() || [];
@@ -1706,6 +1710,11 @@ struct PhoneBrowser {
   }
 
   private insetWindow?: window.Window;
+  private privacyApplied: boolean | undefined = undefined;
+  private privacyRequest: number = 0;
+  private privacyTimer: number = -1;
+  @State private privacyProtected: boolean = false;
+  @State private privacyFailed: boolean = false;
   @State private keyboardHeight: number = 0;
   private keyboardHiding: boolean = false;
   private updateKeyboardHeight(height: number): void {
@@ -1979,6 +1988,88 @@ struct PhoneBrowser {
     return this.largeScreen || this.colors.arkTheme ? this.colors.toolbar : this.browserSurface();
   }
 
+  private onPrivateModeChanged(): void {
+    this.syncBarColors();
+    this.updateWindowPrivacy();
+  }
+
+  private clearPrivacyTimer(): void {
+    if (this.privacyTimer >= 0) {
+      clearTimeout(this.privacyTimer);
+      this.privacyTimer = -1;
+    }
+  }
+
+  private updateWindowPrivacy(force: boolean = false): void {
+    AppStorage.setOrCreate('phoneIncognitoPrivacy', this.privateMode);
+    const enabled = this.privateMode && this.library !== 'settings';
+    if (!force && this.privacyApplied === enabled) { return; }
+    if (force && enabled && this.privacyProtected) { return; }
+    const name = this.getUIContext().getWindowName();
+    const request = ++this.privacyRequest;
+    this.clearPrivacyTimer();
+    this.privacyApplied = undefined;
+    this.privacyFailed = false;
+    if (enabled) {
+      this.privacyProtected = false;
+    }
+    if (!name) {
+      if (enabled) { this.privacyFailed = true; }
+      return;
+    }
+    try {
+      const win = window.findWindow(name);
+      this.privacyTimer = setTimeout(() => {
+        this.privacyTimer = -1;
+        if (request !== this.privacyRequest || this.privacyApplied === enabled) { return; }
+        this.privacyApplied = undefined;
+        this.privacyProtected = false;
+        if (enabled) {
+          this.privacyFailed = true;
+          console.warn('Window privacy mode timed out');
+        }
+      }, privacyModeTimeoutMs);
+      win.setWindowPrivacyMode(enabled).then(() => {
+        if (request !== this.privacyRequest) { return; }
+        this.clearPrivacyTimer();
+        this.privacyApplied = enabled;
+        this.privacyFailed = false;
+        if (enabled) { this.privacyProtected = true; }
+      }).catch((err: BusinessError) => {
+        if (request !== this.privacyRequest) { return; }
+        this.clearPrivacyTimer();
+        this.privacyApplied = undefined;
+        this.privacyProtected = false;
+        if (enabled) { this.privacyFailed = true; }
+        console.warn('Window privacy mode failed: ' + err.code);
+      });
+    } catch (err) {
+      this.clearPrivacyTimer();
+      this.privacyApplied = undefined;
+      this.privacyProtected = false;
+      if (enabled) { this.privacyFailed = true; }
+      console.warn('Window privacy mode unavailable: ' + JSON.stringify(err));
+    }
+  }
+
+  private releaseWindowPrivacy(): void {
+    AppStorage.setOrCreate('phoneIncognitoPrivacy', false);
+    this.clearPrivacyTimer();
+    this.privacyRequest++;
+    this.privacyApplied = undefined;
+    this.privacyProtected = false;
+    this.privacyFailed = false;
+    const name = this.getUIContext().getWindowName();
+    if (!name) { return; }
+    try {
+      window.findWindow(name).setWindowPrivacyMode(false).catch((err: BusinessError) => {
+        console.warn('Window privacy mode release failed: ' + err.code);
+      });
+    } catch (err) {
+      console.warn('Window privacy mode release unavailable: ' + JSON.stringify(err));
+    }
+  }
+
   private async syncBarColors(): Promise<void> {
     this.syncTheme();
     this.syncToolbarInset();
@@ -2011,6 +2102,7 @@ struct PhoneBrowser {
 
   onPageShow(): void {
     this.pageVisible = true;
+    this.updateWindowPrivacy(true);
     if (this.vaultRequest) {
       this.observeInsets();
       this.readInsets();
@@ -2088,6 +2180,7 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    this.releaseWindowPrivacy();
     this.transferTask?.dispose();
     this.transferTask = undefined;
     this.googleVerification.cancel();
@@ -8264,6 +8357,20 @@ struct PhoneBrowser {
           .padding({ top: this.topInset, bottom: this.bottomInset })
       }
       if (this.lockCoversTabs()) { this.privateLockScreen() }
+      if (this.privateMode && this.library !== 'settings' && !this.privacyProtected) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.privacyFailed) {
+            Column({ space: 12 }) {
+              Text('无痕保护暂不可用').fontSize(20).fontWeight(FontWeight.Medium).fontColor(Color.White)
+              Text('为保护隐私，已隐藏无痕内容').fontSize(14).fontColor('#B3FFFFFF')
+              Button('重试').onClick(() => this.updateWindowPrivacy(true))
+            }.padding(24)
+          }
+        }
+        .id('phonePrivacyShield')
+        .width('100%').height('100%').backgroundColor(Color.Black).zIndex(100000)
+        .hitTestBehavior(HitTestMode.Default)
+      }
     }.width('100%').height(LayoutPolicy.matchParent)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .onAppear(() => this.observeInsets())

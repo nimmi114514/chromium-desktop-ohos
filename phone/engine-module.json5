@@ -9,7 +9,8 @@
       { "name": "ohos.permission.GET_NETWORK_INFO" },
       { "name": "ohos.permission.MICROPHONE", "reason": "$string:microphone" },
       { "name": "ohos.permission.CAMERA", "reason": "$string:camera" },
-      { "name": "ohos.permission.SYSTEM_FLOAT_WINDOW" }
+      { "name": "ohos.permission.SYSTEM_FLOAT_WINDOW" },
+      { "name": "ohos.permission.PRIVACY_WINDOW" }
     ]
   }
 }
