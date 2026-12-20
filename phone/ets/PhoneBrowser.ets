@@ -559,6 +559,17 @@ struct PhoneBrowser {
   @State privateRefreshId: number = -1;
   @State toolbarDragX: number = 0;
   @State toolbarDragY: number = 0;
+  @State private toolbarSwipePreview?: TabPreview = undefined;
+  @State private toolbarSwipeFrame: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
+  @State private toolbarSwipeOpacity: number = 1;
+  @State private toolbarSwipeX: number = 0;
+  private toolbarSwipeTarget: number = -1;
+  private toolbarSwipeSide: number = 1;
+  private toolbarSwipeSettling: boolean = false;
+  private toolbarSwipeRevealStarted: boolean = false;
+  private toolbarSwipeRun: number = 0;
+  private toolbarSwipeRevealTimer: number = -1;
+  private toolbarOutgoingCapture: number = -1;
   private toolbarAxis: string = '';
   private toolbarStartTab: number = -1;
   private toolbarStartPrivate: boolean = false;
@@ -1526,6 +1537,10 @@ struct PhoneBrowser {
     this.requestDiscover();
     if (!this.editing) { this.address = this.currentUrl; }
     this.syncToolbarInset();
+    if (this.toolbarSwipeSettling && this.toolbarSwipeTarget >= 0 && this.toolbarSwipeTarget === this.activeId &&
+        !this.toolbarSwipeRevealStarted && !this.loading) {
+      this.revealToolbarSwipe();
+    }
   }
 
   private updateNavigation(state: BrowserState): void {
@@ -2052,6 +2067,7 @@ struct PhoneBrowser {
     this.clearPrivateSelection();
     this.dismissSiteDialogs(true);
     this.resetTabMotion();
+    this.resetToolbarSwipe();
     this.clearPhrase();
     this.stopTimer();
   }
@@ -2083,6 +2099,7 @@ struct PhoneBrowser {
     this.dismissPageAction();
     this.pageVisible = false;
     this.resetTabMotion();
+    this.resetToolbarSwipe();
     this.insetWindow?.off('avoidAreaChange', this.onInsetsChanged);
     this.insetWindow?.off('windowSizeChange', this.onWindowSized);
     try { display.off('change', this.onDisplayChanged); } catch (_) {}
@@ -2690,11 +2707,67 @@ struct PhoneBrowser {
     this.toolbarAxis = '';
     this.toolbarStartTab = this.activeId;
     this.toolbarStartPrivate = this.privateMode;
+    if (this.toolbarSwipeSettling) { return; }
+    ++this.toolbarSwipeRun;
+    this.toolbarOutgoingCapture = -1;
+    this.dropToolbarSwipePreview();
+  }
+
+  private captureToolbarOutgoingPreview(force: boolean = false): void {
+    if (this.privateMode || this.toolbarStartPrivate || this.showStartPage) { return; }
+    const tab = this.tabs.find((item: PhoneTab): boolean => item.id === this.activeId);
+    if (!tab?.previewKey || this.isStart(tab.url) || (!force && this.toolbarOutgoingCapture === tab.id)) { return; }
+    this.toolbarOutgoingCapture = tab.id;
+    // Native overview only captures the active tab. Refresh the page being
+    // left now, before select moves it to the background.
+    this.send('overview', String(tab.id));
   }
 
   private toolbarDragAllowed(): boolean {
     return !this.editing && !this.menuOpen && !this.library && !this.finding && !this.tabSheet &&
-      this.activeId === this.toolbarStartTab && this.privateMode === this.toolbarStartPrivate;
+      !this.toolbarSwipeSettling && this.activeId === this.toolbarStartTab &&
+      this.privateMode === this.toolbarStartPrivate;
+  }
+
+  private toolbarSwipeTabPreview(tab: PhoneTab): TabPreview | undefined {
+    if (this.privateMode || this.toolbarStartPrivate) { return undefined; }
+    const preview = this.previews.get(tab.id);
+    if (preview && preview.url === tab.url && preview.key === tab.previewKey) { return preview; }
+    const saved = tab.previewKey ? this.savedPreviews.get(tab.previewKey) : undefined;
+    return saved ? { key: tab.previewKey, url: tab.url, source: saved.source, aspect: saved.aspect } : undefined;
+  }
+
+  private dropToolbarSwipePreview(): void {
+    this.toolbarSwipePreview = undefined;
+    this.toolbarSwipeTarget = -1;
+    this.toolbarSwipeX = 0;
+    this.toolbarSwipeOpacity = 1;
+  }
+
+  private updateToolbarSwipePreview(dx: number): void {
+    if (this.toolbarSwipeSettling) { return; }
+    const tab = this.adjacentTab(dx);
+    if (!dx || !tab) {
+      this.dropToolbarSwipePreview();
+      return;
+    }
+    const side = dx < 0 ? 1 : -1;
+    if (!this.toolbarSwipePreview || this.toolbarSwipeTarget !== tab.id || this.toolbarSwipeSide !== side) {
+      const preview = this.toolbarSwipeTabPreview(tab);
+      const bounds = preview ? this.pageBounds() : undefined;
+      if (!preview || !bounds) {
+        this.dropToolbarSwipePreview();
+        return;
+      }
+      this.toolbarSwipeTarget = tab.id;
+      this.toolbarSwipeSide = side;
+      this.toolbarSwipeFrame = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+      this.toolbarSwipeOpacity = 1;
+      this.toolbarSwipePreview = preview;
+    }
+    // Both pages follow the same resisted offset. The incoming page starts
+    // just outside the opposite edge and meets the live page at the seam.
+    this.toolbarSwipeX = (side > 0 ? this.windowWidth : -this.windowWidth) + this.toolbarDragX * 0.72;
   }
 
   private moveToolbarDrag(e: GestureEvent): void {
@@ -2706,9 +2779,71 @@ struct PhoneBrowser {
     if (this.toolbarAxis === 'x') {
       const limit: number = this.adjacentTab(e.offsetX) ? 92 : 18;
       this.toolbarDragX = resistedDrag(e.offsetX, limit);
+      this.updateToolbarSwipePreview(e.offsetX);
+      if (this.adjacentTab(e.offsetX)) { this.captureToolbarOutgoingPreview(); }
     } else if (this.toolbarAxis === 'y') {
       this.toolbarDragY = resistedDrag(Math.max(0, this.toolbarAtBottom() ? -e.offsetY : e.offsetY), 112);
     }
+  }
+
+  private returnToolbarDrag(): void {
+    const run = this.toolbarSwipeRun;
+    const exitX = this.toolbarSwipeSide > 0 ? this.windowWidth : -this.windowWidth;
+    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
+      if (run === this.toolbarSwipeRun && !this.toolbarSwipeSettling) { this.dropToolbarSwipePreview(); }
+    } }, () => {
+      this.toolbarDragX = 0;
+      this.toolbarDragY = 0;
+      if (this.toolbarSwipePreview) { this.toolbarSwipeX = exitX; }
+    });
+  }
+
+  private commitToolbarSwipe(targetId: number): void {
+    const run = this.toolbarSwipeRun;
+    this.toolbarSwipeSettling = true;
+    this.toolbarSwipeRevealStarted = false;
+    const direction = this.toolbarSwipeSide > 0 ? -1 : 1;
+    const offset = direction * Math.max(1, this.windowWidth) / 0.72;
+    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
+      if (run !== this.toolbarSwipeRun) { return; }
+      this.toolbarDragX = 0;
+      this.toolbarDragY = 0;
+      this.toolbarSwipeRevealTimer = setTimeout(() => {
+        if (run === this.toolbarSwipeRun) { this.revealToolbarSwipe(); }
+      }, 800);
+      this.action('select', String(targetId));
+    } }, () => {
+      this.toolbarDragX = offset;
+      this.toolbarSwipeX = 0;
+    });
+  }
+
+  private revealToolbarSwipe(): void {
+    if (!this.toolbarSwipeSettling || this.toolbarSwipeRevealStarted) { return; }
+    this.toolbarSwipeRevealStarted = true;
+    if (this.toolbarSwipeRevealTimer >= 0) {
+      clearTimeout(this.toolbarSwipeRevealTimer);
+      this.toolbarSwipeRevealTimer = -1;
+    }
+    const run = this.toolbarSwipeRun;
+    this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut, onFinish: () => {
+      if (run === this.toolbarSwipeRun) { this.resetToolbarSwipe(); }
+    } }, () => {
+      this.toolbarSwipeOpacity = 0;
+    });
+  }
+
+  private resetToolbarSwipe(): void {
+    ++this.toolbarSwipeRun;
+    if (this.toolbarSwipeRevealTimer >= 0) {
+      clearTimeout(this.toolbarSwipeRevealTimer);
+      this.toolbarSwipeRevealTimer = -1;
+    }
+    this.toolbarDragX = 0;
+    this.toolbarDragY = 0;
+    this.toolbarSwipeSettling = false;
+    this.toolbarSwipeRevealStarted = false;
+    this.dropToolbarSwipePreview();
   }
 
   private endToolbarDrag(e?: GestureEvent): void {
@@ -2716,35 +2851,46 @@ struct PhoneBrowser {
     const axis = this.toolbarAxis;
     this.toolbarAxis = '';
     const inward = e ? (this.toolbarAtBottom() ? -e.offsetY : e.offsetY) : 0;
-    this.getUIContext().animateTo({ curve: settingsPageSpring }, () => {
-      this.toolbarDragX = 0; this.toolbarDragY = 0;
-    });
-    if (!e || !allowed) { return; }
-    if (axis === 'y' && inward >= 48) { this.showTabs(); }
-    if (axis === 'x' && (Math.abs(e.offsetX) >= 56 ||
-        (Math.abs(e.offsetX) >= 24 && e.offsetX * e.velocityX > 0 && Math.abs(e.velocityX) >= 700))) {
-      const next = this.adjacentTab(e.offsetX);
-      if (next) { this.action('select', String(next.id)); }
+    if (!e || !allowed) {
+      this.returnToolbarDrag();
+      return;
     }
+    const next = axis === 'x' ? this.adjacentTab(e.offsetX) : undefined;
+    const commit = !!next && (Math.abs(e.offsetX) >= 56 ||
+      (Math.abs(e.offsetX) >= 24 && e.offsetX * e.velocityX > 0 && Math.abs(e.velocityX) >= 700));
+    if (commit && next) {
+      this.captureToolbarOutgoingPreview(true);
+      const side = e.offsetX < 0 ? 1 : -1;
+      if (this.toolbarSwipePreview && this.toolbarSwipeTarget === next.id && this.toolbarSwipeSide === side) {
+        this.commitToolbarSwipe(next.id);
+      } else {
+        this.returnToolbarDrag();
+        this.action('select', String(next.id));
+      }
+      return;
+    }
+    this.returnToolbarDrag();
+    if (axis === 'y' && inward >= 48) { this.showTabs(); }
   }
 
-  private dragHintTitle(dx: number): string {
-    const tab = this.adjacentTab(dx);
-    if (!tab) { return ''; }
-    return this.isStart(tab.url) ? '新标签页' : tab.title || this.host(tab.url);
+  @Builder
+  toolbarSwipePlaceholder() {
+    if (this.toolbarSwipePreview) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Image(this.toolbarSwipePreview.source)
+          .width(this.toolbarSwipeFrame.width).height(this.toolbarSwipeFrame.height)
+          .position({ x: this.toolbarSwipeFrame.x, y: this.toolbarSwipeFrame.y })
+          .objectFit(ImageFit.Cover).syncLoad(true)
+          .onError(() => { if (!this.toolbarSwipeSettling) { this.dropToolbarSwipePreview(); } })
+      }.width('100%').height('100%').backgroundColor(this.browserSurface())
+        .translate({ x: this.toolbarSwipeX }).opacity(this.toolbarSwipeOpacity)
+        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+    }
   }
 
   @Builder
   toolbarDragHint() {
-    if (this.toolbarDragX !== 0 && this.adjacentTab(this.toolbarDragX)) {
-      Row({space:10}) {
-        this.icon(() => this.privateMode ? $r('app.media.phone_menu_incognito') : $r('app.media.phone_tabs'), 20)
-        Text(this.dragHintTitle(this.toolbarDragX))
-          .fontSize(16).fontColor(this.colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-      }.constraintSize({maxWidth:'86%'}).height(48).padding({left:16,right:16}).borderRadius(24)
-        .backgroundColor(this.colors.module).shadow(ShadowStyle.OUTER_DEFAULT_XS)
-        .translate({x:this.toolbarDragX * 0.38}).opacity(Math.min(1, Math.abs(this.toolbarDragX) / 32))
-    } else if (this.toolbarDragY > 0) {
+    if (this.toolbarDragY > 0) {
       Row() { this.icon(() => $r('app.media.phone_tabs'), 22) }.width(44).height(44).justifyContent(FlexAlign.Center)
         .backgroundColor(this.colors.module).borderRadius(22).shadow(ShadowStyle.OUTER_DEFAULT_XS)
         .translate({y:(this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.35})
@@ -7349,6 +7495,7 @@ struct PhoneBrowser {
         .translate({ x: this.toolbarDragX * 0.72, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
         .scale({ x: 1 - this.toolbarDragY / 1800, y: 1 - this.toolbarDragY / 1800 })
         .borderRadius(this.toolbarDragY * 0.16).clip(this.toolbarDragY > 0)
+      this.toolbarSwipePlaceholder()
       if (this.pullDistance > 0 && this.currentUrl && !this.privateMode && !this.editing && !this.tabSheet) {
         Row() {
           Image($r('app.media.phone_refresh')).width(24).height(24)
@@ -7360,7 +7507,7 @@ struct PhoneBrowser {
           .opacity(Math.min(1,this.pullDistance / 18)).hitTestBehavior(HitTestMode.None)
           .transition(barTransition(-12)).accessibilityText(this.pullDistance >= 64 ? '松开刷新' : '下拉刷新')
       }
-      if ((this.toolbarDragX !== 0 || this.toolbarDragY > 0) && !this.editing && !this.library && !this.tabSheet) {
+      if (this.toolbarDragY > 0 && !this.editing && !this.library && !this.tabSheet) {
         Stack({alignContent:this.toolbarAtBottom() ? Alignment.Bottom : Alignment.Top}) { this.toolbarDragHint() }
           .width('100%').height('100%').padding({top:this.toolbarTop() + 64,bottom:64 + this.bottomInset})
           .accessibilityLevel('no-hide-descendants').hitTestBehavior(HitTestMode.None)
