@@ -16,14 +16,23 @@ test('mobile and compatibility UAs retain the actual engine and platform', () =>
   const { PrivateUserAgents, PHONE_COMPAT_HOSTS } = load({}, {});
   const ua = new PrivateUserAgents(original, '7.0');
   assert.match(ua.mobile, /\(Phone; OpenHarmony 7\.0\).*Chrome\/132\.0\.0\.0 Mobile .*ArkWeb\/6\.0\.0\.125/);
-  assert.doesNotMatch(ua.mobile, /Android|HuaweiBrowser/);
+  assert.doesNotMatch(ua.mobile, /Android|HuaweiBrowser|ArkWebCompat/);
   assert.equal(ua.compatible.replace('; Android 10', ''), ua.mobile);
   assert.match(ua.desktop, /X11; Linux x86_64/);
-  assert.doesNotMatch(ua.desktop, /Phone|Mobile|Android|OpenHarmony/);
+  assert.doesNotMatch(ua.desktop, /Phone|Mobile|Android|OpenHarmony|ArkWeb/);
   assert.ok(PHONE_COMPAT_HOSTS.includes('www.google.com'));
   assert.ok(PHONE_COMPAT_HOSTS.includes('www.baidu.com'));
   assert.ok(PHONE_COMPAT_HOSTS.every(host => /^[a-z0-9.-]+$/.test(host)));
   assert.ok(!PHONE_COMPAT_HOSTS.includes('accounts.google.com'));
+});
+
+test('a missing system ArkWeb version uses just the mobile compatibility token', () => {
+  const { PrivateUserAgents } = load({}, {});
+  const ua = new PrivateUserAgents(original.replace(' ArkWeb/6.0.0.125', ''), '7.0');
+  assert.match(ua.mobile, /Chrome\/132\.0\.0\.0 Mobile Safari\/537\.36 ArkWebCompat$/);
+  assert.doesNotMatch(ua.mobile, /Android|HuaweiBrowser|ArkWeb\//);
+  assert.equal(ua.compatible.replace('; Android 10', ''), ua.mobile);
+  assert.doesNotMatch(ua.desktop, /ArkWeb/);
 });
 
 test('a desktop override is local to one private tab and clearing it restores host rules', () => {

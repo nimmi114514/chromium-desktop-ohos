@@ -21,7 +21,9 @@ export class PrivateUserAgents {
     this.version = chrome ? chrome[1].split('.')[0] + '.0.0.0' : '';
     const product = ' AppleWebKit/537.36 (KHTML, like Gecko)' + (this.version ? ' Chrome/' + this.version : '');
     const platform = 'Mozilla/5.0 (Phone; OpenHarmony ' + release;
-    const suffix = ')' + product + ' Mobile Safari/537.36' + (ark ? ' ' + ark[0] : '');
+    // Keep the system's ArkWeb version when available. Some sites choose an
+    // Android download when the UA only mentions OpenHarmony.
+    const suffix = ')' + product + ' Mobile Safari/537.36 ' + (ark ? ark[0] : 'ArkWebCompat');
     this.mobile = platform + suffix;
     this.compatible = platform + '; Android 10' + suffix;
     this.desktop = 'Mozilla/5.0 (X11; Linux x86_64)' + product + ' Safari/537.36';

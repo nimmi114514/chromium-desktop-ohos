@@ -6195,7 +6195,7 @@
 +    const std::string version = base::CommandLine::ForCurrentProcess()
 +                                    ->GetSwitchValueASCII("ohos-phone-version");
 +    return BuildUserAgentFromOSAndProduct(
-+        "Phone; OpenHarmony " + version, product + " Mobile");
++        "Phone; OpenHarmony " + version, product + " Mobile") + " ArkWebCompat";
 +  }
 +#endif
    return ShouldSendUserAgentUnifiedPlatform()
@@ -9343,9 +9343,67 @@
        GetContentClient()->browser()->GetUserAgentMetadata(),
        devtools_handle_->pause_on_start(), devtools_handle_->dev_tools_token(),
        std::move(renderer_preferences), std::move(preference_watcher_receiver),
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -6,6 +6,7 @@
+
+ #include <variant>
+
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -20,6 +21,7 @@
+ #include "content/browser/loader/file_url_loader_factory.h"
+ #include "content/browser/loader/url_loader_factory_utils.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
++#include "content/browser/renderer_host/navigator_delegate.h"
+ #include "content/browser/renderer_host/policy_container_host.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/renderer_preferences_util.h"
+@@ -44,6 +46,7 @@
+ #include "content/public/browser/web_ui_url_loader_factory.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_features.h"
++#include "content/public/common/ohos_phone_user_agent.h"
+ #include "content/public/common/referrer.h"
+ #include "content/public/common/url_constants.h"
+ #include "ipc/constants.mojom.h"
+@@ -412,6 +415,31 @@
+
+   AddAdditionalRequestHeaders(resource_request.get(), browser_context);
+
++#if BUILDFLAG(IS_OHOS)
++  // The browser fetches the initial script before the worker exists. Dedicated
++  // workers inherit their document's UA, including "Desktop site". A shared
++  // worker can serve multiple tabs, so keep its UA scoped to its own URL.
++  if (initial_request_url.SchemeIsHTTPOrHTTPS() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    std::string agent;
++    if (request_destination == network::mojom::RequestDestination::kWorker &&
++        ancestor_render_frame_host.GetPage().is_overriding_user_agent()) {
++      auto* node = ancestor_render_frame_host.frame_tree_node();
++      agent = node->navigator()
++                  .GetDelegate()
++                  ->GetUserAgentOverride(node->frame_tree())
++                  .ua_string_override;
++    } else if (ohos_phone::NeedsCompatibilityToken(initial_request_url)) {
++      agent = ohos_phone::WithCompatibilityToken(
++          GetContentClient()->browser()->GetUserAgent());
++    }
++    if (!agent.empty()) {
++      resource_request->headers.SetHeaderIfMissing(
++          net::HttpRequestHeaders::kUserAgent, agent);
++    }
++  }
++#endif
++
+   // Notify that the request for fetching the main worker script is about to
+   // start to DevTools. It fires `Network.onRequestWillBeSent` event. For
+   // dedicated workers, `creator_render_frame_host` can be null when a worker
 --- /dev/null
 +++ b/content/public/common/ohos_phone_user_agent.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,49 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9365,13 +9423,6 @@
 +
 +namespace content::ohos_phone {
 +
-+// AppGallery checks navigator.userAgent for "arkweb" before offering its
-+// store:// button. Signal compatibility without claiming an ArkWeb version.
-+inline bool IsAppGallery(const GURL& url) {
-+  return url.SchemeIs("https") && url.host() == "appgallery.huawei.com" &&
-+         !url.has_port();
-+}
-+
 +// The ArkUI shell supplies the same mobile search hosts to Chromium and ArkWeb.
 +// Match a parsed destination, never a substring, referrer or previous tab URL.
 +inline bool NeedsCompatibilityToken(const GURL& url) {
@@ -9379,8 +9430,7 @@
 +      base::SplitString(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +                            "ohos-phone-ua-hosts"),
 +                        ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY));
-+  return IsAppGallery(url) ||
-+         (url.SchemeIsHTTPOrHTTPS() && std::ranges::contains(*hosts, url.host()));
++  return url.SchemeIsHTTPOrHTTPS() && std::ranges::contains(*hosts, url.host());
 +}
 +
 +// Keep the native platform in both the UA and Client Hints. Only the legacy
@@ -9395,12 +9445,6 @@
 +}
 +
 +inline std::string UserAgentForUrl(const GURL& url, std::string agent) {
-+  if (IsAppGallery(url)) {
-+    if (agent.starts_with("Mozilla/5.0 (Phone; OpenHarmony ") &&
-+        agent.find("ArkWeb") == std::string::npos)
-+      agent.append(" ArkWebCompat");
-+    return agent;
-+  }
 +  if (NeedsCompatibilityToken(url))
 +    return WithCompatibilityToken(std::move(agent));
 +  return agent;
