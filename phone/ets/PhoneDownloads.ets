@@ -1,3 +1,4 @@
+import { phoneHaptic } from './PhoneHaptics';
 import { PhoneColors } from './PhoneThemeColors';
 import { PhoneEdgeStretch, PhoneMotionFrame } from './PhoneMotion';
 import { PhoneInlineSearch } from './PhonePreference';
@@ -360,8 +361,9 @@ export struct PhoneDownloads {
     else if (this.paths.size()) { this.paths.pop(); this.query = ''; }
     else { this.close(); }
   }
-  private toggle(row: LibraryRow): void {
+  private toggle(row: LibraryRow, longPress: boolean = false): void {
     if (!row.id) { return; }
+    if (longPress) { phoneHaptic(); }
     this.selected = this.selected.includes(row.id) ? this.selected.filter((id: string) => id !== row.id) : this.selected.concat([row.id]);
   }
   private async present(row: LibraryRow): Promise<boolean> {
@@ -538,7 +540,7 @@ export struct PhoneDownloads {
       }.constraintSize({minHeight:64}).layoutWeight(1).padding({left:16,top:8,bottom:8})
         .id('downloadItem-'+row.id).accessibilityGroup(true)
         .onVisibleAreaChange([0.01],(visible: boolean) => this.markVisible(row,visible))
-        .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row)),
+        .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row, true)),
           TapGesture().onAction(() => { this.open(row); })))
       if (!this.selected.length) { this.more(row) }
     }.width('100%').padding({right:4})
@@ -552,14 +554,14 @@ export struct PhoneDownloads {
         if (this.selected.includes(row.id || '')) { Stack() { this.itemIcon(row) }.padding(8) }
       }.width('100%').id('downloadItem-'+row.id).accessibilityGroup(true).accessibilityText(row.title)
       .onVisibleAreaChange([0.01],(visible: boolean) => this.markVisible(row,visible))
-        .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row)),
+        .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row, true)),
           TapGesture().onAction(() => { this.open(row); })))
       Row() {
         Column({space:2}) {
           Text(row.title).fontSize(16).fontColor(this.colors.ink).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
           Text(this.detail(row)).fontSize(14).fontColor(this.colors.subtle).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
         }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({left:16,top:11,bottom:11})
-          .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row)),
+          .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row, true)),
             TapGesture().onAction(() => { this.open(row); })))
         if (!this.selected.length) { this.more(row) }
       }.width('100%')
@@ -573,7 +575,7 @@ export struct PhoneDownloads {
     }.layoutWeight(1).aspectRatio(wide ? 2 : 1).clip(true).borderRadius(8)
       .id('downloadItem-'+row.id).accessibilityGroup(true).accessibilityText(row.title)
       .onVisibleAreaChange([0.01],(visible: boolean) => this.markVisible(row,visible))
-      .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row)),
+      .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(row, true)),
         TapGesture().onAction(() => { this.open(row); })))
   }
   @Builder

@@ -5,6 +5,7 @@
     "deviceTypes": ["phone"],
     "requestPermissions": [
       { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
+      { "name": "ohos.permission.VIBRATE" },
       {
         "name": "ohos.permission.ACCESS_FIDO2_ONLINEAUTH"
       },

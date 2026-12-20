@@ -82,7 +82,8 @@ struct DiscoverStory {
           }
         }.alignItems(VerticalAlign.Top).width('100%').padding({ left: 16, right: 16, top: this.compact ? 20 : 16 })
       }.width('100%').accessibilityGroup(true).onClick(() => this.open(this.card.url, false))
-        .bindContextMenu(this.storyMenu(), ResponseType.LongPress)
+        .bindContextMenu(this.storyMenu(), ResponseType.LongPress,
+          { hapticFeedbackMode: HapticFeedbackMode.ENABLED })
       this.byline()
     }.width('100%')
   }

@@ -1,3 +1,4 @@
+import { phoneHaptic } from './PhoneHaptics';
 import { curves } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
 import { PhoneColors } from './PhoneThemeColors';
@@ -208,6 +209,7 @@ export struct PhoneTabStrip {
     const index = this.tabs.findIndex((tab: PhoneTab) => tab.id === id);
     if (index < 0 || this.dragId >= 0) { return; }
     this.blockedClick = id;
+    phoneHaptic();
     this.armedId = id;
     const x = 14 + (index + 0.5) * this.pitch() - (this.list.currentOffset()?.xOffset ?? 0);
     this.tabMenu(id, this.axis > 0 ? x : this.widthVp - x);

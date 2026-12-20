@@ -1,3 +1,4 @@
+import { phoneHaptic } from './PhoneHaptics';
 import { PhoneColors } from './PhoneThemeColors';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneActionButton, PhoneInlineSearch } from './PhonePreference';
@@ -143,9 +144,10 @@ struct PhoneHistoryList {
       day.toDateString() === yesterday.toDateString() ? '昨天 - ' : '';
     return prefix + this.dateFormat.format(day);
   }
-  private select(row: LibraryRow): void {
+  private select(row: LibraryRow, longPress: boolean = false): void {
     const id = row.id || '';
     if (!id) { return; }
+    if (longPress) { phoneHaptic(); }
     this.selected = this.selected.includes(id) ? this.selected.filter((k: string) => k !== id) : this.selected.concat([id]);
   }
   private openSelected(): void {
@@ -264,7 +266,7 @@ struct PhoneHistoryList {
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.padding({ left: 16 }).height(64).layoutWeight(1)
         .gesture(GestureGroup(GestureMode.Exclusive,
-          LongPressGesture().onAction(() => this.select(item)),
+          LongPressGesture().onAction(() => this.select(item, true)),
           TapGesture().onAction(() => {
             if (this.selected.length) { this.select(item); }
             else if (item.url) { this.onOpen(item.url, false); }

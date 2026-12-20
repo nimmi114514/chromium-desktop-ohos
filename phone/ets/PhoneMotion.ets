@@ -1,3 +1,4 @@
+import { phoneHaptic } from './PhoneHaptics';
 import { FrameCallback, curves } from '@kit.ArkUI';
 
 export class PhoneMotionFrame extends FrameCallback {
@@ -143,7 +144,7 @@ export struct PhonePageScroll {
       if (this.refreshEnabled) {
         Refresh({ refreshing: this.refreshing }) {
           this.scrollContent()
-        }.width('100%').height('100%').onRefreshing(() => this.refresh())
+        }.width('100%').height('100%').onRefreshing(() => { phoneHaptic(); this.refresh(); })
       } else {
         this.scrollContent()
       }

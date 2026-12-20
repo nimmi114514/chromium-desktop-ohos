@@ -1,3 +1,4 @@
+import { phoneHaptic } from './PhoneHaptics';
 import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
   WallpaperColors, WallpaperPalette, WallpaperRequest } from './PhoneThemeColors';
 import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
@@ -236,6 +237,8 @@ interface BrowserState extends PhoneSiteDetails {
   webDocument?: boolean;
   loadProgress?: number;
   leavePhoneWindow?: boolean;
+  hapticTab?: number;
+  hapticTick?: boolean;
   pullTab?: number;
   pullDistance?: number;
   downloadOperationError?: string;
@@ -1078,6 +1081,13 @@ struct PhoneBrowser {
         const size = bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' :
           bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B';
         this.showPageAction('文件已下载完毕', '打开', '(' + size + ') ' + (state.downloadHost || ''), state.downloadId);
+        return;
+      }
+      if (state.hapticTab !== undefined) {
+        if (this.pageVisible && !this.privateMode && this.activeId === state.hapticTab &&
+            !this.tabSheet && !this.editing && !this.library && !this.showStartPage && !this.nativeScene()) {
+          phoneHaptic(state.hapticTick);
+        }
         return;
       }
       if (state.pullTab !== undefined) {
@@ -2805,6 +2815,7 @@ struct PhoneBrowser {
         // Anchor to the line box, not the 40/48 vp hit target. Compensate
         // for the menu's content inset to align its labels with the URL.
         .bindContextMenu(this.addressMenuVisible, this.addressMenu(), {
+          hapticFeedbackMode: HapticFeedbackMode.ENABLED,
           placement: this.toolbarAtBottom() ? Placement.TopLeft : Placement.BottomLeft,
           offset: { x: -16, y: 0 },
           onDisappear: () => { this.addressMenuVisible = false; }
@@ -4534,7 +4545,8 @@ struct PhoneBrowser {
                   Text(site.title || this.host(site.url)).fontSize(12).maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.colors.subtle)
                 }.width(this.largeScreen ? 64 : 77).height(100).padding({ top: 16, left: 4, right: 4 }).onClick(() => this.action('open', site.url))
-                  .bindContextMenu(this.shortcutMenu(site), ResponseType.LongPress)
+                  .bindContextMenu(this.shortcutMenu(site), ResponseType.LongPress,
+                    { hapticFeedbackMode: HapticFeedbackMode.ENABLED })
 
               }, (site: FrequentSite) => site.url)
               Column({ space: this.largeScreen ? 8 : 5 }) {
@@ -4620,6 +4632,7 @@ struct PhoneBrowser {
     const tile = this.dragTiles()[index];
     this.draggedTileId = -1;
     if (!tile || this.tabQuery || this.choosingTabs) { return; }
+    phoneHaptic();
     this.draggedTileId = tile.id;
     this.dragPrivate = this.hubPrivate;
     this.dragGroup = this.groupId;
@@ -7275,6 +7288,7 @@ struct PhoneBrowser {
         }.width('100%').layoutWeight(1).pullToRefresh(!this.pageFullscreen).onRefreshing(() => {
           const page = this.privatePages.get(id);
           if (page?.attached && this.privateMode && this.activePrivate === id && !this.showStartPage) {
+            phoneHaptic();
             this.privateRefreshId = id; page.controller.refresh();
           }
         })

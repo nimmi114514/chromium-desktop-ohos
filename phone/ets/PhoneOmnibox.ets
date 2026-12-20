@@ -1,3 +1,4 @@
+import { phoneHaptic } from './PhoneHaptics';
 import { PhoneColors } from './PhoneThemeColors';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HomeProvider, ImageSourceKind } from './PhoneHomeSearch';
@@ -114,6 +115,7 @@ export struct PhoneOmnibox {
 
   private confirmRemoval(item: SearchSuggestion): void {
     if (!item.deletable || this.privateMode) { return; }
+    phoneHaptic();
     this.getUIContext().showAlertDialog({
       title: '要移除此建议吗？', message: item.title || item.url,
       primaryButton: { value: '取消', action: () => this.focusInput() },
