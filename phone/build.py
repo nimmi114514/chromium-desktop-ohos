@@ -203,10 +203,8 @@ def main():
                        ('ets/PhoneTabStrip.ets', 'chromium/src/main/ets/pages/PhoneTabStrip.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
-    # The pinned shell still contains a 64px splash icon. Use the shared
-    # full-resolution logo while retaining the phone's layered launcher.
-    splash = Path('AppScope/resources/base/media/app_icon.png')
-    copy(ROOT / splash, project / splash)
+    # The starting window draws at intrinsic pixel size. Its density variants
+    # in phone/resources are separate from both high-resolution launcher icons.
     shutil.copytree(PHONE / 'app-resources', project / 'AppScope/resources', dirs_exist_ok=True)
     shutil.copytree(PHONE / 'resources', project / 'chromium/src/main/resources', dirs_exist_ok=True)
     pages = project / 'chromium/src/main/resources/base/profile/main_pages.json'

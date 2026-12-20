@@ -144,7 +144,7 @@ export struct PhonePageScroll {
       if (this.refreshEnabled) {
         Refresh({ refreshing: this.refreshing }) {
           this.scrollContent()
-        }.width('100%').height('100%').onRefreshing(() => { phoneHaptic(); this.refresh(); })
+        }.width('100%').height('100%').onRefreshing(() => { phoneHaptic('light'); this.refresh(); })
       } else {
         this.scrollContent()
       }

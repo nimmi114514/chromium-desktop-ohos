@@ -533,6 +533,7 @@ struct PhoneBrowser {
   private paletteTimer: number = -1;
   private paletteRetries: number = 0;
   @State private mountingEngine: boolean = false;
+  @State private launchVisible: boolean = true;
   @State private awaitingRestore: boolean = true;
   private earlyNavigation: string = '';
   private earlyCommand: string = '';
@@ -1114,7 +1115,20 @@ struct PhoneBrowser {
       if (state.hapticTab !== undefined) {
         if (this.pageVisible && !this.privateMode && this.activeId === state.hapticTab &&
             !this.tabSheet && !this.editing && !this.library && !this.showStartPage && !this.nativeScene()) {
-          phoneHaptic(state.hapticTick);
+          if (state.hapticTick) {
+            phoneHaptic('light');
+          } else {
+            // The gesture ACK and the hit-tested context menu travel on
+            // separate channels. Resolve both at the next frame, once.
+            const tab = state.hapticTab;
+            this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
+              if (!this.pageVisible || this.privateMode || this.activeId !== tab || this.tabSheet ||
+                  this.editing || this.library || this.showStartPage || this.nativeScene()) { return; }
+              const menu = this.siteDialogQueue.some((item: SiteDialogModel) =>
+                item.tab === tab && item.kind === 'pageContext');
+              phoneHaptic(menu ? 'medium' : 'light');
+            }));
+          }
         }
         return;
       }
@@ -1473,6 +1487,11 @@ struct PhoneBrowser {
     });
     // Paint the ArkUI home or welcome screen before attaching the native browser surface.
     this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
+      // Hand off the system starting window to the first rendered page.
+      // Engine startup and input never wait for the exit transition.
+      this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
+        this.launchVisible = false;
+      });
       this.mountingEngine = true;
       this.requestInitialState();
     }));
@@ -7742,7 +7761,7 @@ struct PhoneBrowser {
         }.width('100%').layoutWeight(1).pullToRefresh(!this.pageFullscreen).onRefreshing(() => {
           const page = this.privatePages.get(id);
           if (page?.attached && this.privateMode && this.activePrivate === id && !this.showStartPage) {
-            phoneHaptic();
+            phoneHaptic('light');
             this.privateRefreshId = id; page.controller.refresh();
           }
         })
@@ -8373,6 +8392,16 @@ struct PhoneBrowser {
       if (this.startupState !== BrowserStartupState.Ready && !this.privateMode) {
         BrowserStartupNotice({ state: this.startupState, retry: () => this.retryStartup?.() })
           .padding({ top: this.topInset, bottom: this.bottomInset })
+      }
+      if (this.launchVisible) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.phone_splash')).width('100%').height('100%')
+            .objectFit(ImageFit.None).syncLoad(true).draggable(false)
+            .transition(TransitionEffect.asymmetric(TransitionEffect.IDENTITY,
+              TransitionEffect.scale({ x: 0.86, y: 0.86 })))
+        }.width('100%').height('100%').backgroundColor($r('app.color.start_window_background'))
+          .transition(TransitionEffect.asymmetric(TransitionEffect.IDENTITY, TransitionEffect.OPACITY))
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
       }
       if (this.lockCoversTabs()) { this.privateLockScreen() }
       if (this.needsWindowPrivacy() && !this.privacyProtected) {
