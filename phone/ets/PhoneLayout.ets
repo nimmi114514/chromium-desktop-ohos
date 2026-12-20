@@ -193,12 +193,18 @@ export function internalAddressLabel(value: string): string {
 // Only rewrite destinations implemented by ArkUI. Keep other omnibox input
 // intact for Chromium, including mixed-case paths and flag fragments.
 export function nativeAddress(input: string): string {
-  const parts = /^(?:chrome|about):\/{0,2}([a-z-]+)([/?#].*)?$/i.exec(input);
+  // Android's NativePage accepts chrome-native URLs. Resolve them only in
+  // the shell, without registering a privileged scheme for website links.
+  const parts = /^(?:chrome-native:\/\/|(?:chrome|about):\/{0,2})([a-z-]+)([/?#].*)?$/i.exec(input);
   if (!parts) { return ''; }
   const host = parts[1].toLowerCase();
+  if (/^chrome-native:/i.test(input) &&
+      !/^(newtab|history|bookmarks|downloads|recent-tabs|settings)$/.test(host)) { return ''; }
   switch (host) {
     case 'new-tab-page':
+    case 'new-tab-page-third-party':
     case 'newtab': return 'about:blank#newtab';
+    case 'password-manager': return 'chrome://settings/passwords';
     case 'help': return 'chrome://settings/help';
     case 'settings': return 'chrome://settings' + (parts[2] || '/');
     case 'history':
@@ -229,7 +235,49 @@ export function settingsAddressPage(url: string): string {
     case '/cookies':
     case '/trackingprotection': return '第三方 Cookie';
     case '/content': return '网站设置';
+    case '/content/storage': return '已存储的数据';
+    case '/content/nfc': return 'site/nfc';
+    case '/content/midi': return 'site/midi';
+    case '/content/bluetoothscanning': return 'site/scanning';
+    case '/content/handtracking': return 'site/hands';
+    case '/content/autodarkwebcontent': return 'site/darkWeb';
     case '/content/all': return '所有网站';
+    case '/content/cookies': return '第三方 Cookie';
+    case '/content/sitedata': return 'site/siteData';
+    case '/content/zoomlevels': return '缩放';
+    case '/content/requestdesktopsite': return 'site/desktop';
+    case '/content/desktopsite': return 'site/desktop';
+    case '/content/javascript': return 'site/javascript';
+    case '/content/javascriptoptimizer': return 'site/optimizer';
+    case '/content/images': return 'site/images';
+    case '/content/popups': return 'site/popups';
+    case '/content/sound': return 'site/sound';
+    case '/content/location': return 'site/location';
+    case '/content/microphone': return 'site/microphone';
+    case '/content/camera': return 'site/camera';
+    case '/content/notifications': return 'site/notifications';
+    case '/content/sensors': return 'site/sensors';
+    case '/content/clipboard': return 'site/clipboard';
+    case '/content/ads': return 'site/intrusive';
+    case '/content/automaticdownloads': return 'site/automaticDownloads';
+    case '/content/backgroundsync': return 'site/backgroundSync';
+    case '/content/storageaccess': return 'site/storageAccess';
+    case '/content/usbdevices': return 'site/usb';
+    case '/content/serialports': return 'site/serial';
+    case '/content/hiddevices': return 'site/hid';
+    case '/content/bluetoothdevices': return 'site/bluetooth';
+    case '/content/fileediting': return 'site/files';
+    case '/content/protectedcontent': return 'site/protectedMedia';
+    case '/content/federatedidentityapi': return 'site/identity';
+    case '/content/antiabuse': return 'site/antiAbuse';
+    case '/content/windowmanagement': return 'site/windows';
+    case '/content/localnetwork': return 'site/localNetwork';
+    case '/content/loopbacknetwork': return 'site/loopback';
+    case '/content/vr': return 'site/vr';
+    case '/content/ar': return 'site/ar';
+    case '/content/idledetection': return 'site/motion';
+    case '/content/ondevicesitedata': return 'site/siteData';
+    case '/content/autopictureinpicture': return 'site/autoPip';
     case '/clearbrowserdata': return '删除浏览数据';
     case '/languages': return '语言';
     case '/downloads': return '下载内容';

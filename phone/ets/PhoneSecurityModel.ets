@@ -1,9 +1,26 @@
 // Values sent by the phone bridge use Chromium's enums, not list indices.
+export interface DesktopPattern {
+  host: string;
+  domain: boolean;
+  enabled: boolean;
+}
+
+export interface SiteZoom {
+  host: string;
+  percent: number;
+}
+
 export interface SiteSetting {
   key: string;
   enabled: boolean;
   editable: boolean;
   ask?: boolean;
+  canAdd?: boolean;
+  narrow?: boolean;
+  windowEditable?: boolean;
+  patterns?: DesktopPattern[];
+  prompt?: number;
+  promptEditable?: boolean;
 }
 
 export interface SiteRule {
@@ -12,6 +29,38 @@ export interface SiteRule {
   secondary: string;
   editable: boolean;
   allowed: boolean;
+  grant?: string;
+  canAllow?: boolean;
+  value?: number;
+  precise?: boolean;
+}
+
+// One embedded origin may have opposite decisions on different top-level
+// sites. Android lists it once for each decision, then lists the embedders.
+export interface SiteAccessGroup {
+  key: string;
+  name: string;
+  summary: string;
+  count: number;
+}
+
+export function accessGroupKey(rule: SiteRule): string {
+  if (rule.category === 'storageAccess') { return rule.primary + '|' + String(rule.allowed); }
+  return rule.grant !== undefined ? rule.secondary : '';
+}
+
+export function accessGroups(rules: SiteRule[]): SiteAccessGroup[] {
+  const groups = new Map<string, SiteAccessGroup>();
+  rules.forEach((rule:SiteRule) => {
+    const key = accessGroupKey(rule);
+    if (!key) { return; }
+    const group = groups.get(key);
+    if (group) { group.count++; return; }
+    const embedded = rule.category === 'storageAccess';
+    groups.set(key, {key:key, name:embedded ? rule.primary : (rule.grant || siteLabels.get(rule.category) || ''),
+      summary:embedded ? (rule.allowed ? '已允许' : '已屏蔽') : '已获授权', count:1});
+  });
+  return Array.from(groups.values());
 }
 
 export interface DnsProvider {
@@ -23,6 +72,8 @@ export interface DnsProvider {
 export interface PrivacyState {
   blockThirdParty?: boolean;
   cookiesEditable?: boolean;
+  relatedSites?: boolean;
+  relatedEditable?: boolean;
   preload?: number;
   preloadEditable?: boolean;
   httpsMode?: number;
@@ -46,7 +97,7 @@ export interface SafetyState {
 
 export const protectionNames: string[] = ['不保护（不建议）', '标准保护', '增强型保护'];
 export const preloadNames: string[] = ['无预加载', '标准预加载', '扩展型预加载'];
-export const privacyPages: string[] = ['隐私与安全', '隐私指南', '第三方 Cookie', '发送“Do Not Track”请求',
+export const privacyPages: string[] = ['隐私与安全', '隐私指南', '第三方 Cookie', '允许第三方 Cookie', '阻止第三方 Cookie', '发送“Do Not Track”请求',
   '通用退出机制', '预加载网页', '标准预加载', '扩展型预加载', '安全浏览', '增强型保护', '标准保护',
   '在使用不安全的连接前询问', '使用安全 DNS', '安全检查', '密码检查', '已移除的权限'];
 export const siteLabels = new Map<string, string>([
@@ -56,7 +107,12 @@ export const siteLabels = new Map<string, string>([
   ['midi', 'MIDI 设备'], ['autoPip', '自动进入画中画模式'], ['javascript', 'JavaScript'],
   ['images', '图片'], ['popups', '弹出式窗口和重定向'], ['sound', '声音'], ['automaticDownloads', '自动下载'],
   ['intrusive', '侵扰性广告'], ['backgroundSync', '后台同步'], ['storageAccess', '嵌入的内容'],
-  ['identity', '第三方登录'], ['antiAbuse', '防滥用功能']
+  ['identity', '第三方登录'], ['antiAbuse', '防滥用功能'],
+  ['nfc', 'NFC 设备'], ['serial', '串行端口'], ['hid', 'HID 设备'], ['files', '文件修改'],
+  ['bluetooth', '蓝牙设备'], ['scanning', '蓝牙扫描'], ['vr', '虚拟现实'], ['ar', '增强现实'],
+  ['hands', '手部追踪'], ['windows', '窗口管理'], ['siteData', '设备上的网站数据'],
+  ['desktop', '桌面版网站'], ['darkWeb', '自动调暗网站'], ['optimizer', 'JavaScript 优化和安全性'],
+  ['protectedMedia', '受保护的内容']
 ]);
 
 export function dnsSummary(info: PrivacyState): string {
@@ -104,6 +160,12 @@ export function guideSteps(improve: boolean, history: boolean, protection: numbe
 }
 
 export function siteSummary(item: SiteSetting): string {
+  if (item.key === 'desktop') { return item.enabled ? '请求获取桌面版视图' : '请求使用移动视图'; }
+  if (item.key === 'darkWeb') { return item.enabled ? '使用深色主题时调暗网站' : '关闭'; }
+  if (item.key === 'siteData') { return item.enabled ? '允许网站在您的设备上保存数据' : '不允许网站在您的设备上保存数据'; }
+  if (item.key === 'optimizer') { return item.enabled ? '已开启' : '已关闭'; }
+  if (item.key === 'protectedMedia') { return item.enabled ? '网站可以播放受保护内容' : '不允许网站播放受保护内容'; }
+  if (item.enabled && item.prompt !== undefined) { return promptNames[item.prompt] || '先询问'; }
   if (item.key === 'intrusive') { return item.enabled ? '允许' : '在显示侵扰性或误导性广告的网站上屏蔽广告'; }
   return item.enabled ? (item.ask ? '先询问' : '允许') : '已屏蔽';
 }
@@ -112,6 +174,7 @@ export interface SiteData {
   host: string;
   bytes: number;
   cookies: number;
+  zoom?: number;
   rules: SiteRule[];
 }
 
@@ -125,6 +188,7 @@ export function siteUsage(site: SiteData): string {
     items.push(value.toFixed(unit === 0 ? 0 : 1) + ' ' + sizes[unit]);
   }
   if (site.cookies > 0) { items.push(site.cookies + ' 个 Cookie'); }
+  if (site.zoom) { items.push('缩放 ' + site.zoom + '%'); }
   if (site.rules.length) { items.push(site.rules.length + ' 项例外情况'); }
   return items.join(' · ');
 }
@@ -136,4 +200,107 @@ export function filterSites(sites: SiteData[], search: string, sortByStorage: bo
     matches.sort((a:SiteData,b:SiteData) => b.bytes - a.bytes || b.cookies - a.cookies || a.host.localeCompare(b.host));
   }
   return matches;
+}
+
+export const promptNames: string[] = ['展开所有请求', '收起不需要的请求（推荐）', '收起所有请求'];
+
+// Android 158 ContentSettingsResources and browser_ui_strings_zh-CN.
+export interface SiteOptions {
+  allow: string;
+  block: string;
+  detail?: string;
+}
+
+export const siteDescriptions = new Map<string, SiteOptions>([
+  ['location', {allow:'网站可以请求获取您的位置信息', block:'不允许网站查看您的位置信息',
+    detail:'网站通常会使用您的位置信息以实现相关功能或提供相关信息（例如本地新闻或附近的商店）'}],
+  ['camera', {allow:'网站可以请求使用摄像头', block:'不允许网站使用您的摄像头',
+    detail:'网站通常会使用您的摄像头以实现通信功能（例如视频聊天）'}],
+  ['microphone', {allow:'网站可以请求使用麦克风', block:'不允许网站使用您的麦克风',
+    detail:'网站通常会使用您的麦克风以实现通信功能（例如视频聊天）'}],
+  ['notifications', {allow:'网站可以询问能否向您发送通知', block:'不允许网站发送通知',
+    detail:'网站通常会发送通知，告知您重大新闻或聊天消息。'}],
+  ['storageAccess', {allow:'网站可以请求使用其保存的与您相关的信息', block:'禁止网站向您请求使用其保存的与您相关的信息',
+    detail:'您访问的网站可能会嵌入来自其他网站的内容，例如图片、广告和文字。这些其他网站可能会向您请求权限，以便在您浏览相关网站时使用之前保存的与您相关的信息。'}],
+  ['sensors', {allow:'网站可以使用移动传感器', block:'不允许网站使用移动传感器',
+    detail:'网站通常会使用您设备的移动传感器以实现某些功能（例如虚拟现实或健身跟踪）'}],
+  ['nfc', {allow:'网站可以请求使用 NFC 设备', block:'不允许网站使用 NFC 设备',
+    detail:'网站通常会通过近距离无线通信 (NFC) 与附近的标签或设备互动，例如扫描徽章或感应式付款'}],
+  ['usb', {allow:'网站可以请求连接到 USB 设备', block:'不允许网站连接到 USB 设备',
+    detail:'网站通常会连接到 USB 设备以实现某些功能（例如打印文档或保存到存储设备）'}],
+  ['serial', {allow:'网站可以请求连接到串行端口', block:'不允许网站连接到串行端口',
+    detail:'网站通常会连接到串行端口以实现数据传输功能（例如设置您的网络）'}],
+  ['hid', {allow:'网站可以请求连接到 HID 设备', block:'不允许网站连接到 HID 设备',
+    detail:'网站通常会连接到 HID 设备以实现某些需要使用非标准键盘、游戏控制器和其他设备的功能'}],
+  ['files', {allow:'网站可以请求修改您设备上的文件和文件夹', block:'不允许网站修改您设备上的文件或文件夹',
+    detail:'网站通常会访问您设备上的文件和文件夹以实现某些功能（例如自动保存您的工作成果）'}],
+  ['clipboard', {allow:'网站可以请求查看您剪贴板中的文字和图片', block:'不允许网站查看您剪贴板中的文字或图片',
+    detail:'网站通常会读取您的剪贴板内容以实现某些功能，例如保留您所复制文字的格式'}],
+  ['bluetooth', {allow:'网站可以请求使用蓝牙设备', block:'禁止网站连接到设备'}],
+  ['scanning', {allow:'在网站想发现附近的蓝牙设备时询问您', block:'不允许网站扫描附近的蓝牙设备'}],
+  ['vr', {allow:'网站可以请求使用虚拟现实设备和数据', block:'不允许网站使用虚拟现实设备或数据',
+    detail:'网站通常会使用您的虚拟现实设备和数据以让您进入 VR 会话'}],
+  ['ar', {allow:'网站可以请求为您的周边环境创建 3D 地图或跟踪摄像头位置', block:'不允许网站为您的周边环境创建 3D 地图或跟踪摄像头位置',
+    detail:'网站通常会跟踪您的摄像头位置以实现 AR 功能（例如游戏或方向提醒）'}],
+  ['hands', {allow:'网站可以请求跟踪您的手部动作', block:'不允许网站跟踪您的双手'}],
+  ['motion', {allow:'网站可以询问能否了解您何时在主动使用自己的设备', block:'不允许网站了解您何时在主动使用自己的设备',
+    detail:'网站通常会检测您何时在主动使用自己的设备，以便在聊天应用上设置您是否空闲'}],
+  ['windows', {allow:'网站可以询问能否管理您的所有显示屏上的窗口', block:'不允许网站管理所有显示屏上的窗口',
+    detail:'网站可以使用此功能管理所有显示屏上的窗口'}],
+  ['autoPip', {allow:'网站可以自动进入画中画模式', block:'不允许网站自动进入画中画模式',
+    detail:'网站可以自动进入画中画模式。这样，您就可以继续观看视频，同时腾出屏幕空间来处理其他任务。'}],
+  ['localNetwork', {allow:'网站可以请求访问本地网络中的其他设备', block:'不允许网站访问本地网络中的其他设备',
+    detail:'网站可以使用此功能访问本地网络中的其他设备'}],
+  ['loopback', {allow:'网站可以请求访问此设备上的其他应用和服务', block:'不允许网站访问此设备上的其他应用和服务',
+    detail:'网站可以使用此功能访问此设备上的其他应用和服务'}],
+  ['midi', {allow:'网站可以请求使用 MIDI 设备', block:'不允许网站使用 MIDI 设备'}],
+  ['javascript', {allow:'网站可以使用 JavaScript', block:'不允许网站使用 JavaScript',
+    detail:'网站通常使用 JavaScript 显示互动功能，例如视频游戏或网络表单'}],
+  ['images', {allow:'网站可以显示图片', block:'不允许网站显示图片'}],
+  ['popups', {allow:'网站可以发送弹出式窗口并使用重定向', block:'不允许网站显示弹出式窗口和使用重定向',
+    detail:'网站可能会发送弹出式窗口以展示广告，或者使用重定向将您引导至您可能不想访问的网站'}],
+  ['sound', {allow:'网站可以播放声音', block:'不允许网站播放声音',
+    detail:'网站可能会播放声音来为音乐、视频和其他媒体提供音频'}],
+  ['intrusive', {allow:'您访问的任何网站都可向您展示任何广告', block:'在已知会展示侵扰性或误导性广告的网站上屏蔽广告',
+    detail:'网站通常会显示广告，以便能够免费提供内容或服务。但据我们所知，有些网站会展示侵扰性或误导性广告。'}],
+  ['protectedMedia', {allow:'网站可以播放受保护内容', block:'不允许网站播放受保护内容',
+    detail:'网站可能需要使用一项内容保护服务，才能播放受版权保护的内容。'}],
+  ['identity', {allow:'网站可以显示来自身份服务的登录提示', block:'屏蔽来自身份服务的登录提示',
+    detail:'允许使用您在身份服务中注册的账号登录网站'}],
+  ['antiAbuse', {allow:'您访问的网站可以验证您是真人而非机器人', block:''}],
+  ['siteData', {allow:'网站可将数据保存在您的设备上', block:'不允许网站将数据保存在设备上（不推荐）',
+    detail:'您访问的网站可以保存与您正在进行的浏览活动有关的信息，以便网站能按预期运行，例如，以便保持您在网站上的登录状态或者保存您的购物车内的商品。网站通常会将这类信息暂时保存在您的设备上。'}],
+  ['desktop', {allow:'请求获取桌面版视图', block:'请求使用移动视图',
+    detail:'您可以查看桌面版网站'}],
+  ['darkWeb', {allow:'当 Chromium 使用深色主题时，尽可能对网站应用深色主题', block:'不对网站应用深色主题'}],
+  ['backgroundSync', {allow:'最近关闭的网站可以完成数据收发操作', block:'不允许已关闭的网站完成数据收发操作',
+    detail:'当您离开网站后，网站可保持同步以完成各项任务（例如上传照片或发送聊天消息）'}],
+  ['automaticDownloads', {allow:'网站可以请求自动下载多个文件', block:'不允许网站自动下载多个文件',
+    detail:'网站可能会自动将相关文件一起下载，从而为您节省时间'}],
+  ['optimizer', {allow:'使用 Chromium 的 V8 引擎加速网站，但 Chromium 的防攻击能力会略微降低', block:'不使用 Chromium 的 V8 引擎加速网站，但 Chromium 的防攻击能力会略微增强',
+    detail:'V8 是 Chromium 的 JavaScript 和 WebAssembly 引擎，用于提升网站性能'}]
+]);
+
+export function siteChoice(key: string, allow: boolean): string {
+  const labels = siteDescriptions.get(key);
+  return (allow ? labels?.allow : labels?.block) || (allow ? '允许' : '屏蔽');
+}
+
+export function ruleValueLabel(rule: SiteRule): string {
+  if (rule.category === 'desktop') { return rule.allowed ? '桌面版视图' : '移动版视图'; }
+  if (rule.value === 3) { return '先询问'; }
+  if (rule.value === 4) { return '退出时清除'; }
+  if (rule.allowed && rule.precise !== undefined) { return rule.precise ? '允许 • 精确位置' : '允许 • 大致位置'; }
+  return rule.allowed ? '允许' : '已屏蔽';
+}
+
+// The normal renderer uses HostContentSettingsMap. ArkWeb reads the same
+// ordered desktop patterns without sending private URLs to the normal profile.
+export function desktopForHost(pref: SiteSetting | undefined, host: string, width: number): boolean {
+  if (!pref || !host) { return false; }
+  const name = host.toLowerCase().replace(/\.$/, '');
+  const match = pref.patterns?.find((pattern: DesktopPattern) =>
+    name === pattern.host || (pattern.domain && name.endsWith('.' + pattern.host)));
+  if (match) { return match.enabled; }
+  return pref.enabled && !(pref.narrow && width > 0 && width < 600);
 }

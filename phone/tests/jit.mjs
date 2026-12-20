@@ -28,6 +28,10 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
   function launchArgs(native, deviceType = 'phone', sdkApiVersion = 26) {
     const helper = runInNewContext(code + '\nCmdArgsHelper', {
       deviceInfo: { deviceType, sdkApiVersion },
+      bundleManager: {
+        BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
+        getBundleInfoForSelfSync: () => ({ versionName: '2.3.4', versionCode: 23, targetVersion: 26 }),
+      },
       JsBindingUtils: { getNativeContext: () => native },
       ContextType: {}, LogUtil: { warn() {} }, getContext: () => ({ resourceDir: 'resources' }),
       childProcessManager: { isNativeChildProcessSupported: () => false },
@@ -43,6 +47,12 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
   function flags(...params) {
     return launchArgs(...params).filter(arg => arg.startsWith('--js-flags='));
   }
+
+  test(name + ': the phone version page uses metadata from the installed HAP', () => {
+    const metadata = launchArgs({}).filter(arg => arg.startsWith('--ohos-hap-'));
+    assert.deepEqual(metadata, name === 'desktop' ? [] :
+      ['--ohos-hap-version=2.3.4/23', '--ohos-hap-target-api=26']);
+  });
 
   test(name + ': only the phone shell omits document PiP, keeping video PiP available', () => {
     const args = launchArgs({ ShouldDisableJit: () => false });

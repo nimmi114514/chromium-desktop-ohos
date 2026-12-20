@@ -95,6 +95,11 @@ test('settings have destinations and the UI and native site permission lists agr
   const patch = read('../native/phone-ui.patch');
   const native = [...patch.matchAll(/\{"(\w+)", ContentSettingsType::\w+, CONTENT_SETTING_(?:ASK|ALLOW)\}/g)]
     .map(match => match[1]);
+  // Encrypted media uses the actual renderer preference on OHOS, not the
+  // Android-only PROTECTED_MEDIA_IDENTIFIER permission.
+  assert.match(patch, /Set\("key", "protectedMedia"\)/);
+  assert.match(patch, /SetBoolean\(prefs::kEnableEncryptedMedia, \*on\)/);
+  native.push('protectedMedia');
   assert.deepEqual(new Set(native), new Set(model.siteLabels.keys()));
   const categories = ui.slice(ui.indexOf('  sitePreferences(category:'),ui.indexOf('  preferenceDetail(name:'));
   for (const key of native) { assert.ok(categories.includes("'" + key + "'"), key); }
@@ -103,7 +108,7 @@ test('settings have destinations and the UI and native site permission lists agr
     assert.ok((ui + privacy).includes("=== '" + page + "'"), page);
   }
   assert.doesNotMatch(ui, /if \(name === '[^']+'\) \{\s*\} else if/);
-  for (const file of ['PhonePrivacy','PhoneSecurityModel']) {
+  for (const file of ['PhonePrivacy','PhoneSecurityModel','PhoneSiteSettings']) {
     assert.ok(read('../build.py').includes('ets/' + file + '.ets'));
   }
   for (const name of new Set([...privacy.matchAll(/app\.media\.(phone_[a-z_]+)/g)].map(match => match[1]))) {
@@ -112,4 +117,105 @@ test('settings have destinations and the UI and native site permission lists agr
       assert.ok(read('../resources/dark/media/' + name + '.svg').includes('<svg'));
     }
   }
+});
+
+test('site categories cover Android 158 settings and have descriptions', () => {
+  const android = ['location','camera','microphone','notifications','storageAccess','sensors',
+    'nfc','usb','serial','hid','files','clipboard','bluetooth','scanning','vr','ar','hands',
+    'motion','windows','autoPip','localNetwork','loopback','javascript','popups','sound','intrusive',
+    'protectedMedia','identity','antiAbuse','siteData','desktop','darkWeb','backgroundSync',
+    'automaticDownloads','optimizer'];
+  for (const key of android) {
+    assert.ok(model.siteLabels.get(key), key);
+    assert.ok(model.siteDescriptions.get(key), key);
+  }
+  const browser = read('../ets/PhoneBrowser.ets');
+  for (const title of ['第三方 Cookie','所有网站','缩放','已存储的数据']) {
+    assert.ok(browser.includes("openPreference('" + title + "')"), title);
+  }
+});
+
+test('desktop view respects host precedence, domain boundaries and window width', () => {
+  const pref = {enabled:true,narrow:true,patterns:[
+    {host:'a.example.test',domain:false,enabled:false},
+    {host:'example.test',domain:true,enabled:true},
+    {host:'127.0.0.1',domain:false,enabled:true}
+  ]};
+  assert.equal(model.desktopForHost(pref,'a.example.test',840),false);
+  assert.equal(model.desktopForHost(pref,'B.EXAMPLE.TEST.',389),true);
+  assert.equal(model.desktopForHost(pref,'notexample.test',599),false);
+  assert.equal(model.desktopForHost(pref,'notexample.test',600),true);
+  assert.equal(model.desktopForHost(pref,'127.0.0.1',340),true);
+  assert.equal(model.desktopForHost(pref,'other.test',0),true);
+  assert.equal(model.desktopForHost({...pref,enabled:false},'example.test',390),true);
+  assert.equal(model.desktopForHost({...pref,narrow:false},'other.test',320),true);
+  assert.equal(model.desktopForHost(undefined,'other.test',1280),false);
+});
+
+test('site rows reflect zoom, selected layout and precise permission rather than Boolean only', () => {
+  assert.equal(model.siteUsage({host:'a',cookies:0,bytes:0,rules:[],zoom:130}), '缩放 130%');
+  assert.equal(model.ruleValueLabel({category:'desktop',allowed:false}), '移动版视图');
+  assert.equal(model.ruleValueLabel({category:'location',allowed:true,precise:false}), '允许 • 大致位置');
+  assert.equal(model.ruleValueLabel({category:'camera',value:3}), '先询问');
+  assert.equal(model.siteSummary({key:'desktop',enabled:true}), '请求获取桌面版视图');
+});
+
+test('site choice labels include both Android options and a separate storage confirmation', () => {
+  for (const key of model.siteLabels.keys()) {
+    const item = model.siteDescriptions.get(key);
+    assert.ok(item?.allow, key);
+    if (key !== 'antiAbuse') { assert.ok(item?.block, key); }
+  }
+  assert.equal(model.siteChoice('desktop',true), '请求获取桌面版视图');
+  assert.equal(model.siteChoice('desktop',false), '请求使用移动视图');
+  const category = read('../ets/PhoneSiteSettings.ets');
+  assert.match(category, /this\.item\.key === 'siteData' && !on[\s\S]*?showAlertDialog/);
+  assert.match(category, /this\.item\.key === 'desktop' && this\.item\.enabled/);
+});
+
+test('storage access decisions are grouped by embedded site and decision, grants by object', () => {
+  const site = {category:'storageAccess',primary:'https://example.test',allowed:true};
+  const device = {category:'usb',secondary:'grant:55',grant:'Test',allowed:true};
+  const rows = [{...site,secondary:'https://a.test'},{...site,secondary:'https://b.test'},
+    {...site,secondary:'https://c.test',allowed:false},{...device,primary:'https://a.test'},
+    {...device,primary:'https://b.test'},{...device,secondary:'grant:56',primary:'https://b.test'},
+    {category:'usb',primary:'https://d.test',secondary:'*',allowed:false}];
+  const groups = model.accessGroups(rows);
+  assert.deepEqual(groups.map(g => g.count),[2,1,2,1]);
+  assert.notEqual(groups[0].key,groups[1].key);
+  assert.equal(groups[2].name,'Test');
+  assert.deepEqual(rows.filter(r => model.accessGroupKey(r) === groups[0].key),rows.slice(0,2));
+  assert.equal(model.accessGroupKey(rows[6]),'');
+});
+
+test('menu receives committed desktop state on navigation, not only on tab switches', () => {
+  const patch = read('../native/phone-ui.patch');
+  const nav = patch.slice(patch.indexOf('void SetPhoneNavigationState('),patch.indexOf('class PhonePageColors :'));
+  assert.match(nav, /state\.Set\("desktopSite", contents->/);
+  assert.match(nav, /GetIsOverridingUserAgent\(\)/);
+  const ui = read('../ets/PhoneBrowser.ets');
+  assert.match(ui,/state\.navigationTab !== undefined[\s\S]*?regular\.desktopSite = state\.desktopSite/);
+  assert.match(ui,/private updateNavigation\([\s\S]*?this\.desktopSite = state\.desktopSite/);
+});
+
+test('settings sections own the outside corners, including optional and mixed rows', () => {
+  const components = read('../ets/PhonePreference.ets');
+  const browser = read('../ets/PhoneBrowser.ets');
+  const privacy = read('../ets/PhonePrivacy.ets');
+  const sites = read('../ets/PhoneSiteSettings.ets');
+  const group = components.split('export struct PreferenceGroup {')[1].split('@Component')[0];
+  assert.match(group, /\.borderRadius\(16\)\.clip\(true\)/);
+  assert.doesNotMatch(components, /@Prop (?:first|last):/);
+  const groups = source => Array.from(source.matchAll(/^( *)PreferenceGroup\(\) \{\n([\s\S]*?)^\1\}/gm), m => m[2]);
+  const together = (source, names) => {
+    assert.ok(groups(source).some(rows => names.every(name => rows.includes(name))), names.join(', '));
+  };
+  together(browser, ['个性化 Google 服务', '管理您的 Google 账号', 'this.account.canSignout', '退出登录']);
+  together(browser, ['第三方 Cookie', 'this.siteCategory(', "'缩放'", '已存储的数据', 'unusedPermissions']);
+  together(browser, ['提示保存密码', '填充密码前验证身份', '管理 Google 账号中的密码']);
+  together(browser, ['应用版本', '操作系统', '法律信息']);
+  together(privacy, ['删除浏览数据', '预加载网页', '离开 Chromium 时锁定无痕式标签页']);
+  together(privacy, ['安全浏览', '使用安全 DNS', '查询付款方式']);
+  together(sites, ['this.item.narrow', 'this.exception()', 'accessGroups(']);
+  together(sites, ['this.visible().slice(', 'this.editor(rule)']);
 });

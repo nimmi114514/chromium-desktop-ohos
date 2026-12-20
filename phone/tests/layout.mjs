@@ -270,13 +270,26 @@ test('only native pages bypass the engine address classifier', () => {
     ['chrome://downloads/', 'chrome://downloads/'],
     ['chrome://recent-tabs', 'chrome://recent-tabs/'],
     ['chrome://newtab', 'about:blank#newtab'],
+    ['chrome-native://newtab/', 'about:blank#newtab'],
+    ['chrome-native://settings/content', 'chrome://settings/content'],
+    ['chrome-native://downloads/', 'chrome://downloads/'],
+    ['chrome-native://bookmarks/', 'chrome://bookmarks/'],
+    ['chrome-native://history/', 'chrome://history/'],
+    ['chrome-native://recent-tabs/', 'chrome://recent-tabs/'],
     ['chrome://new-tab-page/?source=test', 'about:blank#newtab'],
+    ['chrome://new-tab-page-third-party/', 'about:blank#newtab'],
+    ['chrome://password-manager/', 'chrome://settings/passwords'],
+    ['about:password-manager/passwords?search=example#id', 'chrome://settings/passwords'],
     ['chrome://help', 'chrome://settings/help']
   ]) {
     assert.equal(layout.nativeAddress(url), expected);
   }
   for (const url of ['chrome://flags/#enable-test', 'chrome://version', 'chrome://gpu', 'about:blank',
     'about:version', 'chrome://not-installed', 'chrome://history@example.org', 'chrome-untrusted://settings',
+    'chrome://extensions/shortcuts', 'about:extensions', 'chrome://extensions/?id=test',
+    'chrome-native://extensions/', 'chrome-native://flags/', 'chrome-native://settings:99/',
+    'chrome-native://history@evil/', 'chrome-native://help', 'chrome-native:downloads',
+    'chrome://password-manager-internals', 'chrome://password-manager:443', 'chrome://password-manager@evil',
     'https://example.org/?next=chrome://settings', 'chrome://settings.evil', 'chrome://settings:999']) {
     assert.equal(layout.nativeAddress(url), '');
   }
@@ -286,6 +299,10 @@ test('settings deep links use mobile panes and distinguish unknown paths from th
   for (const [path, expected] of [['', ''], ['/', ''], ['/privacy/', '隐私与安全'],
     ['/languages?from=menu', '语言'], ['/siteTesting', 'unsupported'],
     ['/syncSetup/advanced', '账号'], ['/content/all#sites', '所有网站'],
+    ['/content/requestDesktopSite', 'site/desktop'], ['/content/desktopSite', 'site/desktop'],
+    ['/content/javaScriptOptimizer', 'site/optimizer'], ['/content/zoomlevels', '缩放'],
+    ['/content/sitedata', 'site/siteData'], ['/content/storage', '已存储的数据'],
+    ['/content/autoDarkWebContent', 'site/darkWeb'], ['/content/storageAccess', 'site/storageAccess'],
     ['/clearBrowserData', '删除浏览数据'], ['/help', '关于 Chromium']]) {
     assert.equal(layout.settingsAddressPage(layout.nativeAddress('chrome://settings' + path)), expected);
   }

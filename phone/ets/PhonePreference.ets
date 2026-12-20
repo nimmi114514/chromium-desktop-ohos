@@ -59,6 +59,34 @@ export struct PhoneInlineSearch {
   }
 }
 
+@Builder
+function EmptyPreferences(): void {}
+
+// Clip once around the visible rows. Optional entries, search results and
+// mixed switch/link lists can change the first or last row at any time.
+@Component
+export struct PreferenceGroup {
+  @BuilderParam content: () => void = EmptyPreferences;
+
+  build() {
+    Column({ space: 2 }) {
+      this.content()
+    }.width('calc(100% - 32vp)').margin({ top: 1, bottom: 1 })
+      .borderRadius(16).clip(true)
+  }
+}
+
+@Component
+export struct PreferenceHeading {
+  @Consume('phoneColors') colors: PhoneColors;
+  @Prop label: string;
+
+  build() {
+    Text(this.label).width('100%').fontSize(14).fontWeight(FontWeight.Medium)
+      .padding({ left: 32, right: 32, top: 16, bottom: 8 }).fontColor(this.colors.subtle)
+  }
+}
+
 // Pass the current preference as a prop so the visible control, accessibility
 // state and next click all follow the same value after a settings update.
 @Component
@@ -110,8 +138,9 @@ export struct PreferenceSwitch {
       }.layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.isOn }).selectedColor(this.colors.accent)
         .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
-    }.width('calc(100% - 32vp)').padding(16).constraintSize({ minHeight: 56 }).margin({ top: 1, bottom: 1 })
-      .borderRadius(8).backgroundColor(this.colors.module).enabled(this.available)
+    }.width('100%').constraintSize({ minHeight: this.detail ? 72 : 56 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .borderRadius(4).backgroundColor(this.colors.module).enabled(this.available)
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.SWITCH)
       .accessibilityText(this.detail ? this.label + '，' + this.detail : this.label)
       .accessibilityChecked(this.isOn).onClick(() => this.change(!this.isOn))
@@ -123,8 +152,6 @@ export struct PreferenceRow {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop label: string;
   @Prop summary: string = '';
-  @Prop first: boolean = true;
-  @Prop last: boolean = true;
   open: () => void = () => {};
 
   build() {
@@ -132,10 +159,10 @@ export struct PreferenceRow {
       Column({ space: 3 }) {
         Text(this.label).fontSize(16).fontColor(this.colors.ink).width('100%')
         if (this.summary) { Text(this.summary).fontSize(14).fontColor(this.colors.subtle).width('100%') }
-      }
-    }.width('calc(100% - 32vp)').constraintSize({ minHeight: this.summary ? 72 : 56 }).backgroundColor(this.colors.module)
-      .borderRadius({ topLeft: this.first ? 16 : 4, topRight: this.first ? 16 : 4, bottomLeft: this.last ? 16 : 4, bottomRight: this.last ? 16 : 4 })
-      .padding({ left: 16, right: 16, top: 12, bottom: 12 }).margin({ top: 1, bottom: 1 }).onClick(() => this.open())
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: this.summary ? 72 : 56 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .borderRadius(4).backgroundColor(this.colors.module).onClick(() => this.open())
   }
 }
 
@@ -149,8 +176,9 @@ export struct PreferenceValue {
     Column({space:4}) {
       Text(this.label).fontSize(16).width('100%').fontColor(this.colors.ink)
       Text(this.detail).fontSize(14).width('100%').fontColor(this.colors.subtle).copyOption(CopyOptions.LocalDevice)
-    }.width('calc(100% - 32vp)').padding(16).backgroundColor(this.colors.module)
-      .borderRadius(8).margin({top:1,bottom:1})
+    }.width('100%').constraintSize({ minHeight: 72 }).justifyContent(FlexAlign.Center)
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .borderRadius(4).backgroundColor(this.colors.module)
   }
 }
 

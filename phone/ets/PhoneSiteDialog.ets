@@ -99,6 +99,7 @@ export interface SiteDialogModel {
   negative?: string;
   externalUrl?: string;
   permission?: string;
+  quiet?: boolean;
   upgrade?: boolean;
   inProgress?: boolean;
   accuracyLabel?: string;

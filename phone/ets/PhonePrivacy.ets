@@ -1,7 +1,8 @@
+import { PhoneRuleList, RuleChange } from './PhoneSiteSettings';
 import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, PhoneSheetPages, settingsPageSpring } from './PhoneMotion';
-import { PhoneInlineSearch, PhoneActionButton, PreferenceRadio, PreferenceRow, PreferenceSwitch, PreferenceValue } from './PhonePreference';
-import { SiteData, filterSites, siteUsage, siteLabels, hasRiskCounts, DnsProvider, PrivacyState, SafetyState, SiteRule, SiteSetting, dnsSummary, guideSteps, httpsSummary,
+import { PreferenceGroup, PreferenceHeading, PhoneInlineSearch, PhoneActionButton, PreferenceRadio, PreferenceRow, PreferenceSwitch, PreferenceValue } from './PhonePreference';
+import { SiteData, filterSites, siteUsage, hasRiskCounts, DnsProvider, PrivacyState, SafetyState, SiteRule, SiteSetting, dnsSummary, guideSteps, httpsSummary,
   passwordRisk, passwordSummary, preloadNames, protectionNames } from './PhoneSecurityModel';
 
 const safetyHelp = 'https://support.google.com/chrome/answer/9890866?hl=zh-Hans';
@@ -12,64 +13,9 @@ const guideTitle = new Map<string, string>([
 ]);
 
 @Builder
-function section(color: ResourceColor, label: string) {
-  Text(label).width('100%').fontSize(14).fontWeight(FontWeight.Medium)
-    .padding({left:32,right:16,top:20,bottom:8}).fontColor(color)
-}
-
-@Builder
 function note(color: ResourceColor, label: string) {
   Text(label).width('100%').fontSize(14).lineHeight(20).fontColor(color)
     .padding({left:32,right:28,top:10,bottom:10})
-}
-
-@Component
-export struct PhoneRuleList {
-  @Consume('phoneColors') colors: PhoneColors;
-  @Prop rules: SiteRule[] = [];
-  @Prop cookies: boolean = false;
-  @Prop showCategory: boolean = false;
-  @Prop truncated: boolean = false;
-  remove: (rule: SiteRule) => void = () => {};
-
-  private title(item: SiteRule): string {
-    if (this.cookies) { return item.secondary; }
-    if (this.showCategory) {
-      if (item.category === 'cookies') { return '第三方 Cookie · ' + item.secondary; }
-      return (siteLabels.get(item.category) || item.category) + ' · ' + this.pattern(item);
-    }
-    return this.pattern(item);
-  }
-
-  private pattern(item: SiteRule): string {
-    return item.primary + (item.secondary === '*' || item.primary === item.secondary ? '' : ' · ' + item.secondary);
-  }
-
-  build() {
-    if (this.rules.length) {
-      section(this.colors.subtle, '例外情况')
-      ForEach(this.rules, (item: SiteRule) => {
-        Row({space:8}) {
-          Column({space:4}) {
-            Text(this.title(item)).width('100%').fontSize(16).fontColor(this.colors.ink)
-            Text((item.allowed ? '允许' : '已屏蔽') + (item.editable ? '' : ' · 由管理员管理'))
-              .width('100%').fontSize(14).fontColor(this.colors.subtle)
-          }.layoutWeight(1)
-          if (item.editable) {
-            PhoneActionButton({source:$r('app.media.phone_close'),label:'移除例外情况',activate:() => {
-              this.getUIContext().showAlertDialog({
-                title:'重置网站设置？',message:this.title(item),
-                primaryButton:{value:'取消',action:() => {}},
-                secondaryButton:{value:'重置',action:() => this.remove(item)}
-              });
-            }})
-          }
-        }.width('calc(100% - 32vp)').padding({left:16,right:4,top:8,bottom:8})
-          .backgroundColor(this.colors.module).borderRadius(8).margin({bottom:2})
-      }, (item:SiteRule) => JSON.stringify(item))
-      if (this.truncated) { note(this.colors.subtle, '仅显示前 500 项') }
-    }
-  }
 }
 
 @Component
@@ -87,7 +33,6 @@ export struct PhonePrivacy {
   @Prop canHistory: boolean = false;
   @Prop hasAccount: boolean = false;
   @Prop rules: SiteRule[] = [];
-  @Prop truncated: boolean = false;
   @Prop @Watch('siteResult') added: number = 0;
   @Prop lockEnabled: boolean = false;
   @Prop lockAvailable: boolean = false;
@@ -151,40 +96,44 @@ export struct PhonePrivacy {
 
   @Builder
   overview() {
-    section(this.colors.subtle, '隐私权')
-    PreferenceRow({label:'删除浏览数据',summary:'删除历史记录、Cookie、网站数据、缓存内容…',last:false,
-      open:() => this.open('删除浏览数据')})
-    PreferenceRow({label:'隐私指南',summary:'逐步了解重要的隐私和安全设置',first:false,last:false,
-      open:() => this.open('隐私指南')})
-    if (this.info.blockThirdParty !== undefined) {
-      PreferenceRow({label:'第三方 Cookie',summary:this.info.blockThirdParty ? '已屏蔽第三方 Cookie' : '允许使用第三方 Cookie',
-        first:false,last:false,open:() => this.open('第三方 Cookie')})
+    PreferenceHeading({ label: '隐私权' })
+    PreferenceGroup() {
+      PreferenceRow({label:'删除浏览数据',summary:'删除历史记录、Cookie、网站数据、缓存内容…',
+        open:() => this.open('删除浏览数据')})
+      PreferenceRow({label:'隐私指南',summary:'逐步了解重要的隐私和安全设置',
+        open:() => this.open('隐私指南')})
+      if (this.info.blockThirdParty !== undefined) {
+        PreferenceRow({label:'第三方 Cookie',summary:this.info.blockThirdParty ? '已屏蔽第三方 Cookie' : '允许使用第三方 Cookie',
+          open:() => this.open('第三方 Cookie')})
+      }
+      PreferenceRow({label:'发送“Do Not Track”请求',summary:this.pref('tracking')?.enabled ? '已启用' : '关闭',
+        open:() => this.open('发送“Do Not Track”请求')})
+      if (this.pref('optOut')) {
+        PreferenceRow({label:'通用退出机制',summary:this.pref('optOut')?.enabled ? '已启用' : '关闭',
+          open:() => this.open('通用退出机制')})
+      }
+      if (this.info.preload !== undefined) {
+        PreferenceRow({label:'预加载网页',summary:preloadNames[this.info.preload],
+          open:() => this.open('预加载网页')})
+      }
+      PreferenceSwitch({label:'离开 Chromium 时锁定无痕式标签页',
+        detail:this.lockAvailable ? '使用设备屏幕锁定功能查看打开的无痕式标签页' : '请先在设备上设置屏幕锁定',
+        isOn:this.lockEnabled,available:this.lockAvailable,change:(on:boolean) => this.lock(on)})
     }
-    PreferenceRow({label:'发送“Do Not Track”请求',summary:this.pref('tracking')?.enabled ? '已启用' : '关闭',
-      first:false,last:false,open:() => this.open('发送“Do Not Track”请求')})
-    if (this.pref('optOut')) {
-      PreferenceRow({label:'通用退出机制',summary:this.pref('optOut')?.enabled ? '已启用' : '关闭',
-        first:false,last:false,open:() => this.open('通用退出机制')})
+    PreferenceHeading({ label: '安全' })
+    PreferenceGroup() {
+      PreferenceRow({label:'安全浏览',summary:protectionNames[this.level] || '',open:() => this.open('安全浏览')})
+      this.nativeSwitch('leaks','发现密码遭遇数据泄露时向您发出警告','当您使用的密码遭遇数据泄露时，Chromium 会通知您')
+      if (this.info.httpsMode !== undefined) {
+        PreferenceRow({label:'在使用不安全的连接前询问',summary:httpsSummary(this.info.httpsMode),
+          open:() => this.open('在使用不安全的连接前询问')})
+      }
+      if (this.info.dnsMode !== undefined) {
+        PreferenceRow({label:'使用安全 DNS',summary:dnsSummary(this.info),
+          open:() => this.open('使用安全 DNS')})
+      }
+      this.nativeSwitch('canMakePayment','查询付款方式','允许网站检查您是否已保存付款方式')
     }
-    if (this.info.preload !== undefined) {
-      PreferenceRow({label:'预加载网页',summary:preloadNames[this.info.preload],first:false,last:false,
-        open:() => this.open('预加载网页')})
-    }
-    PreferenceSwitch({label:'离开 Chromium 时锁定无痕式标签页',
-      detail:this.lockAvailable ? '使用设备屏幕锁定功能查看打开的无痕式标签页' : '请先在设备上设置屏幕锁定',
-      isOn:this.lockEnabled,available:this.lockAvailable,change:(on:boolean) => this.lock(on)})
-    section(this.colors.subtle, '安全')
-    PreferenceRow({label:'安全浏览',summary:protectionNames[this.level] || '',last:false,open:() => this.open('安全浏览')})
-    this.nativeSwitch('leaks','发现密码遭遇数据泄露时向您发出警告','当您使用的密码遭遇数据泄露时，Chromium 会通知您')
-    if (this.info.httpsMode !== undefined) {
-      PreferenceRow({label:'在使用不安全的连接前询问',summary:httpsSummary(this.info.httpsMode),first:false,last:false,
-        open:() => this.open('在使用不安全的连接前询问')})
-    }
-    if (this.info.dnsMode !== undefined) {
-      PreferenceRow({label:'使用安全 DNS',summary:dnsSummary(this.info),first:false,last:false,
-        open:() => this.open('使用安全 DNS')})
-    }
-    this.nativeSwitch('canMakePayment','查询付款方式','允许网站检查您是否已保存付款方式')
     Row() {
       if (this.hasAccount) {
         Button('同步').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.colors.accent)
@@ -196,16 +145,49 @@ export struct PhonePrivacy {
   }
 
   @Builder
+  cookieDetails(blocked:boolean) {
+    if (blocked) {
+      PreferenceHeading({ label: '阻止第三方 Cookie' })
+      note(this.colors.subtle, '网站无法通过第三方 Cookie 了解您在不同网站上的浏览活动。')
+      note(this.colors.subtle, '网站仍可使用自己的 Cookie，例如让您保持登录状态。')
+      note(this.colors.subtle, '嵌入的内容或某些网站上的功能可能无法正常运行。您可以为信任的网站添加例外情况。')
+      if (this.info.relatedSites !== undefined) {
+        PreferenceGroup() {
+          PreferenceSwitch({label:'允许关联网站查看您在该群组中的活动记录',
+            detail:'公司可以定义一组网站，允许它们使用 Cookie 在该群组中分享您的活动记录。在无痕模式下，此设置处于关闭状态。',
+            isOn:!!this.info.relatedSites,available:!!this.info.blockThirdParty && !!this.info.relatedEditable,
+            change:(on:boolean) => this.toggle('relatedSites',on)})
+        }
+      }
+    } else {
+      PreferenceHeading({ label: '允许第三方 Cookie' })
+      note(this.colors.subtle, '网站可以使用 Cookie 记住您的偏好设置、让您保持登录状态和提供个性化内容。')
+      note(this.colors.subtle, '您访问的网站可以嵌入其他网站的内容。这些网站可以使用第三方 Cookie 了解您在不同网站上的浏览活动。')
+      note(this.colors.subtle, '在无痕模式下，系统会屏蔽第三方 Cookie。')
+    }
+  }
+
+  @Builder
   cookies(guide: boolean) {
+    if (!guide) {
+      note(this.colors.subtle, '您访问的网站可以嵌入其他网站的内容，例如图片、广告和文字。由这类其他网站设置的 Cookie 称为第三方 Cookie。')
+    }
     ForEach([0,1], (i: number) => {
-      PreferenceRadio({label:cookieChoices[i],value:String(i),group:guide ? 'guideCookie' : 'cookies',
-        detail:i === 0 ? '网站可以利用 Cookie 了解您在不同网站上的浏览活动。' :
-          '网站无法利用第三方 Cookie 了解您在不同网站上的浏览活动。部分网站的功能可能无法正常使用。',
-        isSelected:this.info.blockThirdParty === (i === 1),available:!!this.info.cookiesEditable,
-        choose:() => this.toggle('blockThirdParty', i === 1)})
+      Row() {
+        Column() {
+          PreferenceRadio({label:cookieChoices[i],value:String(i),group:guide ? 'guideCookie' : 'cookies',
+            detail:i === 0 ? '网站可以利用 Cookie 了解您在不同网站上的浏览活动。' :
+              '网站无法利用第三方 Cookie 了解您在不同网站上的浏览活动。部分网站的功能可能无法正常使用。',
+            isSelected:this.info.blockThirdParty === (i === 1),available:!!this.info.cookiesEditable,
+            choose:() => this.toggle('blockThirdParty', i === 1)})
+        }.layoutWeight(1)
+        if (!guide) {
+          PhoneActionButton({source:$r('app.media.phone_history_info'),label:cookieChoices[i] + '详情',
+            activate:() => this.open(i === 0 ? '允许第三方 Cookie' : '阻止第三方 Cookie')})
+        }
+      }.width('100%').padding({right:guide ? 0 : 12})
     })
     if (!guide) {
-      note(this.colors.subtle, '网站可以在您的浏览器中保存 Cookie，以便记住您的偏好设置、让您保持登录状态和提供个性化内容。')
       if (this.info.cookiesEditable) {
         if (this.adding) {
           Column({space:8}) {
@@ -220,12 +202,14 @@ export struct PhonePrivacy {
             }.width('100%').justifyContent(FlexAlign.End)
           }.width('100%').padding(20)
         } else {
-          PreferenceRow({label:'添加网站例外情况',summary:'允许指定网站使用第三方 Cookie',
-            open:() => { this.adding = true; this.invalid = false; }})
+          PreferenceGroup() {
+            PreferenceRow({label:'添加网站例外情况',summary:this.info.blockThirdParty ? '允许指定网站使用第三方 Cookie' : '为指定网站屏蔽第三方 Cookie',
+              open:() => { this.adding = true; this.invalid = false; }})
+          }
         }
       }
-      PhoneRuleList({cookies:true,rules:this.rules,truncated:this.truncated,remove:(rule:SiteRule) =>
-        this.cookieRule(JSON.stringify({rulesFor:'cookies',remove:rule.primary,secondary:rule.secondary}))})
+      PhoneRuleList({rules:this.rules,change:(rule:SiteRule,value:number) =>
+        this.cookieRule(JSON.stringify({rulesFor:'cookies',remove:rule.primary,secondary:rule.secondary,ruleValue:value}))})
     }
   }
 
@@ -261,13 +245,15 @@ export struct PhonePrivacy {
   protectionDetail(enhanced: boolean) {
     note(this.colors.subtle, enhanced ? '主动提供实时保护，防范危险的网站、下载内容和扩展程序。' :
       '当您访问危险的网站或下载危险的内容时，Chromium 会向您发出警告。')
-    section(this.colors.subtle, '开启后')
-    PreferenceValue({label:'网站和下载内容',detail:enhanced ?
-      '基于比“标准保护”更全面的网站数据进行分析，针对危险网站（甚至是 Google 之前未知的网站）向您发出警告。' :
-      'Chromium 会对照已知的不安全网站列表检查网址。'})
-    PreferenceValue({label:'密码',detail:'若您使用的密码遭遇了数据泄露，向您发出警告。'})
+    PreferenceHeading({ label: '开启后' })
+    PreferenceGroup() {
+      PreferenceValue({label:'网站和下载内容',detail:enhanced ?
+        '基于比“标准保护”更全面的网站数据进行分析，针对危险网站（甚至是 Google 之前未知的网站）向您发出警告。' :
+        'Chromium 会对照已知的不安全网站列表检查网址。'})
+      PreferenceValue({label:'密码',detail:'若您使用的密码遭遇了数据泄露，向您发出警告。'})
+    }
     if (enhanced) {
-      section(this.colors.subtle, '注意事项')
+      PreferenceHeading({ label: '注意事项' })
       note(this.colors.subtle, '会向 Google 安全浏览服务发送网址、部分网页内容、下载内容和系统活动，以检查是否存在安全威胁。')
       note(this.colors.subtle, '如果您已登录，系统可能会暂时将这些数据与您的 Google 账号相关联。')
     }
@@ -277,9 +263,11 @@ export struct PhonePrivacy {
 
   @Builder
   https() {
-    PreferenceSwitch({label:'在使用不安全的连接前询问',detail:'在建立连接时优先使用 HTTPS，并在网站不支持 HTTPS 时向您发出警告',
-      isOn:(this.info.httpsMode || 0) > 0,available:!!this.info.httpsEditable,
-      change:(on:boolean) => this.change(JSON.stringify({httpsMode:on ? (this.info.balanced ? 3 : 2) : 0}))})
+    PreferenceGroup() {
+      PreferenceSwitch({label:'在使用不安全的连接前询问',detail:'在建立连接时优先使用 HTTPS，并在网站不支持 HTTPS 时向您发出警告',
+        isOn:(this.info.httpsMode || 0) > 0,available:!!this.info.httpsEditable,
+        change:(on:boolean) => this.change(JSON.stringify({httpsMode:on ? (this.info.balanced ? 3 : 2) : 0}))})
+    }
     if (this.info.balanced) {
       ForEach([3,2], (value: number) => {
         PreferenceRadio({label:httpsSummary(value),group:'https',value:String(value),
@@ -292,9 +280,11 @@ export struct PhonePrivacy {
 
   @Builder
   dns() {
-    PreferenceSwitch({label:'使用安全 DNS',detail:'通过加密连接查找网站的 IP 地址。',
-      isOn:!!this.info.dnsMode,available:!!this.info.dnsEditable,
-      change:(on:boolean) => { this.custom = false; this.change(JSON.stringify({dnsMode:on ? 1 : 0})); }})
+    PreferenceGroup() {
+      PreferenceSwitch({label:'使用安全 DNS',detail:'通过加密连接查找网站的 IP 地址。',
+        isOn:!!this.info.dnsMode,available:!!this.info.dnsEditable,
+        change:(on:boolean) => { this.custom = false; this.change(JSON.stringify({dnsMode:on ? 1 : 0})); }})
+    }
     if (this.info.dnsMode) {
       PreferenceRadio({label:'使用当前的服务提供商',detail:'安全 DNS 未必一直可用',
         value:'auto',group:'dns',isSelected:!this.custom && this.info.dnsMode === 1,available:!!this.info.dnsEditable,
@@ -368,14 +358,18 @@ export struct PhonePrivacy {
           note(this.colors.subtle, '只需几步，即可选择适合您的隐私和安全设置。')
           note(this.colors.subtle, '您所做的更改会立即保存。您可以随时返回设置进行调整。')
         } else if (page === 'improve') {
-          PreferenceSwitch({label:'改善搜索和浏览体验',detail:'向 Google 发送您访问的网页的网址',
-            isOn:this.improve,available:this.canImprove,change:(on:boolean) => this.google('improve',on)})
-          section(this.colors.subtle, '开启后')
+          PreferenceGroup() {
+            PreferenceSwitch({label:'改善搜索和浏览体验',detail:'向 Google 发送您访问的网页的网址',
+              isOn:this.improve,available:this.canImprove,change:(on:boolean) => this.google('improve',on)})
+          }
+          PreferenceHeading({ label: '开启后' })
           note(this.colors.subtle, 'Google 可以根据您访问的网页，提供更实用的搜索建议和浏览体验。')
         } else if (page === 'history') {
-          PreferenceSwitch({label:'历史记录',isOn:this.history,available:this.canHistory,
-            change:(on:boolean) => this.google('typedUrls',on)})
-          section(this.colors.subtle, '开启后')
+          PreferenceGroup() {
+            PreferenceSwitch({label:'历史记录',isOn:this.history,available:this.canHistory,
+              change:(on:boolean) => this.google('typedUrls',on)})
+          }
+          PreferenceHeading({ label: '开启后' })
           note(this.colors.subtle, '在您登录的设备上访问浏览历史记录。')
         } else if (page === 'protection') {
           this.choices(true,true)
@@ -383,8 +377,10 @@ export struct PhonePrivacy {
           this.cookies(true)
         } else {
           note(this.colors.subtle, '您还可以在以下位置管理其他隐私和安全设置。')
-          PreferenceRow({label:'Google 服务',open:() => this.open('Google 服务')})
-          PreferenceRow({label:'安全检查',open:() => this.open('安全检查')})
+          PreferenceGroup() {
+            PreferenceRow({label:'Google 服务',open:() => this.open('Google 服务')})
+            PreferenceRow({label:'安全检查',open:() => this.open('安全检查')})
+          }
         }
       }.width('100%').padding({top:16,bottom:16})
     }
@@ -426,12 +422,18 @@ export struct PhonePrivacy {
             this.overview()
           } else if (this.page === '第三方 Cookie') {
             this.cookies(false)
+          } else if (this.page === '允许第三方 Cookie' || this.page === '阻止第三方 Cookie') {
+            this.cookieDetails(this.page === '阻止第三方 Cookie')
           } else if (this.page === '发送“Do Not Track”请求') {
-            this.nativeSwitch('tracking','')
+            PreferenceGroup() {
+              this.nativeSwitch('tracking','')
+            }
             note(this.colors.subtle, '如果您启用了“不跟踪”，您的浏览流量中将会包含一项请求。具体影响取决于网站是否会回应该请求以及如何解读该请求。')
             note(this.colors.subtle, '例如，某些网站在收到该请求后，可能会向您展示相应的广告（这些广告并不是根据您访问过的其他网站而展示的）。许多网站仍会出于一些目的收集并使用您的浏览数据，例如，为了提高安全性，为了提供相关内容、广告和推荐内容，以及为了生成报告统计信息。')
           } else if (this.page === '通用退出机制') {
-            this.nativeSwitch('optOut','')
+            PreferenceGroup() {
+              this.nativeSwitch('optOut','')
+            }
             note(this.colors.subtle, '请求网站不要出售或分享您的个人信息。')
           } else if (this.page === '安全浏览') {
             this.choices(true,false)
@@ -441,10 +443,10 @@ export struct PhonePrivacy {
             note(this.colors.subtle, '如果 Chromium 预加载它认为您可能会访问的网页，您便可更快速地浏览和搜索')
             this.choices(false,false)
           } else if (this.page === '标准预加载' || this.page === '扩展型预加载') {
-            section(this.colors.subtle, '开启后')
+            PreferenceHeading({ label: '开启后' })
             note(this.colors.subtle, this.page === '标准预加载' ? '预加载 Chromium 认为您可能会访问的网页。' :
               '更频繁地预加载 Chromium 认为您可能会访问的网页。此设置可能会消耗更多数据流量。')
-            section(this.colors.subtle, '注意事项')
+            PreferenceHeading({ label: '注意事项' })
             note(this.colors.subtle, '如果您允许使用 Cookie，Chromium 便可能会使用 Cookie 进行预加载。')
             note(this.colors.subtle, this.page === '标准预加载' ?
               '当某个 Google 网站或应用请求以私密方式预加载其网页上的链接时，Chromium 会通过 Google 服务器（而不使用 Cookie）加密和预加载网页。' :
@@ -539,9 +541,7 @@ export struct PhoneSafety {
             .onClick(() => this.open(action))
         }.alignItems(HorizontalAlign.Start).width('100%').padding({left:56,right:16,bottom:16})
       }
-    }.width('calc(100% - 32vp)').margin({bottom:2}).backgroundColor(this.colors.module)
-      .borderRadius({topLeft:key === 'passwords' ? 16 : 4,topRight:key === 'passwords' ? 16 : 4,
-        bottomLeft:key === 'permissions' ? 16 : 4,bottomRight:key === 'permissions' ? 16 : 4})
+    }.width('100%').backgroundColor(this.colors.module).borderRadius(4)
   }
 
   @Builder
@@ -552,8 +552,8 @@ export struct PhoneSafety {
         Text(title).width('100%').fontSize(16).fontColor(this.colors.ink)
         Text(summary).width('100%').fontSize(14).lineHeight(20).fontColor(this.colors.subtle)
       }.layoutWeight(1)
-    }.width('calc(100% - 32vp)').padding(16).backgroundColor(this.colors.module).borderRadius(8)
-      .margin({bottom:2}).accessibilityGroup(true).onClick(() => this.link(target))
+    }.width('100%').padding(16).backgroundColor(this.colors.module).borderRadius(4)
+      .accessibilityGroup(true).onClick(() => this.link(target))
   }
 
   @Builder
@@ -562,24 +562,28 @@ export struct PhoneSafety {
       Image($r('app.media.phone_safety_shield')).width(36).height(36).fillColor(this.colors.accent)
       Text('查看 Chromium 的安全设置、密码检查结果和网站权限。')
         .layoutWeight(1).fontSize(14).lineHeight(20).fontColor(this.colors.subtle)
-    }.width('100%').padding({left:28,right:28,top:16,bottom:8})
-    section(this.colors.subtle, '安全状况概览')
-    this.moduleRow('passwords',this.passwordTitle(),
-      '检查重复使用和安全性较低的密码，并查看已有的密码泄露警告。',
-      hasRiskCounts(this.status) && !passwordRisk(this.status) ? $r('app.media.phone_safety_check') : $r('app.media.phone_safety_lock'),
-      '密码检查',passwordRisk(this.status))
-    this.moduleRow('protection',this.level < 0 ? '安全浏览' : this.level === 0 ? '安全浏览功能已关闭' : '安全浏览功能已开启',
-      protectionNames[this.level] || '安全浏览',$r('app.media.phone_safety_shield'),'安全浏览',this.level === 0)
-    this.moduleRow('permissions',this.status.revoked?.length ? '已移除 ' + this.status.revoked.length + ' 个网站的权限' :
-      (this.status.revoked ? '没有需要检查的权限' : '网站权限'),
-      '查看 Chromium 为不常访问的网站移除的权限。',$r('app.media.phone_safety_info'),
-      this.status.revoked?.length ? '已移除的权限' : '网站设置')
-    section(this.colors.subtle, '了解 Chromium 如何保障您的安全')
-    this.tip('Chromium 的安全工具','借助 Chromium 中的工具，您可以安全地浏览并掌控个人数据的安全',safetyHelp)
-    this.tip('Chromium 无痕模式','无痕模式可实现私密浏览，与您共用设备的其他人无法知晓您浏览了什么内容',
-      'https://support.google.com/chrome/?p=incognito')
-    this.tip('安全浏览','在检测到不安全的网站和下载内容时，Chromium 会向您发出警告',
-      'https://support.google.com/chrome?p=safe_browsing_preferences')
+    }.width('100%').padding({left:32,right:32,top:16,bottom:8})
+    PreferenceHeading({ label: '安全状况概览' })
+    PreferenceGroup() {
+      this.moduleRow('passwords',this.passwordTitle(),
+        '检查重复使用和安全性较低的密码，并查看已有的密码泄露警告。',
+        hasRiskCounts(this.status) && !passwordRisk(this.status) ? $r('app.media.phone_safety_check') : $r('app.media.phone_safety_lock'),
+        '密码检查',passwordRisk(this.status))
+      this.moduleRow('protection',this.level < 0 ? '安全浏览' : this.level === 0 ? '安全浏览功能已关闭' : '安全浏览功能已开启',
+        protectionNames[this.level] || '安全浏览',$r('app.media.phone_safety_shield'),'安全浏览',this.level === 0)
+      this.moduleRow('permissions',this.status.revoked?.length ? '已移除 ' + this.status.revoked.length + ' 个网站的权限' :
+        (this.status.revoked ? '没有需要检查的权限' : '网站权限'),
+        '查看 Chromium 为不常访问的网站移除的权限。',$r('app.media.phone_safety_info'),
+        this.status.revoked?.length ? '已移除的权限' : '网站设置')
+    }
+    PreferenceHeading({ label: '了解 Chromium 如何保障您的安全' })
+    PreferenceGroup() {
+      this.tip('Chromium 的安全工具','借助 Chromium 中的工具，您可以安全地浏览并掌控个人数据的安全',safetyHelp)
+      this.tip('Chromium 无痕模式','无痕模式可实现私密浏览，与您共用设备的其他人无法知晓您浏览了什么内容',
+        'https://support.google.com/chrome/?p=incognito')
+      this.tip('安全浏览','在检测到不安全的网站和下载内容时，Chromium 会向您发出警告',
+        'https://support.google.com/chrome?p=safe_browsing_preferences')
+    }
   }
 
   build() {
@@ -587,32 +591,38 @@ export struct PhoneSafety {
       PhonePageScroll({endInset:this.bottom}) {
         Column() {
           if (this.page === '密码检查') {
-            section(this.colors.subtle, this.passwordTitle())
+            PreferenceHeading({ label: this.passwordTitle() })
             if (hasRiskCounts(this.status)) {
-              PreferenceValue({label:'已泄露的密码',detail:String(this.status.compromised || 0)})
-              PreferenceValue({label:'重复使用的密码',detail:String(this.status.reused || 0)})
-              PreferenceValue({label:'安全性较低的密码',detail:String(this.status.weak || 0)})
+              PreferenceGroup() {
+                PreferenceValue({label:'已泄露的密码',detail:String(this.status.compromised || 0)})
+                PreferenceValue({label:'重复使用的密码',detail:String(this.status.reused || 0)})
+                PreferenceValue({label:'安全性较低的密码',detail:String(this.status.weak || 0)})
+              }
             }
             note(this.colors.subtle, '重新检查会分析已保存密码的安全性和重复使用情况。泄露警告来自已记录的检查结果。')
             if (this.timedOut || (this.available && !this.status.busy)) {
               Button('重新检查').fontColor(this.colors.onSelected).backgroundColor(this.colors.accent).margin(16).onClick(() => this.check(true))
             }
-            PreferenceRow({label:'Google 密码管理工具',open:() => this.open('Google 密码管理工具')})
-            PreferenceRow({label:'检查 Google 账号中的密码',summary:'passwords.google.com',
-              open:() => this.link('https://passwords.google.com/checkup/start')})
+            PreferenceGroup() {
+              PreferenceRow({label:'Google 密码管理工具',open:() => this.open('Google 密码管理工具')})
+              PreferenceRow({label:'检查 Google 账号中的密码',summary:'passwords.google.com',
+                open:() => this.link('https://passwords.google.com/checkup/start')})
+            }
           } else if (this.page === '已移除的权限') {
             note(this.colors.subtle, '为保护您的隐私，Chromium 移除了您最近未访问的网站的权限。')
-            ForEach(this.status.revoked || [], (origin:string) => {
-              PreferenceRow({label:origin,summary:'重新允许',open:() => {
-                this.getUIContext().showAlertDialog({
-                  title:'要重新授予权限吗？',message:'将恢复 Chromium 自动为 ' + origin + ' 移除的所有权限。',
-                  primaryButton:{value:'取消',action:() => {}},
-                  secondaryButton:{value:'重新允许',action:() => this.request(JSON.stringify({restore:origin}))}
-                });
-              }})
-            })
             if (this.status.revoked?.length === 0) { note(this.colors.subtle, '没有需要检查的权限') }
-            PreferenceRow({label:'网站设置',open:() => this.open('网站设置')})
+            PreferenceGroup() {
+              ForEach(this.status.revoked || [], (origin:string) => {
+                PreferenceRow({label:origin,summary:'重新允许',open:() => {
+                  this.getUIContext().showAlertDialog({
+                    title:'要重新授予权限吗？',message:'将恢复 Chromium 自动为 ' + origin + ' 移除的所有权限。',
+                    primaryButton:{value:'取消',action:() => {}},
+                    secondaryButton:{value:'重新允许',action:() => this.request(JSON.stringify({restore:origin}))}
+                  });
+                }})
+              })
+              PreferenceRow({label:'网站设置',open:() => this.open('网站设置')})
+            }
           } else {
             this.dashboard()
           }
@@ -636,9 +646,22 @@ export struct PhoneSites {
   private scroll: Scroller = new Scroller();
   select: (host:string) => void = () => {};
   clear: (host:string) => void = () => {};
-  remove: (rule:SiteRule) => void = () => {};
+  @Prop storageOnly: boolean = false;
+  change: RuleChange = () => {};
+  resetHost: (host:string) => void = () => {};
+  resetZoom: (host:string) => void = () => {};
 
-  private matching(): SiteData[] { return filterSites(this.items, this.query, this.byStorage); }
+  aboutToAppear(): void { this.byStorage = this.storageOnly; }
+
+  private clearAll(): void {
+    this.getUIContext().showAlertDialog({
+      title:'删除所有网站数据？',message:'这将删除所有网站存储的数据和 Cookie。您可能会退出部分网站的登录状态。已保存的密码不会被删除。',
+      primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'全部删除',action:() => this.clear('*')}
+    });
+  }
+
+  private matching(): SiteData[] { return filterSites(this.storageOnly ? this.items.filter((site:SiteData) =>
+    site.bytes > 0 || site.cookies > 0) : this.items, this.query, this.byStorage); }
 
   private restart(): void {
     this.limit = 50;
@@ -647,9 +670,11 @@ export struct PhoneSites {
 
   @Builder
   detail(site: SiteData) {
-    section(this.colors.subtle, '用量')
+    PreferenceHeading({ label: '用量' })
     if (site.cookies || site.bytes) {
-      PreferenceValue({label:site.host,detail:siteUsage(site)})
+      PreferenceGroup() {
+        PreferenceValue({label:site.host,detail:siteUsage(site)})
+      }
       Button('删除数据').margin(12).backgroundColor(this.colors.field).fontColor(this.colors.accent)
         .onClick(() => {
           this.getUIContext().showAlertDialog({
@@ -660,7 +685,20 @@ export struct PhoneSites {
           });
         })
     } else { note(this.colors.subtle, '未存储任何数据') }
-    PhoneRuleList({rules:site.rules,showCategory:true,remove:(rule:SiteRule) => this.remove(rule)})
+    if (site.zoom) {
+      PreferenceGroup() {
+        PreferenceRow({label:'缩放',summary:site.zoom + '% · 重置为默认值',open:() => this.resetZoom(site.host)})
+      }
+    }
+    PhoneRuleList({rules:site.rules,showCategory:true,change:(rule:SiteRule,value:number,precise?:boolean) =>
+      this.change(rule,value,precise)})
+    if (site.rules.some((rule:SiteRule) => rule.editable) || site.zoom) {
+      Button('重置权限和设置').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
+        .onClick(() => this.getUIContext().showAlertDialog({
+          title:'重置网站设置？',message:'将重置 ' + site.host + ' 的权限、网站例外情况和缩放级别。已保存的网站数据会保留。',
+          primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'重置',action:() => this.resetHost(site.host)}
+        }))
+    }
   }
 
   build() {
@@ -690,9 +728,15 @@ export struct PhoneSites {
                   note(this.colors.subtle, '没有此网站的存储数据或权限例外情况')
                 }
               } else {
-                ForEach(this.matching().slice(0,this.limit), (item:SiteData) => {
-                  PreferenceRow({label:item.host,summary:siteUsage(item),first:false,last:false,open:() => this.select(item.host)})
-                }, (item:SiteData) => item.host + '|' + siteUsage(item))
+                if (this.storageOnly && this.matching().length && !this.query) {
+                  Button('删除所有网站数据').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
+                    .onClick(() => this.clearAll())
+                }
+                PreferenceGroup() {
+                  ForEach(this.matching().slice(0,this.limit), (item:SiteData) => {
+                    PreferenceRow({label:item.host,summary:siteUsage(item),open:() => this.select(item.host)})
+                  }, (item:SiteData) => item.host + '|' + siteUsage(item))
+                }
                 if (this.matching().length > this.limit) {
                   Button('显示更多').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
                     .onClick(() => { this.limit += 50; })

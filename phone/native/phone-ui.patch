@@ -253,7 +253,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,245 @@
+@@ -2,17 +2,258 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -355,6 +355,7 @@
 +#include "components/sync_sessions/session_sync_service.h"
 +#include "components/sync_sessions/open_tabs_ui_delegate.h"
 +#include "components/embedder_support/user_agent_utils.h"
++#include "base/strings/strcat.h"
 +#include "base/strings/string_util.h"
 +#include "base/task/cancelable_task_tracker.h"
 +#include "chrome/browser/history/history_service_factory.h"
@@ -371,10 +372,22 @@
 +#include "chrome/browser/ui/signin/signin_view_controller.h"
 +#include "chrome/browser/unified_consent/unified_consent_service_factory.h"
 +#include "chrome/browser/phone_pref_names.h"
++#include "base/hash/hash.h"
++#include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
++#include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
++#include "chrome/browser/phone_site_policy.h"
++#include "chrome/browser/phone_webui_policy.h"
++#include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "components/permissions/object_permission_context_base.h"
++#include "components/permissions/permissions_client.h"
++#include "components/privacy_sandbox/privacy_sandbox_prefs.h"
++#include "content/public/common/content_features.h"
++#include "components/content_settings/core/browser/permission_settings_registry.h"
++#include "components/content_settings/core/common/content_settings_utils.h"
 +#include "content/public/browser/render_process_host.h"
 +#include "chrome/common/pref_names.h"
 +#include "chrome/common/webui_url_constants.h"
-+#include "content/public/browser/internal_webui_config.h"
 +#include "content/public/browser/webui_config_map.h"
 +#include "content/public/common/url_constants.h"
 +#include "chrome/browser/themes/theme_service.h"
@@ -499,7 +512,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +255,28 @@
+@@ -27,10 +268,28 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -528,12 +541,10 @@
 
  using namespace ohos::adapter;
 
-@@ -53,6 +299,4786 @@
-   StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
-       command_line, current_directory, startup_profile_path_info);
+@@ -55,6 +314,5159 @@
  }
-+}
-+
+ }
+
 +namespace {
 +void PublishLibraryRows(int widget, int request, base::ListValue rows,
 +                        std::string next = {}) {
@@ -1010,11 +1021,10 @@
 +  PublishLibraryRows(widget, request, std::move(rows));
 +}
 +
-+// Never turn a pattern supplied by the UI into a new grant. Removing an
-+// exception requires matching both patterns against an existing user rule.
 +struct PhoneSiteData {
 +  uint64_t bytes = 0;
 +  uint64_t cookies = 0;
++  int zoom = 0;
 +  base::ListValue rules;
 +};
 +using PhoneSites = std::map<std::string, PhoneSiteData>;
@@ -1042,7 +1052,7 @@
 +          if (host.empty())
 +            continue;
 +          if (!clear_host.empty()) {
-+            if (host == clear_host)
++            if (host == clear_host || clear_host == "*")
 +              remove.insert(owner);
 +            continue;
 +          }
@@ -1065,7 +1075,7 @@
 +          hosts.Append(base::DictValue().Set("host", name)
 +            .Set("bytes", static_cast<double>(site.bytes))
 +            .Set("cookies", static_cast<double>(site.cookies))
-+            .Set("rules", std::move(site.rules)));
++            .Set("zoom", site.zoom).Set("rules", std::move(site.rules)));
 +        }
 +        if (auto json = base::WriteJson(base::DictValue()
 +                .Set("siteRequest", request).Set("siteData", std::move(hosts))))
@@ -1073,68 +1083,255 @@
 +      }, profile, widget, request, std::move(sites), std::move(clear_host)));
 +}
 +
++ContentSetting PhoneSettingValue(const PermissionSetting& value) {
++  if (const auto* geo = std::get_if<GeolocationSetting>(&value))
++    return content_settings::ToContentSetting(geo->approximate);
++  return std::get<ContentSetting>(value);
++}
++
++std::optional<PermissionSetting> PhonePermissionValue(
++    ContentSettingsType type, ContentSetting value, bool precise = true) {
++  if (value == CONTENT_SETTING_DEFAULT)
++    return std::nullopt;
++  if (type == ContentSettingsType::GEOLOCATION_WITH_OPTIONS) {
++    auto option = content_settings::ToPermissionOption(value);
++    return GeolocationSetting{option, precise ? option : PermissionOption::kDenied};
++  }
++  return value;
++}
++
++// Only accept new patterns for the same categories as Android's AddExceptionPreference.
++// Permissions such as camera and location can only be changed on existing origins.
++bool PhoneCanAdd(ContentSettingsType type, ContentSetting current) {
++  using T = ContentSettingsType;
++  switch (type) {
++    case T::JAVASCRIPT:
++    case T::COOKIES:
++    case T::SOUND:
++    case T::FEDERATED_IDENTITY_API:
++    case T::REQUEST_DESKTOP_SITE:
++    case T::JAVASCRIPT_OPTIMIZER:
++      return true;
++    case T::AUTOMATIC_DOWNLOADS:
++    case T::BACKGROUND_SYNC:
++      return current == CONTENT_SETTING_BLOCK;
++    case T::AUTO_DARK_WEB_CONTENT:
++      return current == CONTENT_SETTING_ALLOW;
++    default:
++      return false;
++  }
++}
++
++bool PhoneAddException(HostContentSettingsMap* map, ContentSettingsType type,
++                       const base::DictValue& input, const std::string& text,
++                       bool third_party, ContentSetting current) {
++  if (!PhoneCanAdd(type, current) || text.empty() || text.size() > 2048 ||
++      text.find_first_of(" \t\r\n@?#\\") != std::string::npos)
++    return false;
++  std::string value = text;
++  if (value.starts_with("*.")) value.replace(0, 2, "[*.]");
++  if (value.ends_with('/')) value.pop_back();
++  if (value.find('/', value.find("://") == std::string::npos ? 0 : value.find("://") + 3) !=
++      std::string::npos)
++    return false;
++  auto pattern = ContentSettingsPattern::FromString(value);
++  if (!pattern.IsValid() || pattern.GetHost().empty() || pattern.MatchesAllHosts() ||
++      !(pattern.GetScheme().empty() || pattern.GetScheme() == "*" ||
++        pattern.GetScheme() == "http" || pattern.GetScheme() == "https"))
++    return false;
++  if (type == phone_sites::kDesktop) {
++    const auto host = ContentSettingsPattern::FromString(pattern.GetHost());
++    if (!host.IsValid() || host.MatchesAllHosts()) return false;
++    pattern = phone_sites::DesktopPattern(host, input.FindBool("domain").value_or(true));
++  }
++  const auto any = ContentSettingsPattern::Wildcard();
++  const auto& first = third_party ? any : pattern;
++  const auto& second = third_party ? pattern : any;
++  const auto setting = current == CONTENT_SETTING_BLOCK ? CONTENT_SETTING_ALLOW : CONTENT_SETTING_BLOCK;
++  for (const auto& rule : map->GetSettingsForOneType(type)) {
++    if (rule.primary_pattern == first && rule.secondary_pattern == second &&
++        rule.source != content_settings::ProviderType::kPrefProvider)
++      return false;
++  }
++  map->SetContentSettingCustomScope(first, second, type, setting);
++  return true;
++}
++
++// A chooser grant is not the permission to show the chooser. Keep device IDs
++// and full paths out of ArkUI, and always resolve a revocation against the
++// current list of grants for this profile, category and origin.
++void PhoneSiteGrants(Profile* profile, ContentSettingsType type,
++                     const base::DictValue& input, const char* key,
++                     PhoneSites* sites, base::ListValue& list) {
++  using T = ContentSettingsType;
++  T data_type;
++  switch (type) {
++    case T::USB_GUARD: data_type = T::USB_CHOOSER_DATA; break;
++    case T::HID_GUARD: data_type = T::HID_CHOOSER_DATA; break;
++    case T::SERIAL_GUARD: data_type = T::SERIAL_CHOOSER_DATA; break;
++    case T::BLUETOOTH_GUARD:
++      if (!base::FeatureList::IsEnabled(features::kWebBluetoothNewPermissionsBackend))
++        return;
++      data_type = T::BLUETOOTH_CHOOSER_DATA;
++      break;
++    case T::FILE_SYSTEM_WRITE_GUARD: data_type = T::FILE_SYSTEM_ACCESS_CHOOSER_DATA; break;
++    default: return;
++  }
++  const auto* primary = input.FindString("remove");
++  const auto* secondary = input.FindString("secondary");
++  const auto* category = input.FindString("category");
++  const auto* reset = sites ? input.FindString("resetHost") : nullptr;
++  auto should_revoke = [&](const GURL& origin, const std::string& id,
++                           const std::u16string& name, bool editable) {
++    const std::string token = "grant:" + base::NumberToString(base::FastHash(id));
++    if (editable && ((reset && origin.host() == *reset) ||
++                     (primary && secondary && origin.spec() == *primary &&
++                      token == *secondary && (!sites || (category && *category == key)) &&
++                      input.FindInt("ruleValue") == CONTENT_SETTING_DEFAULT)))
++      return true;
++    auto row = base::DictValue().Set("primary", origin.spec()).Set("secondary", token)
++        .Set("category", key).Set("grant", name).Set("editable", editable)
++        .Set("allowed", true).Set("value", static_cast<int>(CONTENT_SETTING_ALLOW));
++    if (sites)
++      (*sites)[std::string(origin.host())].rules.Append(std::move(row));
++    else
++      list.Append(std::move(row));
++    return false;
++  };
++  if (type == T::FILE_SYSTEM_WRITE_GUARD) {
++    auto* files = FileSystemAccessPermissionContextFactory::GetForProfile(profile);
++    if (!files) return;
++    for (const auto& origin : files->GetOriginsWithGrants()) {
++      if (!origin.GetURL().SchemeIsHTTPOrHTTPS()) continue;
++      for (const auto& path : files->GetGrantedPaths(origin)) {
++        if (should_revoke(origin.GetURL(), path.value(), path.BaseName().LossyDisplayName(), true))
++          files->RevokeGrant(origin, path);
++      }
++    }
++    return;
++  }
++  auto* context = permissions::PermissionsClient::Get()->GetChooserContext(profile, data_type);
++  if (!context) return;
++  for (const auto& grant : context->GetAllGrantedObjects()) {
++    if (grant->incognito || !grant->origin.SchemeIsHTTPOrHTTPS()) continue;
++    auto id = base::WriteJson(grant->value);
++    if (id && should_revoke(grant->origin, *id, context->GetObjectDisplayNameForUI(grant->value),
++                            grant->source == content_settings::SettingSource::kUser))
++      context->RevokeObjectPermission(url::Origin::Create(grant->origin), grant->value);
++  }
++}
++
 +void PhoneSiteRules(Profile* profile, HostContentSettingsMap* map, ContentSettingsType type,
 +                    const base::DictValue& input, base::DictValue& result,
-+                    const char* key, PhoneSites* sites) {
-+  const bool cookies = type == ContentSettingsType::COOKIES;
-+  if (cookies && !sites) {
-+    if (const std::string* add = input.FindString("addSite")) {
-+      const GURL site(add->find("://") == std::string::npos ? "https://" + *add : *add);
-+      auto settings = CookieSettingsFactory::GetForProfile(profile);
-+      content_settings::SettingInfo info;
-+      if (site.is_valid() && site.SchemeIsHTTPOrHTTPS() && site.has_host() &&
-+          !site.has_username() && !site.has_password() && !site.has_query() &&
-+          !site.has_ref() && site.path() == "/" &&
-+          profile->GetPrefs()->IsUserModifiablePreference(prefs::kCookieControlsMode)) {
-+        settings->IsThirdPartyAccessAllowed(site, &info);
-+        if (info.source == content_settings::SettingSource::kUser) {
-+          settings->SetThirdPartyCookieSetting(site, CONTENT_SETTING_ALLOW);
-+          result.Set("siteAdded", true);
-+        }
-+      }
-+      if (!result.contains("siteAdded"))
-+        result.Set("siteAdded", false);
-+    }
-+  }
-+  const auto* remove = input.FindString("remove");
++                    const char* key, PhoneSites* sites, ContentSetting current,
++                    bool editable) {
++  const bool third_party = std::string_view(key) == "cookies";
++  const auto* add = input.FindString("addSite");
++  if (add && !sites)
++    result.Set("siteAdded", editable && PhoneAddException(map, type, input, *add, third_party, current));
++  const auto* primary = input.FindString("remove");
 +  const auto* secondary = input.FindString("secondary");
++  const auto* category = input.FindString("category");
++  const auto* reset = sites ? input.FindString("resetHost") : nullptr;
++  const auto* info = content_settings::ContentSettingsRegistry::GetInstance()->Get(type);
++  const auto* permission = content_settings::PermissionSettingsRegistry::GetInstance()->Get(type);
++  if (!permission) return;
++  const auto any = ContentSettingsPattern::Wildcard();
 +  base::ListValue list;
 +  for (const auto& rule : map->GetSettingsForOneType(type)) {
-+    const bool wildcard = rule.primary_pattern == ContentSettingsPattern::Wildcard();
-+    if ((cookies && (!wildcard || rule.secondary_pattern == ContentSettingsPattern::Wildcard())) ||
-+        (!cookies && wildcard))
++    if (third_party ? (rule.primary_pattern != any || rule.secondary_pattern == any)
++                    : (rule.primary_pattern == any ||
++                       (type == ContentSettingsType::COOKIES && rule.secondary_pattern != any)))
++      continue;
++    const auto& pattern = third_party ? rule.secondary_pattern : rule.primary_pattern;
++    const auto host = pattern.GetHost();
++    const auto scheme = pattern.GetScheme();
++    if (host.empty() || !(scheme.empty() || scheme == "*" || scheme == "http" || scheme == "https"))
 +      continue;
 +    const auto first = rule.primary_pattern.ToString();
 +    const auto second = rule.secondary_pattern.ToString();
-+    const bool editable = rule.source == content_settings::ProviderType::kPrefProvider;
-+    const auto* category = input.FindString("category");
-+    if (editable && remove && secondary && first == *remove && second == *secondary &&
-+        (!sites || (category && *category == key))) {
-+      map->SetContentSettingCustomScope(rule.primary_pattern, rule.secondary_pattern,
-+                                        type, CONTENT_SETTING_DEFAULT);
-+      continue;
++    const bool can_edit = editable && rule.source == content_settings::ProviderType::kPrefProvider;
++    const bool match = primary && secondary && first == *primary && second == *secondary &&
++                       (!sites || (category && *category == key));
++    const bool can_allow = (!info || info->IsSettingValid(CONTENT_SETTING_ALLOW)) &&
++        type != ContentSettingsType::STORAGE_ACCESS &&
++        (!map->IsRestrictedToSecureOrigins(type) || scheme == "https" ||
++         type == ContentSettingsType::FEDERATED_IDENTITY_API);
++    PermissionSetting state = content_settings::ValueToPermissionSetting(permission, rule.setting_value);
++    if (can_edit && (match || (reset && *reset == host))) {
++      const int mode = match ? input.FindInt("ruleValue").value_or(0) : 0;
++      if (mode == CONTENT_SETTING_DEFAULT) {
++        map->SetPermissionSettingCustomScope(rule.primary_pattern, rule.secondary_pattern, type, std::nullopt);
++        continue;
++      }
++      if (mode == CONTENT_SETTING_BLOCK || (mode == CONTENT_SETTING_ALLOW && can_allow)) {
++        state = *PhonePermissionValue(type, static_cast<ContentSetting>(mode),
++                                      mode != CONTENT_SETTING_ALLOW || input.FindBool("precise").value_or(false));
++        map->SetPermissionSettingCustomScope(rule.primary_pattern, rule.secondary_pattern, type, state);
++      }
 +    }
++    const auto value = PhoneSettingValue(state);
 +    auto row = base::DictValue().Set("primary", first).Set("secondary", second)
-+                   .Set("editable", editable).Set("category", key)
-+                   .Set("allowed", rule.GetContentSetting() == CONTENT_SETTING_ALLOW);
-+    if (sites) {
-+      const auto& pattern = cookies ? rule.secondary_pattern : rule.primary_pattern;
-+      if (!pattern.GetHost().empty() && (pattern.GetScheme().empty() ||
-+          pattern.GetScheme() == "*" || pattern.GetScheme() == "http" || pattern.GetScheme() == "https"))
-+        (*sites)[pattern.GetHost()].rules.Append(std::move(row));
-+      continue;
-+    }
-+    if (list.size() >= 500) {
-+      result.Set("rulesTruncated", true);
-+      break;
-+    }
-+    list.Append(std::move(row));
++                   .Set("editable", can_edit).Set("category", key).Set("canAllow", can_allow)
++                   .Set("allowed", value == CONTENT_SETTING_ALLOW).Set("value", static_cast<int>(value));
++    if (const auto* geo = std::get_if<GeolocationSetting>(&state))
++      row.Set("precise", geo->precise == PermissionOption::kAllowed);
++    if (sites)
++      (*sites)[host].rules.Append(std::move(row));
++    else
++      list.Append(std::move(row));
 +  }
++  PhoneSiteGrants(profile, type, input, key, sites, list);
 +  if (!sites)
 +    result.Set("siteRules", std::move(list));
 +}
 +
-+void PhoneSiteSettings(Profile* profile, int widget, const std::string& update, const GURL& origin = GURL()) {
++void PhoneSiteZoom(Profile* profile, const base::DictValue& input, base::DictValue& result,
++                   PhoneSites* sites) {
++  auto* map = content::HostZoomMap::GetDefaultForBrowserContext(profile);
++  const auto* reset = input.FindString("resetZoom");
++  const auto* reset_site = sites ? input.FindString("resetHost") : nullptr;
++  base::ListValue rows;
++  for (const auto& item : map->GetAllZoomLevels()) {
++    if (item.mode != content::HostZoomMap::ZOOM_CHANGED_FOR_HOST || item.host.empty() ||
++        item.host.find('/') != std::string::npos)
++      continue;
++    if ((reset && (*reset == item.host || *reset == "*")) || (reset_site && *reset_site == item.host)) {
++      map->SetZoomLevelForHost(item.host, map->GetDefaultZoomLevel());
++      continue;
++    }
++    int percent = static_cast<int>(blink::ZoomLevelToZoomFactor(item.zoom_level) * 100 + 0.5);
++    if (sites)
++      (*sites)[item.host].zoom = percent;
++    else
++      rows.Append(base::DictValue().Set("host", item.host).Set("percent", percent));
++  }
++  if (!sites) result.Set("siteZooms", std::move(rows));
++}
++
++void PhonePromptChoice(PrefService* prefs, const base::DictValue* changes,
++                       bool location, base::DictValue& row) {
++  const char* quiet = location ? prefs::kEnableQuietGeolocationPermissionUi :
++                                 prefs::kEnableQuietNotificationPermissionUi;
++  const char* adaptive = location ? prefs::kEnableGeolocationCPSS : prefs::kEnableNotificationCPSS;
++  if (!prefs->FindPreference(quiet) || !prefs->FindPreference(adaptive))
++    return;
++  const bool editable = prefs->IsUserModifiablePreference(quiet) &&
++                        prefs->IsUserModifiablePreference(adaptive);
++  if (changes && editable) {
++    if (auto mode = changes->FindInt("prompt"); mode && *mode >= 0 && *mode <= 2) {
++      // The two settings are mutually exclusive, including between pref callbacks.
++      prefs->SetBoolean(quiet, false);
++      prefs->SetBoolean(adaptive, *mode == 1);
++      if (*mode == 2) prefs->SetBoolean(quiet, true);
++    }
++  }
++  row.Set("prompt", prefs->GetBoolean(quiet) ? 2 : (prefs->GetBoolean(adaptive) ? 1 : 0));
++  row.Set("promptEditable", editable);
++}
++
++void PhoneSiteSettings(Profile* profile, int widget, const std::string& update,
++                       const GURL& origin, TabStripModel* tabs = nullptr) {
 +  if (profile->IsOffTheRecord())
 +    return;
 +  auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
@@ -1166,59 +1363,131 @@
 +    {"identity", ContentSettingsType::FEDERATED_IDENTITY_API, CONTENT_SETTING_ALLOW},
 +    {"antiAbuse", ContentSettingsType::ANTI_ABUSE, CONTENT_SETTING_ALLOW},
 +    {"autoPip", ContentSettingsType::AUTO_PICTURE_IN_PICTURE, CONTENT_SETTING_ASK},
-+    // V8 optimizers cannot be enabled per site in the JITless phone build.
++    {"nfc", ContentSettingsType::NFC, CONTENT_SETTING_ASK},
++    {"serial", ContentSettingsType::SERIAL_GUARD, CONTENT_SETTING_ASK},
++    {"hid", ContentSettingsType::HID_GUARD, CONTENT_SETTING_ASK},
++    {"files", ContentSettingsType::FILE_SYSTEM_WRITE_GUARD, CONTENT_SETTING_ASK},
++    {"bluetooth", ContentSettingsType::BLUETOOTH_GUARD, CONTENT_SETTING_ASK},
++    {"scanning", ContentSettingsType::BLUETOOTH_SCANNING, CONTENT_SETTING_ASK},
++    {"vr", ContentSettingsType::VR, CONTENT_SETTING_ASK},
++    {"ar", ContentSettingsType::AR, CONTENT_SETTING_ASK},
++    {"hands", ContentSettingsType::HAND_TRACKING, CONTENT_SETTING_ASK},
++    {"windows", ContentSettingsType::WINDOW_MANAGEMENT, CONTENT_SETTING_ASK},
++    {"siteData", ContentSettingsType::COOKIES, CONTENT_SETTING_ALLOW},
++    {"desktop", ContentSettingsType::REQUEST_DESKTOP_SITE, CONTENT_SETTING_ALLOW},
++    {"darkWeb", ContentSettingsType::AUTO_DARK_WEB_CONTENT, CONTENT_SETTING_ALLOW},
++    {"optimizer", ContentSettingsType::JAVASCRIPT_OPTIMIZER, CONTENT_SETTING_ALLOW},
 +  };
 +  auto changes = base::JSONReader::ReadDict(update, base::JSON_PARSE_RFC);
 +  base::DictValue result;
 +  const std::string* requested = changes && !origin.is_valid() ? changes->FindString("rulesFor") : nullptr;
 +  PhoneSites inventory;
 +  PhoneSites* sites = requested && *requested == "all" ? &inventory : nullptr;
++  PrefService* prefs = profile->GetPrefs();
 +  if (requested) {
 +    result.Set("rulesFor", *requested);
-+    if (*requested == "cookies" || sites)
-+      PhoneSiteRules(profile, map, ContentSettingsType::COOKIES, *changes, result, "cookies", sites);
++    if (*requested == "zoom" || sites)
++      PhoneSiteZoom(profile, *changes, result, sites);
++    if (*requested == "cookies" || sites) {
++      const bool blocked = prefs->GetInteger(prefs::kCookieControlsMode) ==
++          static_cast<int>(content_settings::CookieControlsMode::kBlockThirdParty);
++      PhoneSiteRules(profile, map, ContentSettingsType::COOKIES, *changes, result, "cookies", sites,
++                     blocked ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_ALLOW,
++                     prefs->IsUserModifiablePreference(prefs::kCookieControlsMode));
++    }
 +  }
 +  base::ListValue settings;
-+  for (const auto& [key, type, enabled] : categories) {
++  for (const auto& [key, category, enabled] : categories) {
++    const bool location = category == ContentSettingsType::GEOLOCATION;
++    const auto type = location ? content_settings::GeolocationContentSettingsType() : category;
 +    const auto* info = registry->Get(type);
-+    if (!info || !info->IsDefaultSettingValid(enabled) || !info->IsDefaultSettingValid(CONTENT_SETTING_BLOCK))
++    if (type != ContentSettingsType::GEOLOCATION_WITH_OPTIONS &&
++        (!info || !info->IsDefaultSettingValid(enabled) ||
++         !info->IsDefaultSettingValid(CONTENT_SETTING_BLOCK)))
 +      continue;
-+    if (requested && (*requested == key || sites))
-+      PhoneSiteRules(profile, map, type, *changes, result, key, sites);
-+    auto provider = content_settings::ProviderType::kNone;
-+    auto setting = map->GetDefaultContentSetting(type, &provider);
-+    const bool editable = content_settings::GetSettingSourceFromProviderType(provider) ==
-+                          content_settings::SettingSource::kUser;
++
 +    if (origin.is_valid()) {
++      // Page info has its own cookie and desktop controls.
++      if (type == ContentSettingsType::COOKIES || type == phone_sites::kDesktop ||
++          type == ContentSettingsType::STORAGE_ACCESS)
++        continue;
 +      content_settings::SettingInfo details;
-+      setting = map->GetContentSetting(origin, origin, type, &details);
-+      bool can_edit = details.source == content_settings::SettingSource::kUser;
++      auto setting = PhoneSettingValue(map->GetPermissionSetting(origin, origin, type, &details));
++      const bool can_edit = details.source == content_settings::SettingSource::kUser;
 +      if (can_edit && changes && changes->FindString("origin") && *changes->FindString("origin") == origin.spec()) {
 +        if (auto option = changes->FindInt(key); option &&
 +            (*option == CONTENT_SETTING_DEFAULT || *option == CONTENT_SETTING_BLOCK ||
 +             (*option == CONTENT_SETTING_ALLOW && enabled == CONTENT_SETTING_ALLOW))) {
-+          map->SetContentSettingDefaultScope(origin, origin, type, static_cast<ContentSetting>(*option));
-+          setting = map->GetContentSetting(origin, origin, type);
++          map->SetPermissionSettingDefaultScope(origin, origin, type,
++              PhonePermissionValue(type, static_cast<ContentSetting>(*option)));
++          setting = PhoneSettingValue(map->GetPermissionSetting(origin, origin, type));
 +        }
 +      }
-+      base::DictValue row;
-+      row.Set("key", key); row.Set("enabled", setting != CONTENT_SETTING_BLOCK);
-+      row.Set("ask", enabled == CONTENT_SETTING_ASK); row.Set("editable", can_edit);
-+      settings.Append(std::move(row));
++      settings.Append(base::DictValue().Set("key", key).Set("enabled", setting != CONTENT_SETTING_BLOCK)
++                          .Set("ask", enabled == CONTENT_SETTING_ASK).Set("editable", can_edit));
 +      continue;
 +    }
-+    if (changes && editable) {
++    auto provider = content_settings::ProviderType::kNone;
++    auto setting = PhoneSettingValue(map->GetDefaultPermissionSetting(type, &provider));
++    const bool editable = content_settings::GetSettingSourceFromProviderType(provider) ==
++                          content_settings::SettingSource::kUser;
++    const bool selected = requested && *requested == key;
++    if (changes && editable && !sites && (!requested || selected)) {
 +      if (auto on = changes->FindBool(key)) {
-+        map->SetDefaultContentSetting(type, *on ? enabled : CONTENT_SETTING_BLOCK);
-+        setting = map->GetDefaultContentSetting(type);
++        map->SetDefaultPermissionSetting(type,
++            PhonePermissionValue(type, *on ? enabled : CONTENT_SETTING_BLOCK));
++        setting = PhoneSettingValue(map->GetDefaultPermissionSetting(type));
 +      }
 +    }
++    if (selected || sites)
++      PhoneSiteRules(profile, map, type, *changes, result, key, sites, setting, editable);
++    if (sites) continue;
 +    base::DictValue row;
 +    row.Set("key", key);
 +    row.Set("enabled", setting != CONTENT_SETTING_BLOCK);
 +    row.Set("ask", enabled == CONTENT_SETTING_ASK);
 +    row.Set("editable", editable);
++    row.Set("canAdd", editable && PhoneCanAdd(type, setting));
++    if (type == phone_sites::kDesktop) {
++      const bool window_editable = editable && prefs->IsUserModifiablePreference(phone_sites::kNarrowWindow);
++      if (selected && window_editable && setting == CONTENT_SETTING_ALLOW) {
++        if (auto narrow = changes->FindBool("narrow"))
++          prefs->SetBoolean(phone_sites::kNarrowWindow, *narrow);
++      }
++      row.Set("narrow", prefs->GetBoolean(phone_sites::kNarrowWindow));
++      row.Set("windowEditable", window_editable);
++      // ArkWeb has no HostContentSettingsMap. Share only this category's
++      // read-only patterns with private tabs; private actions never write here.
++      base::ListValue patterns;
++      for (const auto& rule : map->GetSettingsForOneType(type)) {
++        if (!rule.primary_pattern.MatchesAllHosts())
++          patterns.Append(base::DictValue().Set("host", rule.primary_pattern.GetHost())
++               .Set("domain", rule.primary_pattern.HasDomainWildcard())
++               .Set("enabled", rule.GetContentSetting() == CONTENT_SETTING_ALLOW));
++      }
++      row.Set("patterns", std::move(patterns));
++    }
++    if (location || type == ContentSettingsType::NOTIFICATIONS)
++      PhonePromptChoice(prefs, selected && editable ? &*changes : nullptr, location, row);
 +    settings.Append(std::move(row));
++  }
++  if (!sites && !origin.is_valid()) {
++    const auto* pref = prefs->FindPreference(prefs::kEnableEncryptedMedia);
++    if (pref) {
++      if (requested && *requested == "protectedMedia" && pref->IsUserModifiable()) {
++        if (auto on = changes->FindBool("protectedMedia"))
++          prefs->SetBoolean(prefs::kEnableEncryptedMedia, *on);
++      }
++      settings.Append(base::DictValue().Set("key", "protectedMedia")
++          .Set("enabled", prefs->GetBoolean(prefs::kEnableEncryptedMedia))
++          .Set("editable", pref->IsUserModifiable()));
++    }
++  }
++  if (tabs && changes && (changes->FindBool("darkWeb") || changes->FindString("resetHost") ||
++      (requested && (*requested == "darkWeb" || sites) &&
++       (changes->FindString("addSite") || changes->FindString("remove"))))) {
++    for (int i = 0; i < tabs->count(); ++i)
++      tabs->GetWebContentsAt(i)->OnWebPreferencesChanged();
 +  }
 +  if (sites) {
 +    const auto* clear = changes->FindString("clearHost");
@@ -1259,29 +1528,30 @@
 +  base::CancelableTaskTracker tracker_;
 +};
 +
-+// Use Chromium's own address-bar catalogue and per-profile registrations.
-+// A registered WebUI alone can also be a dialog or an embedded toolbar.
++bool PhoneCatalogHost(std::string_view host) {
++  return std::ranges::any_of(chrome::ChromeURLHosts(), [host](auto name) {
++    return host == std::string_view(name);
++  });
++}
++
++// A registered WebUI can also be a desktop page, dialog or embedded toolbar.
 +bool PhoneWebUIAvailable(Profile* profile, const GURL& url) {
 +  if (!url.is_valid() || !url.SchemeIs(content::kChromeUIScheme) ||
 +      url.has_username() || url.has_password() || url.has_port()) {
 +    return false;
 +  }
 +  const auto host = url.host();
-+  if (host.ends_with(".top-chrome")) {
++  if (!phone_webui::IsPageHost(host)) {
 +    return false;
 +  }
 +  // chrome://chrome-urls also lists these URL data sources without configs.
 +  if (host == content::kChromeUIBlobInternalsHost ||
 +      host == content::kChromeUIDinoHost ||
 +      host == chrome::kChromeUIProfileInternalsHost ||
-+      host == chrome::kChromeUIPrefsInternalsHost ||
-+      host == chrome::kChromeUIExtensionsInternalsHost) {
++      host == chrome::kChromeUIPrefsInternalsHost) {
 +    return true;
 +  }
-+  return (std::ranges::any_of(chrome::ChromeURLHosts(), [host](auto name) {
-+            return host == std::string_view(name);
-+          }) || content::IsInternalWebUI(url)) &&
-+         content::WebUIConfigMap::GetInstance().GetConfig(profile, url);
++  return content::WebUIConfigMap::GetInstance().GetConfig(profile, url) != nullptr;
 +}
 +
 +bool PhoneInternalInput(std::string_view text) {
@@ -1330,6 +1600,8 @@
 +    if (on_focus)
 +      input.set_focus_type(metrics::OmniboxFocusType::INTERACTION_FOCUS);
 +    input.set_prevent_inline_autocomplete(true);
++    if (PhoneInternalInput(text))
++      input.set_omit_asynchronous_matches(true);
 +    controller_.Start(input);
 +  }
 +
@@ -1350,10 +1622,16 @@
 +      return;
 +    base::ListValue rows;
 +    for (const auto& match : controller->result()) {
-+      if (!match.destination_url.SchemeIsHTTPOrHTTPS() &&
-+          !(PhoneInternalInput(query_) &&
-+            PhoneWebUIAvailable(profile_, match.destination_url)))
++      const GURL& target = match.destination_url;
++      if (PhoneInternalInput(query_)) {
++        if (!PhoneWebUIAvailable(profile_, target) &&
++            !(target.SchemeIs(content::kChromeUIScheme) &&
++              phone_webui::IsNativeHost(target.host()) &&
++              !target.has_username() && !target.has_password() && !target.has_port()))
++          continue;
++      } else if (!target.SchemeIsHTTPOrHTTPS()) {
 +        continue;
++      }
 +      base::DictValue row;
 +      row.Set("url", match.destination_url.spec());
 +      row.Set("title", base::UTF16ToUTF8(match.contents));
@@ -1466,6 +1744,11 @@
 +// NTP entry should display the start page.
 +void SetPhoneNavigationState(content::WebContents* contents, base::DictValue& state) {
 +  const auto* pending = contents->GetController().GetPendingEntry();
++  state.Set("desktopSite", contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++      contents->GetController().GetLastCommittedEntry() &&
++      contents->GetController().GetLastCommittedEntry()->GetIsOverridingUserAgent() &&
++      contents->GetUserAgentOverride().ua_metadata_override.has_value() &&
++      !contents->GetUserAgentOverride().ua_metadata_override->mobile);
 +  SetPhoneFullscreenState(contents, contents->IsFullscreen(), state);
 +  state.Set("webDocument", contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
 +  const auto* entry = pending ? pending : contents->GetController().GetLastCommittedEntry();
@@ -1541,6 +1824,7 @@
 +    PublishNavigation();
 +  }
 +  void NavigationEntryCommitted(const content::LoadCommittedDetails&) override {
++    PublishNavigation();
 +    SchedulePhoneNavigationSave(web_contents());
 +  }
 +  void NavigationEntriesDeleted() override { SchedulePhoneNavigationSave(web_contents()); }
@@ -3752,6 +4036,13 @@
 +                                    static_cast<int>(Mode::kBlockThirdParty));
 +    result.Set("cookiesEditable", pref->IsUserModifiable());
 +  }
++  if (const auto* pref = prefs->FindPreference(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled)) {
++    if (auto related = input ? input->FindBool("relatedSites") : std::nullopt;
++        related && pref->IsUserModifiable())
++      prefs->SetBoolean(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled, *related);
++    result.Set("relatedSites", prefs->GetBoolean(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled));
++    result.Set("relatedEditable", pref->IsUserModifiable());
++  }
 +  if (const auto* pref = prefs->FindPreference(prefs::kNetworkPredictionOptions)) {
 +    if (auto mode = input ? input->FindInt("preload") : std::nullopt;
 +        pref->IsUserModifiable() && mode && *mode >= 0 && *mode <= 2) {
@@ -4002,6 +4293,18 @@
 +    return;
 +  }
 +
++  // Known internal destinations must never become search queries. In
++  // particular, an unavailable desktop page is not an unknown bare name.
++  if (url.SchemeIs(content::kChromeUIScheme) &&
++      (PhoneCatalogHost(url.host()) || phone_webui::IsNativeHost(url.host()) ||
++       std::ranges::any_of(
++           content::WebUIConfigMap::GetInstance().GetWebUIConfigList(nullptr),
++           [&url](const auto& info) { return info.origin.host() == url.host(); }))) {
++    SendPhoneMessage(PhoneWidget(browser),
++                     base::DictValue().Set("desktopPageUnavailable", true));
++    return;
++  }
++
 +  // Only a bare name typed into the omnibox may become a search. Never send
 +  // internal paths, credentials, queries or fragments to the search provider.
 +  std::string_view name(input);
@@ -4239,20 +4542,7 @@
 +      restore->RestoreEntryById(context, tab_id, WindowOpenDisposition::NEW_FOREGROUND_TAB);
 +  } else if (action == "desktopSite" && contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
 +    const bool desktop = value == "true";
-+    auto override = blink::UserAgentOverride();
-+    if (desktop) {
-+      override.ua_string_override = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-+                                   embedder_support::GetProductAndVersion() + " Safari/537.36";
-+      auto hints = embedder_support::GetUserAgentMetadata();
-+      hints.platform = "Linux"; hints.mobile = false; hints.model.clear();
-+      hints.architecture = "x86"; hints.bitness = "64"; hints.platform_version.clear();
-+      hints.form_factors = {"Desktop"};
-+      override.ua_metadata_override = std::move(hints);
-+    }
-+    if (auto* entry = navigation.GetLastCommittedEntry()) {
-+      entry->SetIsOverridingUserAgent(desktop);
-+      contents->SetUserAgentOverride(override, desktop);
-+      contents->OnWebPreferencesChanged();
++    if (phone_sites::SetDesktop(browser->GetProfile(), contents->GetLastCommittedURL(), desktop)) {
 +      navigation.LoadOriginalRequestURL();
 +    }
 +  } else if (action == "reader" && contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
@@ -4404,7 +4694,7 @@
 +    SendPhoneMessage(PhoneWidget(browser), std::move(details));
 +    PhoneSiteSettings(profile, PhoneWidget(browser), value, origin);
 +  } else if (action == "siteSettings") {
-+    PhoneSiteSettings(browser->GetProfile(), PhoneWidget(browser), value);
++    PhoneSiteSettings(browser->GetProfile(), PhoneWidget(browser), value, GURL(), tabs);
 +  } else if (action == "favicon") {
 +    PhoneIcons::Read(contents, browser->GetProfile(), PhoneWidget(browser), GURL(value));
 +  } else if (action == "suggest" || action == "suggestFocus" ||
@@ -5092,6 +5382,105 @@
 +}
 +}  // namespace phone_gpm
 +
++namespace phone_webui {
++namespace {
++
++// Browser-initiated loads, restored tabs and links inside WebUI bypass the
++// ArkUI omnibox. Check the actual destination, not the source of the click.
++// Embedded WebUI, component extensions and non-tab dialogs keep their loaders.
++class PhoneWebUIThrottle final : public content::NavigationThrottle {
++ public:
++  explicit PhoneWebUIThrottle(content::NavigationThrottleRegistry& registry)
++      : content::NavigationThrottle(registry) {}
++
++  const char* GetNameForLogging() override { return "PhoneWebUIThrottle"; }
++  ThrottleCheckResult WillStartRequest() override { return CheckTab(BLOCK_REQUEST); }
++  ThrottleCheckResult WillRedirectRequest() override { return CheckTab(BLOCK_REQUEST); }
++  // A new WebContents may only have joined its tab strip after WillStartRequest.
++  ThrottleCheckResult WillProcessResponse() override { return CheckTab(BLOCK_RESPONSE); }
++  ThrottleCheckResult WillCommitWithoutUrlLoader() override {
++    return CheckTab(CANCEL_AND_IGNORE);
++  }
++
++ private:
++  ThrottleCheckResult CheckTab(ThrottleAction block) {
++    auto* handle = navigation_handle();
++    const GURL& url = handle->GetURL();
++    if (!url.SchemeIs(content::kChromeUIUntrustedScheme) &&
++        (!url.SchemeIs(content::kChromeUIScheme) ||
++         IsNavigationHost(url.host()))) {
++      return PROCEED;
++    }
++    auto* contents = handle->GetWebContents();
++    auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++    if (!tab)
++      return PROCEED;
++    // A new or restored tab has no previous document to leave on screen.
++    // Commit a local error page instead of leaving a blank or spinning tab.
++    if (block != CANCEL_AND_IGNORE && contents->GetController().IsInitialNavigation()) {
++      return {block, net::ERR_BLOCKED_BY_CLIENT,
++              R"(<meta charset="utf-8"><meta name="viewport" content="width=device-width">)"
++              R"(<meta name="color-scheme" content="light dark"><title>无法打开此页面</title>)"
++              R"(<main style="margin:18vh 8vw;font:1rem system-ui">手机版暂不支持此页面</main>)"};
++    }
++    if (tab->IsActivated()) {
++      base::DictValue message;
++      // Never dispatch a website-supplied URL as a native action. Only
++      // forward a user click within trusted WebUI, without query or fragment.
++      if (url.SchemeIs(content::kChromeUIScheme) && IsNativeHost(url.host()) &&
++          !url.has_username() && !url.has_password() && !url.has_port() &&
++          handle->HasUserGesture() &&
++          contents->GetLastCommittedURL().SchemeIs(content::kChromeUIScheme)) {
++        message.Set("phonePage", base::StrCat({"chrome://", url.host(), url.path()}));
++        message.Set("phonePageTab", static_cast<int>(tab->GetHandle().raw_value()));
++      } else {
++        message.Set("desktopPageUnavailable", true);
++      }
++      SendPhoneMessage(PhoneWidget(tab->GetBrowserWindowInterface()), std::move(message));
++    }
++    return CANCEL_AND_IGNORE;
++  }
++};
++
++}  // namespace
++
++// The completed file is chosen by NetExportFileWriter. Never accept a file
++// name from JavaScript or forward an arbitrary filesystem path to ArkUI.
++void ShareNetLog(content::WebContents* contents, const base::FilePath& file) {
++  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  const GURL& url = contents->GetLastCommittedURL();
++  if (!tab || !tab->IsActivated() || contents->GetBrowserContext()->IsOffTheRecord() ||
++      contents->GetVisibility() != content::Visibility::VISIBLE ||
++      !url.SchemeIs(content::kChromeUIScheme) || url.host() != kChromeUINetExportHost)
++    return;
++
++  base::FilePath temp;
++  std::string format;
++  if (!file.empty() && base::GetTempDir(&temp) &&
++      file.DirName() == temp.AppendASCII("net-export")) {
++    if (file.BaseName().value() == "chrome-net-export-log.json")
++      format = "json";
++    else if (file.BaseName().value() == "chrome-net-export-log.jsonl")
++      format = "jsonl";
++  }
++  SendPhoneMessage(PhoneWidget(tab->GetBrowserWindowInterface()),
++                   base::DictValue()
++                       .Set("shareTab", static_cast<int>(tab->GetHandle().raw_value()))
++                       .Set("netLogFormat", format));
++}
++
++void AddNavigationThrottle(content::NavigationThrottleRegistry& registry) {
++  auto& handle = registry.GetNavigationHandle();
++  if (!handle.IsInOutermostMainFrame() ||
++      !(handle.GetURL().SchemeIs(content::kChromeUIScheme) ||
++        handle.GetURL().SchemeIs(content::kChromeUIUntrustedScheme)) ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return;
++  registry.AddThrottle(std::make_unique<PhoneWebUIThrottle>(registry));
++}
++
++}  // namespace phone_webui
++
 +bool NotifyPhonePasskeyChange(content::WebContents* contents, const char* event) {
 +  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
 +    return false;
@@ -5286,11 +5675,6 @@
 +  SetPhoneNavigationState(active, state);
 +  state.Set("privateProfile", browser->GetProfile()->IsOffTheRecord());
 +  state.Set("regularModelReady", browser->GetProfile()->GetUserData(&kPhoneRegularModelReady) != nullptr);
-+  state.Set("desktopSite", active->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
-+      active->GetController().GetLastCommittedEntry() &&
-+      active->GetController().GetLastCommittedEntry()->GetIsOverridingUserAgent() &&
-+      active->GetUserAgentOverride().ua_metadata_override.has_value() &&
-+      !active->GetUserAgentOverride().ua_metadata_override->mobile);
 +  int visible_active = -1;
 +  const int handle = static_cast<int>(tabs->GetTabAtIndex(tabs->active_index())->GetHandle().raw_value());
 +  for (size_t i = 0; i < entries.size(); ++i) {
@@ -5312,10 +5696,12 @@
 +  state.Set("forward", active->GetController().CanGoForward());
 +  if (auto json = base::WriteJson(state))
 +    ohos::adapter::PublishPhoneBrowserState(widget, std::move(*json));
- }
-
++}
++
  // static
-@@ -103,12 +5079,34 @@
+ ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
+   static base::NoDestructor<ExecuteCommandSingleton> factory;
+@@ -103,12 +5515,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -5480,7 +5866,13 @@
 
 --- a/components/webui/version/resources/about_version.html
 +++ b/components/webui/version/resources/about_version.html
-@@ -15,11 +15,11 @@
+@@ -10,16 +10,16 @@
+     <meta name="color-scheme" content="light dark">
+     <title>$i18n{title}</title>
+     <base href="chrome://version">
+-<if expr="not is_android and not is_ios">
++<if expr="not is_android and not is_ios and not is_ohos">
+     <link rel="icon" type="image/png" sizes="32x32"
          href="chrome://theme/current-channel-logo">
  </if>
      <link rel="stylesheet" href="chrome://resources/css/text_defaults.css">
@@ -5494,6 +5886,41 @@
      <link rel="stylesheet" href="about_version_mobile.css">
  </if>
 
+@@ -29,7 +29,7 @@
+   <body>
+     <div id="outer">
+       <div id="logo">
+-<if expr="not is_android and not is_ios">
++<if expr="not is_android and not is_ios and not is_ohos">
+         <!-- Version for themes. -->
+         <picture>
+           <source srcset="chrome://theme/IDR_PRODUCT_LOGO_WHITE,
+@@ -41,7 +41,7 @@
+           <img alt="$i18n{logo_alt_text}" src="chrome://theme/IDR_PRODUCT_LOGO">
+         </picture>
+ </if>
+-<if expr="is_ios or is_android">
++<if expr="is_ios or is_android or is_ohos">
+         <picture>
+           <source srcset="images/product_logo_white.png" media="(prefers-color-scheme: dark)">
+           <source srcset="images/product_logo.png" media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)">
+@@ -90,6 +90,16 @@
+           </td>
+         </tr>
+ </if>
++<if expr="is_ohos">
++        <tr>
++          <td class="label">HAP version</td>
++          <td class="version">$i18n{hapVersion}</td>
++        </tr>
++        <tr>
++          <td class="label">HAP targetAPIVersion</td>
++          <td class="version">$i18n{hapTargetApi}</td>
++        </tr>
++</if>
+ <if expr="is_android">
+         <tr>
+           <td class="label">APK versionCode</td>
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -5,6 +5,11 @@
@@ -7533,19 +7960,19 @@
 +++ b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
 @@ -5,6 +5,10 @@
  #include "chrome/browser/ui/views/permissions/permission_prompt_factory.h"
- 
+
  #include <algorithm>
 +#include "chrome/browser/ui/ohos/phone_browser.h"
 +#include "components/url_formatter/elide_url.h"
 +#include "components/strings/grit/components_strings.h"
 +#include "ui/base/l10n/l10n_util.h"
  #include <memory>
- 
+
  #include "base/command_line.h"
-@@ -232,6 +236,98 @@
+@@ -232,6 +236,99 @@
    }
  }
- 
+
 +class PhonePermissionPrompt : public permissions::PermissionPrompt {
 + public:
 +  PhonePermissionPrompt(content::WebContents* contents, Delegate* delegate)
@@ -7556,6 +7983,7 @@
 +    });
 +    base::DictValue model;
 +    model.Set("kind", "permission");
++    model.Set("quiet", delegate->ShouldCurrentRequestUseQuietUI());
 +    model.Set("title", url_formatter::FormatUrlForSecurityDisplay(delegate->GetRequestingOrigin()));
 +    std::u16string body;
 +    if (delegate->GetEmbeddingOrigin() != delegate->GetRequestingOrigin())
@@ -7641,7 +8069,7 @@
  std::unique_ptr<permissions::PermissionPrompt> CreateNormalPrompt(
      content::WebContents* web_contents,
      permissions::PermissionPrompt::Delegate* delegate) {
-@@ -250,6 +346,10 @@
+@@ -250,6 +347,10 @@
                 ? std::make_unique<EmbeddedPermissionPrompt>(web_contents,
                                                              delegate)
                 : nullptr;
@@ -8650,16 +9078,17 @@
        return false;
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -237,6 +237,8 @@
+@@ -237,6 +237,9 @@
  #include "chrome/common/env_vars.h"
  #include "chrome/common/google_url_loader_throttle.h"
  #include "chrome/common/logging_chrome.h"
 +#include "chrome/browser/phone_pref_names.h"
++#include "chrome/browser/phone_webui_policy.h"
 +#include "third_party/blink/public/common/web_preferences/ohos_phone_zoom.h"
  #include "chrome/common/pref_names.h"
  #include "chrome/common/profiler/main_thread_stack_sampling_profiler.h"
  #include "chrome/common/profiler/process_type.h"
-@@ -355,6 +357,7 @@
+@@ -355,6 +358,7 @@
  #include "components/webapps/common/web_app_id.h"
  #include "components/webui/chrome_urls/pref_names.h"
  #include "content/public/browser/browser_accessibility_state.h"
@@ -8667,7 +9096,7 @@
  #include "content/public/browser/browser_child_process_host.h"
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_main_parts.h"
-@@ -3410,6 +3413,9 @@
+@@ -3410,6 +3414,9 @@
      const blink::StorageKey& storage_key,
      const GURL& script_url,
      content::BrowserContext* context) {
@@ -8677,7 +9106,7 @@
    DCHECK(context);
    DCHECK_CURRENTLY_ON(BrowserThread::UI);
    GURL first_party_url = top_frame_origin ? top_frame_origin->GetURL() : GURL();
-@@ -3478,6 +3484,9 @@
+@@ -3478,6 +3485,9 @@
      content::BrowserContext* context,
      int render_process_id,
      int render_frame_id) {
@@ -8687,7 +9116,26 @@
    DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
    // Check if cookies are allowed.
-@@ -4506,6 +4515,9 @@
+@@ -4176,6 +4186,18 @@
+   return {preferred_color_scheme, preferred_root_scrollbar_color_scheme};
+ }
+
++bool PhoneDarkWebContent(content::WebContents* contents,
++                         const blink::web_pref::WebPreferences& prefs) {
++  if (!contents || prefs.preferred_color_scheme != blink::mojom::PreferredColorScheme::kDark)
++    return false;
++  const GURL& url = contents->GetLastCommittedURL();
++  if (!url.SchemeIsHTTPOrHTTPS())
++    return false;
++  auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
++  return HostContentSettingsMapFactory::GetForProfile(profile)->GetContentSetting(
++             url, url, ContentSettingsType::AUTO_DARK_WEB_CONTENT) == CONTENT_SETTING_ALLOW;
++}
++
+ std::optional<SkColor> GetRootScrollbarThemeColor(WebContents* web_contents) {
+   bool root_scrollbar_follows_browser_theme = false;
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+@@ -4506,6 +4528,9 @@
      bool user_gesture,
      bool opener_suppressed,
      bool* no_javascript_access) {
@@ -8697,7 +9145,7 @@
    DCHECK_CURRENTLY_ON(BrowserThread::UI);
    DCHECK(opener);
 
-@@ -4784,6 +4796,11 @@
+@@ -4784,6 +4809,11 @@
        prefs->GetBoolean(prefs::kWebKitAllowRunningInsecureContent);
    web_prefs->highlight_ads =
        prefs->GetBoolean(prefs::kSubresourceFilterHighlightAds);
@@ -8709,6 +9157,43 @@
  #if BUILDFLAG(IS_ANDROID)
    web_prefs->font_scale_factor = static_cast<float>(
        prefs->GetDouble(browser_ui::prefs::kWebKitFontScaleFactor));
+@@ -5012,6 +5042,10 @@
+            web_prefs->preferred_root_scrollbar_color_scheme) =
+       GetPreferredColorScheme(
+           *web_prefs, main_frame_site.GetSecurityPrincipal(), web_contents);
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    const bool dark = PhoneDarkWebContent(web_contents, *web_prefs);
++    web_prefs->force_dark_mode_enabled = dark;
++  }
+
+   web_prefs->root_scrollbar_theme_color =
+       GetRootScrollbarThemeColor(web_contents);
+@@ -5152,6 +5186,11 @@
+            web_prefs->preferred_root_scrollbar_color_scheme) =
+       GetPreferredColorScheme(
+           *web_prefs, main_frame_site.GetSecurityPrincipal(), web_contents);
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    const bool dark = PhoneDarkWebContent(web_contents, *web_prefs);
++    prefs_changed |= web_prefs->force_dark_mode_enabled != dark;
++    web_prefs->force_dark_mode_enabled = dark;
++  }
+   prefs_changed |=
+       web_prefs->preferred_color_scheme != old_preferred_color_scheme ||
+       web_prefs->preferred_root_scrollbar_color_scheme !=
+@@ -5782,11 +5821,13 @@
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
++  chrome::phone_webui::AddNavigationThrottle(registry);
+ }
+
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForCommitWithoutUrlLoader(registry);
++  chrome::phone_webui::AddNavigationThrottle(registry);
+ }
+
+ std::vector<std::unique_ptr<content::CommitDeferringCondition>>
 --- a/chrome/browser/download/download_prefs.cc
 +++ b/chrome/browser/download/download_prefs.cc
 @@ -11,6 +11,7 @@
@@ -8781,19 +9266,29 @@
      prefs::kWebKitDefaultFontSize,
 --- a/chrome/browser/ui/prefs/prefs_tab_helper.cc
 +++ b/chrome/browser/ui/prefs/prefs_tab_helper.cc
-@@ -28,6 +28,7 @@
+@@ -28,6 +28,8 @@
  #include "chrome/browser/ui/prefs/pref_watcher.h"
  #include "chrome/common/chrome_features.h"
  #include "chrome/common/pref_font_webkit_names.h"
 +#include "chrome/browser/phone_pref_names.h"
++#include "chrome/browser/phone_site_policy.h"
  #include "chrome/common/pref_names.h"
  #include "chrome/common/pref_names_util.h"
  #include "chrome/grit/platform_locale_settings.h"
-@@ -396,6 +397,7 @@
+@@ -323,6 +325,7 @@
+ PrefsTabHelper::PrefsTabHelper(WebContents* contents)
+     : content::WebContentsUserData<PrefsTabHelper>(*contents),
+       profile_(Profile::FromBrowserContext(contents->GetBrowserContext())) {
++  phone_sites::Navigation::Attach(contents);
+   PrefService* prefs = profile_->GetPrefs();
+   if (prefs) {
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -396,6 +399,8 @@
        !base::FeatureList::IsEnabled(features::kNoReferrers));
    registry->RegisterBooleanPref(prefs::kEnableEncryptedMedia, true);
    registry->RegisterBooleanPref(prefs::kScrollToTextFragmentEnabled, true);
 +  registry->RegisterBooleanPref(prefs::kPhoneForceEnableZoom, false);
++  registry->RegisterBooleanPref(phone_sites::kNarrowWindow, false);
  #if BUILDFLAG(IS_ANDROID)
    registry->RegisterDoublePref(browser_ui::prefs::kWebKitFontScaleFactor, 1.0);
    registry->RegisterIntegerPref(prefs::kAccessibilityTextSizeContrastFactor, 0);
@@ -13995,3 +14490,550 @@
    if (render_widget_host_view_->GetBackgroundColor())
      return *render_widget_host_view_->GetBackgroundColor();
    return SK_ColorWHITE;
+--- a/chrome/browser/resources/management/management_ui.html.ts
++++ b/chrome/browser/resources/management/management_ui.html.ts
+@@ -8,7 +8,7 @@
+
+ export function getHtml(this: ManagementUiElement) {
+   return html`<!--_html_template_start_-->
+-<if expr="not is_android">
++<if expr="not is_android and not is_ohos">
+ <cr-toolbar page-name="$i18n{toolbarTitle}" role="banner" autofocus
+     @search-changed="${this.onSearchChanged_}" clear-label="$i18n{clearSearch}"
+     search-prompt="$i18n{searchPrompt}">
+@@ -19,7 +19,7 @@
+   <div class="cr-centered-card-container">
+     <div class="card">
+       <section ?hidden="${!this.managed_}" class="page-subtitle">
+-<if expr="not is_android">
++<if expr="not is_android and not is_ohos">
+         <cr-icon-button class="icon-arrow-back" id="closeButton"
+             @click="${this.onBackClick_}" aria-label="$i18n{backButton}">
+         </cr-icon-button>
+--- a/chrome/browser/resources/management/management_ui.ts
++++ b/chrome/browser/resources/management/management_ui.ts
+@@ -3,7 +3,7 @@
+ // found in the LICENSE file.
+
+ // clang-format off
+-// <if expr="not is_android">
++// <if expr="not is_android and not is_ohos">
+ import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+ import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
+ // </if>
+@@ -13,12 +13,12 @@
+ import './promotion_banner.js';
+ import '/strings.m.js';
+
+-// <if expr="not is_android">
++// <if expr="not is_android and not is_ohos">
+ import {ColorChangeUpdater, COLORS_CSS_SELECTOR} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
+ // </if>
+ import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
+ import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
+-// <if expr="not is_android">
++// <if expr="not is_android and not is_ohos">
+ import {assert} from 'chrome://resources/js/assert.js';
+ // </if>
+ import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+@@ -182,7 +182,7 @@
+     this.initReportingInfo_();
+     this.getThreatProtectionInfo_();
+
+-    // <if expr="not is_android">
++    // <if expr="not is_android and not is_ohos">
+     const enableWebuiRefresh2026 =
+         loadTimeData.getString('webuiRefresh2026') !== '';
+     if (enableWebuiRefresh2026) {
+@@ -209,9 +209,11 @@
+         'threat-protection-info-updated',
+         (info: ThreatProtectionInfo) => this.threatProtectionInfo_ = info);
+
++    // <if expr="not is_ohos">
+     this.getExtensions_();
+     this.getManagedWebsites_();
+     this.getApplications_();
++    // </if>
+     // Assign the promise result directly to the property
+     this.browserProxy_.shouldShowPromotion().then(shouldShowPromotion => {
+       this.shouldShowPromotion_ = shouldShowPromotion;
+@@ -266,6 +268,7 @@
+                             messageIds: [info.messageId],
+                           }));
+   }
++  // <if expr="not is_ohos">
+   private getExtensions_() {
+     this.browserProxy_.getExtensions().then(extensions => {
+       this.extensions_ = extensions;
+@@ -284,6 +287,8 @@
+     });
+   }
+
++  // </if>
++
+   private getThreatProtectionInfo_() {
+     this.browserProxy_.getThreatProtectionInfo().then(info => {
+       this.threatProtectionInfo_ = info;
+@@ -502,7 +507,7 @@
+     }
+   }
+
+-  // <if expr="not is_android">
++  // <if expr="not is_android and not is_ohos">
+   /**
+    * Handles the 'search-changed' event fired from the toolbar.
+    * Redirects to the settings page initialized the the current
+@@ -558,7 +563,7 @@
+     });
+   }
+
+-  // <if expr="not is_android">
++  // <if expr="not is_android and not is_ohos">
+   private addThemedColors_() {
+     assert(document.body.querySelector(COLORS_CSS_SELECTOR) === null);
+     const link = document.createElement('link');
+--- a/chrome/browser/ui/webui/net_export_ui.cc
++++ b/chrome/browser/ui/webui/net_export_ui.cc
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/download/download_prefs.h"
+ #include "chrome/browser/net/net_export_helper.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
++#include "chrome/browser/phone_webui_policy.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
+@@ -108,6 +109,7 @@
+  private:
+   // Send NetLog data via email.
+   static void SendEmail(const base::FilePath& file_to_send);
++  void SharePhoneLog(const base::FilePath& file);
+
+   void StartNetLog(const base::FilePath& path);
+
+@@ -270,11 +272,26 @@
+
+ void NetExportMessageHandler::OnSendNetLog(const base::ListValue& list) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
++  if (UsingMobileUI()) {
++    if (!web_ui()->GetWebContents()->HasRecentInteraction())
++      return;
++    file_writer_->GetFilePathToCompletedLog(
++        base::BindOnce(&NetExportMessageHandler::SharePhoneLog,
++                       weak_ptr_factory_.GetWeakPtr()));
++    return;
++  }
+   file_writer_->GetFilePathToCompletedLog(
+       base::BindOnce(&NetExportMessageHandler::SendEmail));
+ }
+
++void NetExportMessageHandler::SharePhoneLog(const base::FilePath& file) {
++  if (IsJavascriptAllowed() && !file_writer_->IsLogging())
++    chrome::phone_webui::ShareNetLog(web_ui()->GetWebContents(), file);
++}
++
+ void NetExportMessageHandler::OnShowFile(const base::ListValue& list) {
++  if (UsingMobileUI())
++    return;
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   file_writer_->GetFilePathToCompletedLog(
+       base::BindOnce(&NetExportMessageHandler::ShowFileInShell,
+@@ -358,7 +375,9 @@
+
+ // static
+ bool NetExportMessageHandler::UsingMobileUI() {
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_OHOS)
++  return base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui");
++#elif BUILDFLAG(IS_ANDROID)
+   return true;
+ #else
+   return false;
+--- a/chrome/browser/ui/webui/version/version_ui.cc
++++ b/chrome/browser/ui/webui/version/version_ui.cc
+@@ -117,11 +117,11 @@
+   html_source->SetDefaultResource(IDR_VERSION_UI_ABOUT_VERSION_HTML);
+   html_source->UseStringsJs();
+
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+   html_source->AddResourcePath("images/product_logo.png", IDR_PRODUCT_LOGO);
+   html_source->AddResourcePath("images/product_logo_white.png",
+                                IDR_PRODUCT_LOGO_WHITE);
+-#endif  // BUILDFLAG(IS_ANDROID)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+ }
+
+ std::string GetProductModifier() {
+@@ -276,7 +276,11 @@
+   html_source->AddString(version_ui::kOSType, version_info::GetOSType());
+ #endif  // BUILDFLAG(IS_MAC)
+
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_OHOS)
++  const auto* args = base::CommandLine::ForCurrentProcess();
++  html_source->AddString("hapVersion", args->GetSwitchValueASCII("ohos-hap-version"));
++  html_source->AddString("hapTargetApi", args->GetSwitchValueASCII("ohos-hap-target-api"));
++#elif BUILDFLAG(IS_ANDROID)
+   std::string os_info = AndroidAboutAppInfo::GetOsInfo();
+   os_info +=
+       "; " + base::NumberToString(base::android::android_info::sdk_int());
+--- a/components/autofill/core/browser/autofill_and_password_manager_internals/autofill_and_password_manager_internals.ts
++++ b/components/autofill/core/browser/autofill_and_password_manager_internals/autofill_and_password_manager_internals.ts
+@@ -543,7 +543,7 @@
+ }
+
+ function setUpCheckAutofillAiPermissions() {
+-  // <if expr="not is_android and not is_ios" >
++  // <if expr="not is_android and not is_ohos and not is_ios" >
+   const button = document.getElementById('check-autofill-ai-permissions')!;
+   button.style.display = 'inline';
+   button.addEventListener('click', () => {
+@@ -650,7 +650,7 @@
+ }
+
+ function setUpButtonForDomNodeIdCapture() {
+-  // <if expr="not is_android and not is_ios" >
++  // <if expr="not is_android and not is_ohos and not is_ios" >
+   const button = document.getElementById('set-dom-node-id')!;
+   button.style.display = 'inline';
+   button.addEventListener('click', () => {
+--- a/components/gcm_driver/resources/gcm_internals.html
++++ b/components/gcm_driver/resources/gcm_internals.html
+@@ -3,7 +3,7 @@
+ <head>
+   <meta charset="utf-8">
+   <title>GCM Internals</title>
+-  <if expr="is_android">
++  <if expr="is_android or is_ohos">
+     <meta name="viewport" content="width=device-width">
+   </if>
+   <link rel="stylesheet" href="chrome://resources/css/text_defaults.css">
+@@ -21,7 +21,7 @@
+ <h2>Device Info</h2>
+ <table id="device-info">
+   <tbody>
+-    <if expr="not is_android">
++    <if expr="not is_android and not is_ohos">
+       <tr>
+         <td>
+           Android Id
+@@ -48,7 +48,7 @@
+       <td id="gcm-enabled">
+       </td>
+     </tr>
+-    <if expr="not is_android">
++    <if expr="not is_android and not is_ohos">
+       <tr>
+         <td>
+           GCM Client Created
+@@ -116,7 +116,7 @@
+   </tbody>
+ </table>
+
+-<if expr="not is_android">
++<if expr="not is_android and not is_ohos">
+   <h2>Check-in Log</h2>
+   <table class="log-table">
+     <thead>
+@@ -188,7 +188,7 @@
+   </tbody>
+ </table>
+
+-<if expr="not is_android">
++<if expr="not is_android and not is_ohos">
+   <h2>Send Message Log</h2>
+   <table class="log-table">
+     <thead>
+--- a/components/gcm_driver/resources/gcm_internals.ts
++++ b/components/gcm_driver/resources/gcm_internals.ts
+@@ -12,7 +12,9 @@
+ import {$, getRequiredElement} from 'chrome://resources/js/util.js';
+
+ let isRecording: boolean = false;
++// <if expr="not is_ohos">
+ let keyPressState = 0;
++// </if>
+
+ /**
+  * If the info dictionary has property prop, then set the text content of
+@@ -153,6 +155,7 @@
+   chrome.send('setGcmInternalsRecording', [true]);
+ }
+
++// <if expr="not is_ohos">
+ /**
+  * Allows displaying the Android Secret by typing a secret phrase.
+  *
+@@ -175,6 +178,8 @@
+   keyPressState = 0;
+ }
+
++// </if>
++
+ /**
+  * Refresh the log html table by clearing it first. If data is not empty, then
+  * it will be used to populate the table.
+@@ -227,4 +232,6 @@
+ }
+
+ document.addEventListener('DOMContentLoaded', initialize);
++// <if expr="not is_ohos">
+ document.addEventListener('keypress', handleKeyPress);
++// </if>
+--- a/components/net_log/resources/net_export.html
++++ b/components/net_log/resources/net_export.html
+@@ -3,7 +3,7 @@
+ <head>
+ <meta charset="utf-8">
+ <meta name="color-scheme" content="light dark">
+-<if expr="is_android">
++<if expr="is_android or is_ohos">
+ <meta name="viewport" content="width=device-width">
+ </if>
+ <script type="module" src="net_export.js"></script>
+@@ -149,8 +149,11 @@
+       <if expr="is_ios or is_android">
+       <button id="mobile-email">Email Log</button>
+       </if>
++      <if expr="is_ohos">
++      <button id="mobile-email">Share Log</button>
++      </if>
+
+-      <if expr="not(is_ios or is_android)">
++      <if expr="not(is_ios or is_android or is_ohos)">
+       <button id="show-file">Show File</button>
+       </if>
+
+@@ -162,8 +165,11 @@
+         <if expr="is_ios or is_android">
+         Share the log by emailing it, and you are done!
+         </if>
++        <if expr="is_ohos">
++        The log is stored temporarily. Share it only with someone you trust.
++        </if>
+
+-        <if expr="not(is_ios or is_android)">
++        <if expr="not(is_ios or is_android or is_ohos)">
+         <p>Attach the log file to your bug report, and you are done!</p>
+
+         <p>
+--- a/components/ntp_tiles/webui/resources/ntp_tiles_internals.html
++++ b/components/ntp_tiles/webui/resources/ntp_tiles_internals.html
+@@ -7,7 +7,7 @@
+ <html>
+ <head>
+ <meta charset="utf-8">
+-<if expr="is_android or is_ios">
++<if expr="is_android or is_ohos or is_ios">
+ <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ </if>
+ <title>NTP Tiles Internals</title>
+--- a/components/policy/resources/webui/browser_proxy.ts
++++ b/components/policy/resources/webui/browser_proxy.ts
+@@ -112,7 +112,7 @@
+         result => result.message);
+   }
+
+-  // <if expr="not is_ios and not is_android">
++  // <if expr="not is_ios and not is_android and not is_ohos">
+   static checkPromotionEligibility(): Promise<boolean> {
+     if (policyPageMojoMigrationEnabled) {
+       return this.getInstance().handler.checkPromotionEligibility().then(
+--- a/components/policy/resources/webui/policy_app.html.ts
++++ b/components/policy/resources/webui/policy_app.html.ts
+@@ -61,7 +61,7 @@
+   </div>
+   <main id="policy-ui-container">
+     <div id="policy-ui">
+-<if expr="not is_ios and not is_android and not is_chromeos">
++<if expr="not is_ios and not is_android and not is_ohos and not is_chromeos">
+       ${this.shouldShowCommandLineArgumentsWarning_ ? html`
+         <div id="command-line-arguments-warning" class="warning-banner" role="alert">
+           <cr-icon icon="cr:warning" class="warning-icon"></cr-icon>
+@@ -74,7 +74,7 @@
+         </div>
+       ` : ''}
+ </if>
+-<if expr="not is_ios and not is_android">
++<if expr="not is_ios and not is_android and not is_ohos">
+       ${this.shouldShowPromo_ ? html`
+         <promotion-banner-section-container
+             @dismiss="${this.onPromoDismiss_}"
+--- a/components/policy/resources/webui/policy_app.ts
++++ b/components/policy/resources/webui/policy_app.ts
+@@ -10,7 +10,7 @@
+
+ import './status_box.js';
+ import './policy_table.js';
+-// <if expr="not is_ios and not is_android">
++// <if expr="not is_ios and not is_android and not is_ohos">
+ import './promotion_banner_section_container.js';
+ // </if>
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+@@ -109,11 +109,11 @@
+
+     FocusOutlineManager.forDocument(document);
+
+-    // <if expr="not is_ios and not is_android">
++    // <if expr="not is_ios and not is_android and not is_ohos">
+     this.shouldShowPromo_ = await BrowserProxy.checkPromotionEligibility();
+     // </if>
+
+-    // <if expr="not is_ios and not is_android and not is_chromeos">
++    // <if expr="not is_ios and not is_android and not is_ohos and not is_chromeos">
+     this.shouldShowCommandLineArgumentsWarning_ =
+         loadTimeData.getBoolean('hasCustomCommandLineArguments');
+     this.commandLineArguments_ =
+@@ -135,7 +135,7 @@
+     super.disconnectedCallback();
+   }
+
+-  // <if expr="not is_ios and not is_android">
++  // <if expr="not is_ios and not is_android and not is_ohos">
+   protected onPromoDismiss_() {
+     BrowserProxy.setBannerDismissed();
+     this.shouldShowPromo_ = false;
+--- a/components/policy/resources/webui/policy_conflict.html
++++ b/components/policy/resources/webui/policy_conflict.html
+@@ -45,7 +45,7 @@
+   white-space: pre-wrap;
+ }
+
+-<if expr="not is_android and not is_ios">
++<if expr="not is_android and not is_ohos and not is_ios">
+ .conflict.row .name {
+   text-align: end;
+ }
+@@ -61,7 +61,7 @@
+   width: 12px;
+ }
+
+-<if expr="is_android or is_ios">
++<if expr="is_android or is_ohos or is_ios">
+ .policy.conflict.row {
+   display: none;
+ }
+@@ -97,7 +97,7 @@
+     </a>
+   </div>
+ </div>
+-<if expr="is_android or is_ios">
++<if expr="is_android or is_ohos or is_ios">
+   <div class="policy conflict entry" role="rowgroup">
+     <div class="value row" role="row">
+       <div class="name" role="rowheader">$i18n{conflictValue}</div>
+--- a/components/policy/resources/webui/test/policy_test_row.css
++++ b/components/policy/resources/webui/test/policy_test_row.css
+@@ -62,7 +62,7 @@
+   }
+ }
+
+-<if expr="is_android or is_ios">
++<if expr="is_android or is_ohos or is_ios">
+ #namespace-cell-heading {
+   display: none;
+ }
+--- a/components/policy/resources/webui/test/policy_test_table.css
++++ b/components/policy/resources/webui/test/policy_test_table.css
+@@ -59,7 +59,7 @@
+
+   #namespace-header {
+     border-radius: var(--element-border-radius) 0 0 0;
+-<if expr="is_android or is_ios">
++<if expr="is_android or is_ohos or is_ios">
+     display: none;
+ </if>
+   }
+--- a/third_party/blink/renderer/core/html/html_meta_element.cc
++++ b/third_party/blink/renderer/core/html/html_meta_element.cc
+@@ -22,8 +22,10 @@
+
+ #include "third_party/blink/renderer/core/html/html_meta_element.h"
+
++#include "base/command_line.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/trace_event/typed_macros.h"
++#include "build/build_config.h"
+ #include "third_party/blink/public/mojom/frame/color_scheme.mojom-blink.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -514,6 +516,18 @@
+   ParseViewportContentAttribute(content, description, document,
+                                 viewport_meta_zero_values_quirk);
+
++#if BUILDFLAG(IS_OHOS)
++  // Mobile WebUI disables shrink-to-fit so a wide diagnostics table can
++  // scroll. Without an explicit initial scale Blink would then start at
++  // the meta viewport's default minimum (0.25), even for device-width.
++  if (description.zoom == ViewportDescription::kValueAuto &&
++      description.max_width.IsDeviceWidth() && document &&
++      document->Url().ProtocolIs("chrome") &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    description.zoom = 1.f;
++  }
++#endif
++
+   if (description.min_zoom == ViewportDescription::kValueAuto)
+     description.min_zoom = 0.25;
+
+--- a/chrome/browser/ui/webui/chrome_urls/chrome_urls_handler.cc
++++ b/chrome/browser/ui/webui/chrome_urls/chrome_urls_handler.cc
+@@ -4,11 +4,14 @@
+
+ #include "chrome/browser/ui/webui/chrome_urls/chrome_urls_handler.h"
+
++#include <algorithm>
+ #include <vector>
+
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/strings/strcat.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/phone_webui_policy.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/webui/chrome_urls/pref_names.h"
+@@ -91,6 +94,12 @@
+     url_info->internal = content::IsInternalWebUI(config_info.origin.GetURL());
+     webui_urls.push_back(std::move(url_info));
+   }
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    std::erase_if(webui_urls, [](const auto& info) {
++      return !info->url.SchemeIs(content::kChromeUIScheme) ||
++             !chrome::phone_webui::IsPageHost(info->url.host());
++    });
++  }
+   // Sort the URLs.
+   std::sort(webui_urls.begin(), webui_urls.end(), &CompareWebuiUrlInfos);
+
+--- a/components/content_settings/core/browser/content_settings_registry.cc
++++ b/components/content_settings/core/browser/content_settings_registry.cc
+@@ -584,6 +584,8 @@
+       content_settings::kDarkenWebsitesCheckboxOptOut.Get()
+           ? CONTENT_SETTING_ALLOW
+           : CONTENT_SETTING_BLOCK;
++#elif BUILDFLAG(IS_OHOS)
++      CONTENT_SETTING_BLOCK;
+ #else
+       CONTENT_SETTING_ALLOW;
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -594,6 +596,9 @@
+            /*valid_settings=*/{CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK},
+            WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
+            WebsiteSettingsRegistry::PLATFORM_ANDROID
++#if BUILDFLAG(IS_OHOS)
++               | WebsiteSettingsRegistry::DESKTOP
++#endif
+ #if BUILDFLAG(USE_BLINK)
+                | WebsiteSettingsRegistry::PLATFORM_IOS
+ #endif
+@@ -607,6 +612,9 @@
+            /*valid_settings=*/{CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK},
+            WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
+            WebsiteSettingsRegistry::PLATFORM_ANDROID |
++#if BUILDFLAG(IS_OHOS)
++               WebsiteSettingsRegistry::DESKTOP |
++#endif
+                WebsiteSettingsRegistry::PLATFORM_IOS,
+            ContentSettingsInfo::INHERIT_IN_INCOGNITO,
+            PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_AND_INSECURE_ORIGINS);

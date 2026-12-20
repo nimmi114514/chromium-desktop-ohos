@@ -18,6 +18,12 @@ export class PhonePrivateTab {
   progress: number = -1;
   desktop: boolean = false;
   private lastGetUrl: string = '';
+  desktopForUrl: (address:string) => boolean = () => false;
+
+  private prepareNavigation(address:string): void {
+    const desktop = this.desktopForUrl(address);
+    if (desktop !== this.desktop) { this.configureUserAgent(desktop); }
+  }
 
   nativeEntry(): string {
     if (this.nativeUrl === 'chrome://history/') { return 'about:blank#phone-history'; }
@@ -32,12 +38,14 @@ export class PhonePrivateTab {
   }
 
   loadUrl(url: string): void {
+    this.prepareNavigation(url);
     this.lastGetUrl = url;
     this.controller.loadUrl(url);
   }
 
   observeNavigation(request: WebResourceRequest): void {
     if (request.isMainFrame() && !request.isRedirect()) {
+      this.prepareNavigation(request.getRequestUrl());
       this.lastGetUrl = request.getRequestMethod() === 'GET' ? request.getRequestUrl() : '';
     }
   }

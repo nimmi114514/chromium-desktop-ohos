@@ -3,12 +3,13 @@ import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, The
   WallpaperColors, WallpaperPalette, WallpaperRequest } from './PhoneThemeColors';
 import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
-import { PhoneSites, PhonePrivacy, PhoneRuleList, PhoneSafety } from './PhonePrivacy';
+import { PhoneRuleList, PhoneSiteCategory, PhoneZoomSites } from './PhoneSiteSettings';
+import { PhoneSites, PhonePrivacy, PhoneSafety } from './PhonePrivacy';
 import { biometricAvailable, GoogleVerification, PhoneGpmVerification } from './PhoneGpmVerification';
 import { cableAvailable } from './PhoneCable';
 import { restartForVault, validVaultRequest } from './PhoneVault';
 import { SyncIssue, passkeySyncSummary, syncIssue, syncMessageDue } from './PhoneSync';
-import { SiteData, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
+import { accessGroupKey, SiteAccessGroup, SiteData, SiteZoom, desktopForHost, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
 import { picker } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
 import { pickPhoneUpload, uploadMediaTypes } from 'web_engine/src/main/ets/utils/PhoneUpload';
@@ -52,7 +53,7 @@ import { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch, all
 import { ClearPreview, PhoneDeletion } from './PhoneDeletion';
 import { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
-import { AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
+import { PreferenceGroup, PreferenceHeading, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import { PhoneHelp } from './PhoneHelp';
 import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList } from './PhoneSiteDialog';
 import { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
@@ -113,7 +114,7 @@ const selectionMenuPadding = 6;
 const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
 const advancedSettings: string[] = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium'];
 const settingsIndex: string[] = ['账号', 'Google 服务'].concat(basicSettings, advancedSettings,
-  ['主题', '工具栏中的快捷方式', '所有网站', '添加语言', 'Google 密码管理工具', '通行密钥', '删除浏览数据', '支付方式', '联系信息', '法律信息'],
+  ['主题', '工具栏中的快捷方式', '所有网站', '已存储的数据', '缩放', '添加语言', 'Google 密码管理工具', '通行密钥', '删除浏览数据', '支付方式', '联系信息', '法律信息'],
   privacyPages.filter((page:string) => !basicSettings.includes(page) && page !== '已移除的权限'));
 
 interface SyncResolution {
@@ -221,6 +222,19 @@ interface PrivatePasswordReply {
   password?: string;
 }
 
+interface SiteQuery {
+  rulesFor?: string;
+  siteRequest?: number;
+  clearHost?: string;
+  category?: string;
+  remove?: string;
+  secondary?: string;
+  ruleValue?: number;
+  precise?: boolean;
+  resetHost?: string;
+  resetZoom?: string;
+}
+
 interface BrowserState extends PhoneSiteDetails {
   privatePasswords?: PrivatePasswordReply;
   pendingClosedTabs?: ClosedHubTab[];
@@ -263,6 +277,9 @@ interface BrowserState extends PhoneSiteDetails {
   privateProfile?: boolean;
   readerUnavailable?: boolean;
   addressUnavailable?: boolean;
+  desktopPageUnavailable?: boolean;
+  phonePage?: string;
+  phonePageTab?: number;
   translationTab?: number;
   translationDocument?: string;
   translationPhase?: string;
@@ -283,6 +300,7 @@ interface BrowserState extends PhoneSiteDetails {
   devices?: PhoneDeviceList;
   httpAuthUser?: string;
   shareUrl?: string;
+  netLogFormat?: string;
   shareTitle?: string;
   shareTab?: number;
   themeCollections?: ThemeTile[];
@@ -322,10 +340,10 @@ interface BrowserState extends PhoneSiteDetails {
   safety?: SafetyState;
   rulesFor?: string;
   siteRules?: SiteRule[];
+  siteZooms?: SiteZoom[];
   siteRequest?: number;
   siteData?: SiteData[];
   siteAdded?: boolean;
-  rulesTruncated?: boolean;
   googleVerification?: GoogleVerification;
   googleUvState?: string;
   passkeyProvider?: string;
@@ -618,6 +636,8 @@ struct PhoneBrowser {
   @State safety: SafetyState = {};
   @State safetyReady: boolean = false;
   @State siteRules: SiteRule[] = [];
+  @State accessGroup: SiteAccessGroup = {key:'',name:'',summary:'',count:0};
+  @State siteZooms: SiteZoom[] = [];
   @State guideStep: number = 0;
   @State siteData: SiteData[] = [];
   @State readingSites: boolean = false;
@@ -625,7 +645,6 @@ struct PhoneBrowser {
   private siteRequest: number = 0;
   @State rulesFor: string = '';
   @State siteAdded: number = 0;
-  @State rulesTruncated: boolean = false;
   @StorageLink('phonePrivateLock') privateLock: boolean = false;
   @State screenLockAvailable: boolean = false;
   @State privateLocked: boolean = false;
@@ -693,6 +712,7 @@ struct PhoneBrowser {
   private privatePasswordMenu?: WebContextMenuResult;
   private privatePasswordUrl: string = '';
   private privatePasswordTimer: number = -1;
+  @State private quietPermission: SiteDialogModel | undefined = undefined;
   @State private passwordNotice: SiteDialogModel | undefined = undefined;
   @State private fillingBar: SiteDialogModel | undefined = undefined;
   @State selectionMenu: SiteDialogModel | undefined = undefined;
@@ -823,6 +843,7 @@ struct PhoneBrowser {
   };
   private keepHubOnUndo: boolean = false;
   @State privateIds: number[] = [];
+  private privateDesktopHosts: Map<string, boolean> = new Map();
   private privatePages: Map<number, PhonePrivateTab> = new Map();
   private mountedPrivatePages: Set<number> = new Set();
   @State endingPrivateSession: boolean = false;
@@ -1066,6 +1087,10 @@ struct PhoneBrowser {
         }
         return;
       }
+      if (state.netLogFormat !== undefined) {
+        if (state.shareTab === this.activeId) { this.shareNetLog(state.shareTab, state.netLogFormat); }
+        return;
+      }
       if (state.shareUrl !== undefined) {
         if (!this.privateMode && this.pageVisible && state.shareTab === this.activeId) {
           this.showSystemShare(state.shareUrl, state.shareTitle || '');
@@ -1154,6 +1179,7 @@ struct PhoneBrowser {
         // Do not replay an expired preview when returning from private mode.
         const regular = this.regularState;
         if (regular && regular.tabs[regular.active]?.id === state.navigationTab) {
+          regular.desktopSite = state.desktopSite;
           regular.restorePreviewKey = state.restorePreviewKey;
           regular.startupContentReady = state.startupContentReady;
         }
@@ -1222,6 +1248,16 @@ struct PhoneBrowser {
           this.translationFrom = state.translationFrom || '';
           this.translationTo = state.translationTo || '';
         }
+        return;
+      }
+      if (state.phonePage) {
+        if (!this.privateMode && state.phonePageTab === this.activeId && nativeAddress(state.phonePage)) {
+          this.openBrowserLink(state.phonePage);
+        }
+        return;
+      }
+      if (state.desktopPageUnavailable) {
+        this.showNotice('手机版暂不支持此页面');
         return;
       }
       if (state.addressUnavailable) {
@@ -1299,9 +1335,12 @@ struct PhoneBrowser {
           if (this.siteSheet) { this.siteOrigin = state.siteOrigin; this.pageRules = state.siteSettings; }
         } else {
           this.siteSettings = state.siteSettings;
+          if (state.siteZooms) { this.siteZooms = state.siteZooms; }
           if (state.rulesFor && state.rulesFor === this.rulesFor) {
             this.siteRules = state.siteRules || [];
-            this.rulesTruncated = !!state.rulesTruncated;
+            if (this.currentSettingsPage() === '网站访问权限' && !this.groupRules().length) {
+              this.settingsNav.pop();
+            }
             if (state.siteAdded !== undefined) {
               this.siteAdded = (Math.abs(this.siteAdded) + 1) * (state.siteAdded ? 1 : -1);
             }
@@ -1447,7 +1486,7 @@ struct PhoneBrowser {
         if (this.surfaceBounds) { this.resizeWebSurface(this.surfaceBounds); }
         const oldTheme = AppStorage.get<string>('phoneUiTheme');
         this.send('themeInitColorScheme', oldTheme === '深色' ? 'dark' : oldTheme === '浅色' ? 'light' : '');
-        this.send('engines'); this.send('account');
+        this.send('engines'); this.send('account'); this.send('siteSettings');
       }
       for (const old of this.regularTabs) {
         if (!state.tabs.some((t: PhoneTab) => t.id === old.id && t.url === old.url)) {
@@ -1584,6 +1623,7 @@ struct PhoneBrowser {
 
   private updateNavigation(state: BrowserState): void {
     if (this.awaitingRestore) { return; }
+    if (state.desktopSite !== undefined) { this.desktopSite = state.desktopSite; }
     if (state.pageFullscreen !== undefined) {
       this.setPageFullscreen(state.pageFullscreen, state.fullscreenOrigin);
     }
@@ -2361,6 +2401,11 @@ struct PhoneBrowser {
     }
     // Keep Chromium's current rows while the next keystroke is being
     // classified. Dropping them on each key collapses and reopens the popup.
+    if (/^chrome-native:/i.test(text.trim())) {
+      this.suggestions = [];
+      this.send('suggest', '');
+      return;
+    }
     if (!text) { this.suggestions = []; }
     this.send(text ? 'suggest' : 'suggestFocus', text);
   }
@@ -2374,7 +2419,7 @@ struct PhoneBrowser {
   // URLs explicitly selected in browser UI can open WebUI. Keep this separate
   // from external navigation and from free text, which can become a search.
   private openBrowserLink(url: string): void {
-    this.action(/^(chrome|about):/i.test(url) ? 'internalLink' : 'open', url);
+    this.action(/^(chrome|chrome-native|about):/i.test(url) ? 'internalLink' : 'open', url);
   }
 
   private stopEditing(): void {
@@ -2402,11 +2447,19 @@ struct PhoneBrowser {
     this.tabSheet = false;
     this.stopEditing();
     if (this.finding) { this.endFind(); }
-    if (address && /^(chrome|about):/i.test(value)) {
+    if (address && /^(chrome|chrome-native|about):/i.test(value)) {
+      // Android OverrideUrlLoadingDelegateImpl handles this in the omnibox.
+      if (/^chrome-native:\/\/gts\/?$/i.test(value)) {
+        this.showTabs();
+        return;
+      }
       const native = nativeAddress(value);
       if (native) {
         command = 'open';
         value = native;
+      } else if (/^chrome-native:/i.test(value)) {
+        this.showNotice('手机版暂不支持此页面');
+        return;
       } else if (this.privateMode) {
         this.showNotice('无法在无痕模式下打开此页面');
         return;
@@ -2467,6 +2520,7 @@ struct PhoneBrowser {
     }
     if (command === 'translate') { this.dismissedTranslations.delete(this.activeId); }
     this.pageCommand(command, value);
+    if (command === 'desktopSite' && !this.privateMode) { this.send('siteSettings'); }
   }
 
   private resetTabMotion(): void {
@@ -3604,6 +3658,11 @@ struct PhoneBrowser {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
     }
+    if (model.kind === 'permission' && model.quiet) {
+      this.sitePromptId = model.id;
+      this.quietPermission = model;
+      return;
+    }
     if (model.kind === 'external' && !canOfferExternalLink(model.externalUrl || '')) {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
@@ -3683,6 +3742,7 @@ struct PhoneBrowser {
   }
 
   private removeSiteDialog(id: number): void {
+    if (this.quietPermission?.id === id) { this.quietPermission = undefined; }
     if (this.passwordNotice?.id === id) { this.passwordNotice = undefined; }
     if (this.fillingBar?.id === id) { this.fillingBar = undefined; }
     if (this.selectionMenu?.id === id) { this.selectionMenu = undefined; }
@@ -3939,6 +3999,22 @@ struct PhoneBrowser {
     if (page?.attached) { this.showSystemShare(page.controller.getUrl(), page.title); }
   }
 
+  private async shareNetLog(tab: number, format: string): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!context || this.privateMode || !this.pageVisible) { return; }
+    if (format !== 'json' && format !== 'jsonl') { this.showNotice('无法找到网络日志'); return; }
+    try {
+      const file = context.getApplicationContext().tempDir + '/net-export/chrome-net-export-log.' + format;
+      if (!await fileIo.access(file)) { this.showNotice('无法找到网络日志'); return; }
+      if (this.privateMode || !this.pageVisible || this.activeId !== tab ||
+          !/^chrome:\/\/net-export(?:[/?#]|$)/.test(this.currentUrl)) { return; }
+      const data = new systemShare.SharedData({
+        utd: uniformTypeDescriptor.UniformDataType.FILE, uri: fileUri.getUriFromPath(file)
+      });
+      await new systemShare.ShareController(data).show(context, {});
+    } catch { this.showNotice('无法分享网络日志'); }
+  }
+
   private async showSystemShare(pageUrl: string, pageTitle: string): Promise<void> {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (!context || !/^https?:\/\//i.test(pageUrl)) { return; }
@@ -4103,6 +4179,7 @@ struct PhoneBrowser {
 
   private openMenu(): void {
     if (this.privateMore) { this.clearPrivateSelection(); }
+    if (!this.tabSheet && !this.privateMode) { this.send('state'); }
     if (!this.tabSheet) { this.watchBookmark(true); }
     try { this.defaultBrowser = defaultAppMgr.isDefaultApplicationSync(defaultAppMgr.ApplicationType.BROWSER); } catch {}
     this.menuOpen = true;
@@ -4295,6 +4372,14 @@ struct PhoneBrowser {
       this.arkWebInitialized = true;
     }
     const page = new PhonePrivateTab(this.nextPrivateId++);
+    page.desktopForUrl = (address:string):boolean => {
+      if (!/^https?:\/\//i.test(address)) { return false; }
+      try {
+        const host = new url.URL(address).hostname.toLowerCase();
+        return this.privateDesktopHosts.get(host) ??
+          desktopForHost(this.siteSettings.find((item:SiteSetting) => item.key === 'desktop'),host,this.windowWidth);
+      } catch (_) { return false; }
+    };
     page.group = group;
     page.groupName = this.privateTabList().find((t: PhoneTab) => t.group === group)?.groupName;
     this.privatePages.set(page.id, page);
@@ -4310,6 +4395,7 @@ struct PhoneBrowser {
     this.endingPrivateSession = true;
     this.privateIds = [];
     this.privatePages.clear();
+    this.privateDesktopHosts.clear();
     this.activePrivate = -1;
     this.finishPrivateSession();
   }
@@ -4330,6 +4416,7 @@ struct PhoneBrowser {
     this.privateIds = this.privateIds.filter((key: number) => key !== id);
     this.cancelPrivateRepost(id);
     this.privatePages.delete(id);
+    if (!this.privatePages.size) { this.privateDesktopHosts.clear(); }
     if (this.activePrivate === id) {
       this.activePrivate = this.privateIds[Math.min(index, this.privateIds.length - 1)] ?? -1;
     }
@@ -4416,6 +4503,8 @@ struct PhoneBrowser {
     else if (command === 'findPrevious' || command === 'findNext') { controller.searchNext(command === 'findNext'); }
     else if (command === 'endFind') { controller.clearMatches(); }
     else if (command === 'desktopSite') {
+      const host = new url.URL(page.url).hostname.toLowerCase();
+      this.privateDesktopHosts.set(host, value === 'true');
       page.requestDesktopSite(value === 'true');
       this.presentPrivate();
     }
@@ -6222,12 +6311,6 @@ struct PhoneBrowser {
     }.width('100%').height('100%')
   }
 
-  @Builder
-  settingsGroup(label: string) {
-    Text(label).width('100%').fontSize(14).fontWeight(FontWeight.Medium)
-      .padding({ left: 32, right: 16, top: 16, bottom: 8 }).fontColor(this.colors.subtle)
-  }
-
   private selectedSigninAccount(): PhoneSigninAccount {
     if (this.signinOrigin === 'welcome' && this.account.email) {
       return {key:this.account.email, email:this.account.email, name:this.account.name, given:this.account.name};
@@ -6563,10 +6646,8 @@ struct PhoneBrowser {
         }.layoutWeight(1)
         if (!service && this.syncProblem) { this.syncErrorIcon($r('app.media.phone_account_error')) }
       }.width('100%')
-    }.id(service ? 'phoneGoogleServices' : 'phoneAccountSettings').width('calc(100% - 32vp)').height(service ? 68 : 80).padding({ left: 16, right: 16 })
-      .backgroundColor(this.colors.module).margin({ top: 1, bottom: 1 })
-      .borderRadius({ topLeft: service ? 4 : 16, topRight: service ? 4 : 16,
-        bottomLeft: service ? 16 : 4, bottomRight: service ? 16 : 4 })
+    }.id(service ? 'phoneGoogleServices' : 'phoneAccountSettings').width('100%').height(service ? 68 : 80).padding({ left: 16, right: 16 })
+      .backgroundColor(this.colors.module).borderRadius(4)
       .onClick(() => {
         if (!this.selectSettingsCategory()) { return; }
         if (service) {
@@ -6581,15 +6662,17 @@ struct PhoneBrowser {
   servicesPage() {
     PhonePageScroll({ endInset: this.bottomInset }) {
       Column() {
-        PreferenceSwitch({ label: '允许登录 Chromium', detail: this.account.email ? '如需关闭，请先退出 Chromium。' : (this.account.allowRestart ? '重启 Chromium 后生效' : ''),
-          isOn: !!this.account.allowNext, available: !!this.account.allowEditable,
-          change: (on: boolean) => this.setGoogleOption('allowSignin', on, true) })
-        PreferenceSwitch({ label: '改善搜索和浏览体验', detail: '向 Google 发送您访问的网页的网址',
-          isOn: !!this.account.improve, available: !!this.account.improveEditable,
-          change: (on: boolean) => this.setGoogleOption('improve', on, true) })
-        PreferenceSwitch({ label: '改善搜索建议', detail: '将您在地址栏中输入的内容发送给默认搜索引擎',
-          isOn: !!this.account.suggest, available: !!this.account.suggestEditable,
-          change: (on: boolean) => this.setGoogleOption('suggest', on, true) })
+        PreferenceGroup() {
+          PreferenceSwitch({ label: '允许登录 Chromium', detail: this.account.email ? '如需关闭，请先退出 Chromium。' : (this.account.allowRestart ? '重启 Chromium 后生效' : ''),
+            isOn: !!this.account.allowNext, available: !!this.account.allowEditable,
+            change: (on: boolean) => this.setGoogleOption('allowSignin', on, true) })
+          PreferenceSwitch({ label: '改善搜索和浏览体验', detail: '向 Google 发送您访问的网页的网址',
+            isOn: !!this.account.improve, available: !!this.account.improveEditable,
+            change: (on: boolean) => this.setGoogleOption('improve', on, true) })
+          PreferenceSwitch({ label: '改善搜索建议', detail: '将您在地址栏中输入的内容发送给默认搜索引擎',
+            isOn: !!this.account.suggest, available: !!this.account.suggestEditable,
+            change: (on: boolean) => this.setGoogleOption('suggest', on, true) })
+        }
       }.width('100%').padding({ top: 8, bottom: 16 })
     }
   }
@@ -6663,39 +6746,45 @@ struct PhoneBrowser {
         if (this.syncProblem) {
           this.syncErrorSurface(false)
         } else if (this.account.status !== 'active' || this.account.offerSync) {
-          PreferenceRow({ label: syncStatus.get(this.account.status) || '同步', summary: this.account.status === 'reauth' ?
-            '重新登录' : (this.account.offerSync ? '开启同步' : ''),
-            open: () => {
-              if (this.account.status === 'reauth' || this.account.offerSync) { this.signIn(); }
-              else if (this.account.status === 'passphrase') { this.pushSetting('加密'); }
-            } })
+          PreferenceGroup() {
+            PreferenceRow({ label: syncStatus.get(this.account.status) || '同步', summary: this.account.status === 'reauth' ?
+              '重新登录' : (this.account.offerSync ? '开启同步' : ''),
+              open: () => {
+                if (this.account.status === 'reauth' || this.account.offerSync) { this.signIn(); }
+                else if (this.account.status === 'passphrase') { this.pushSetting('加密'); }
+              } })
+          }
         }
         if (this.account.types.length) {
-          this.settingsGroup('保存在 Google 账号中的数据')
-          if (this.account.full) {
-            PreferenceSwitch({ label: '同步所有内容', isOn: this.account.all,
-              change: (on: boolean) => this.setGoogleOption('all', on, false) })
+          PreferenceHeading({ label: '保存在 Google 账号中的数据' })
+          PreferenceGroup() {
+            if (this.account.full) {
+              PreferenceSwitch({ label: '同步所有内容', isOn: this.account.all,
+                change: (on: boolean) => this.setGoogleOption('all', on, false) })
+            }
+            ForEach(this.orderedSyncTypes(), (item: SyncTypeRow) => {
+              PreferenceSwitch({ label: syncNames.get(item.key) || item.key,
+                detail: item.key === 'passwords' && item.on ?
+                  passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady) : '',
+                isOn: item.on, available: item.editable,
+                change: (on: boolean) => this.setGoogleOption(item.key, on, false) })
+            }, (item: SyncTypeRow) => item.key + String(item.on) + String(item.editable) +
+              (item.key === 'passwords' ? (this.account.passkeySync || '') + String(this.account.passkeyReady) : ''))
           }
-          ForEach(this.orderedSyncTypes(), (item: SyncTypeRow) => {
-            PreferenceSwitch({ label: syncNames.get(item.key) || item.key,
-              detail: item.key === 'passwords' && item.on ?
-                passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady) : '',
-              isOn: item.on, available: item.editable,
-              change: (on: boolean) => this.setGoogleOption(item.key, on, false) })
-          }, (item: SyncTypeRow) => item.key + String(item.on) + String(item.editable) +
-            (item.key === 'passwords' ? (this.account.passkeySync || '') + String(this.account.passkeyReady) : ''))
         }
-        this.settingsGroup('高级设置')
-        PreferenceRow({ label: '个性化 Google 服务', last: false,
-          open: () => { this.pushSetting('个性化 Google 服务'); } })
-        PreferenceRow({ label: '加密', first: false, last: false,
-          open: () => { this.pushSetting('加密'); } })
-        PreferenceRow({ label: '查看保存在账号中的数据', first: false, last: false,
-          open: () => this.googleLink('https://www.google.com/settings/chrome/sync') })
-        PreferenceRow({ label: '管理您的 Google 账号', first: false,
-          open: () => this.googleLink('https://myaccount.google.com/') })
-        if (this.account.canSignout) {
-          PreferenceRow({ label: '退出登录', open: () => this.confirmSignout(this.account.revision) })
+        PreferenceHeading({ label: '高级设置' })
+        PreferenceGroup() {
+          PreferenceRow({ label: '个性化 Google 服务',
+            open: () => { this.pushSetting('个性化 Google 服务'); } })
+          PreferenceRow({ label: '加密',
+            open: () => { this.pushSetting('加密'); } })
+          PreferenceRow({ label: '查看保存在账号中的数据',
+            open: () => this.googleLink('https://www.google.com/settings/chrome/sync') })
+          PreferenceRow({ label: '管理您的 Google 账号',
+            open: () => this.googleLink('https://myaccount.google.com/') })
+          if (this.account.canSignout) {
+            PreferenceRow({ label: '退出登录', open: () => this.confirmSignout(this.account.revision) })
+          }
         }
       }.width('100%').padding({ top: 16, bottom: 24 })
     }
@@ -6734,24 +6823,26 @@ struct PhoneBrowser {
       Column({ space: 12 }) {
         Text(this.account.canDecrypt ? '输入同步密码短语' : (this.account.encryptionKnown ?
           (this.account.passphrase ? '已使用您的同步密码短语加密' : '通过 Google 账号加密同步数据') : '等待同步服务连接'))
-          .width('100%').fontSize(18).fontColor(this.colors.ink)
+          .width('calc(100% - 64vp)').fontSize(18).fontColor(this.colors.ink)
         if (this.account.canDecrypt || this.creatingPhrase) {
           Text(this.creatingPhrase ? '请记住此密码短语。在其他设备上读取同步数据时需要输入它，Google 无法帮您找回。' :
-            '输入您为同步数据设置的密码短语。').width('100%').fontSize(14).fontColor(this.colors.subtle)
-          TextInput({ text: this.phrase, placeholder: '同步密码短语' }).type(InputType.Password)
+            '输入您为同步数据设置的密码短语。').width('calc(100% - 64vp)').fontSize(14).fontColor(this.colors.subtle)
+          TextInput({ text: this.phrase, placeholder: '同步密码短语' }).type(InputType.Password).width('calc(100% - 32vp)')
             .enableAutoFill(false).onChange((v: string) => { this.phrase = v; this.phraseError = ''; })
           if (this.creatingPhrase) {
-            TextInput({ text: this.confirmPhrase, placeholder: '确认密码短语' }).type(InputType.Password)
+            TextInput({ text: this.confirmPhrase, placeholder: '确认密码短语' }).type(InputType.Password).width('calc(100% - 32vp)')
               .enableAutoFill(false).onChange((v: string) => { this.confirmPhrase = v; this.phraseError = ''; })
           }
           Button(this.creatingPhrase ? '使用此密码短语加密' : '解锁同步数据').enabled(!!this.phrase)
             .fontColor(this.colors.onSelected).backgroundColor(this.colors.accent).onClick(() => this.submitPhrase())
         } else if (this.account.canEncrypt) {
-          PreferenceRow({ label: '使用您自己的同步密码短语',
-            open: () => { this.creatingPhrase = true; this.phraseError = ''; } })
+          PreferenceGroup() {
+            PreferenceRow({ label: '使用您自己的同步密码短语',
+              open: () => { this.creatingPhrase = true; this.phraseError = ''; } })
+          }
         }
-        if (this.phraseError) { Text(this.phraseError).fontSize(14).width('100%').fontColor(this.colors.ink) }
-      }.padding(20).width('100%')
+        if (this.phraseError) { Text(this.phraseError).fontSize(14).width('calc(100% - 64vp)').fontColor(this.colors.ink) }
+      }.padding({ top: 16, bottom: 16 }).width('100%')
     }
   }
 
@@ -6836,7 +6927,11 @@ struct PhoneBrowser {
     if (name === '删除浏览数据') { this.advancedDeletion(6); return; }
     if (name === '通知') { this.openNotificationSettings(); return; }
     if (name === '网站设置') { this.send('siteSettings'); }
-    if (name === '所有网站') { this.siteData = []; this.readSites(); }
+    if (name === '缩放') {
+      this.siteZooms = [];
+      this.send('siteSettings', JSON.stringify({rulesFor:'zoom'}));
+    }
+    if (name === '所有网站' || name === '已存储的数据') { this.siteData = []; this.readSites(); }
     if (name === '隐私指南') { this.guideStep = 0; }
     if (name === '隐私与安全') {
       new DeviceUserAuthAdapter().checkScreenLockAvailable((ok:boolean) => { this.screenLockAvailable = ok; });
@@ -6844,7 +6939,6 @@ struct PhoneBrowser {
     if (name === '第三方 Cookie' || name.startsWith('site/')) {
       this.rulesFor = name === '第三方 Cookie' ? 'cookies' : name.substring(5);
       this.siteRules = [];
-      this.rulesTruncated = false;
       this.send('siteSettings', JSON.stringify({rulesFor:this.rulesFor}));
     }
     if (name === '搜索引擎') { this.send('engines'); }
@@ -6877,13 +6971,15 @@ struct PhoneBrowser {
 
   @Builder
   preferencesList(items: () => string[], category: boolean = false) {
-    ForEach(items(), (name: string, i: number) => {
-      PreferenceRow({ label: name.startsWith('site/') ? siteLabels.get(name.substring(5)) || name : name,
-        summary: this.prefSummary(name), first: i === 0, last: i === items().length - 1,
-        open: () => {
-          if (!category || this.selectSettingsCategory()) { this.openPreference(name); }
-        } })
-    }, (name: string) => name)
+    PreferenceGroup() {
+      ForEach(items(), (name: string) => {
+        PreferenceRow({ label: name.startsWith('site/') ? siteLabels.get(name.substring(5)) || name : name,
+          summary: this.prefSummary(name),
+          open: () => {
+            if (!category || this.selectSettingsCategory()) { this.openPreference(name); }
+          } })
+      }, (name: string) => name)
+    }
   }
 
   @Builder
@@ -6897,6 +6993,13 @@ struct PhoneBrowser {
           this.send('phonePreferences', JSON.stringify(change));
         } })
     }, (pref: SiteSetting) => pref.key + ':' + pref.enabled + ':' + pref.editable)
+  }
+
+  private openAppPermissions(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    context.startAbility({bundleName:'com.huawei.hmos.settings',abilityName:'com.huawei.hmos.settings.MainAbility',
+      uri:'application_info_entry',parameters:{pushParams:context.abilityInfo.bundleName}})
+      .catch(() => { this.showNotice('无法打开系统权限设置'); });
   }
 
   private openNotificationSettings(): void {
@@ -6927,28 +7030,28 @@ struct PhoneBrowser {
 
   @Builder
   engineChoices(items: () => SearchEngine[]) {
-    ForEach(items(), (item: SearchEngine, index: number) => {
-      Row({space:16}) {
-        if (item.google) {
-          Image($r('app.media.phone_google_g')).width(24).height(24).accessibilityLevel('no')
-        } else {
-          PhoneSiteIcon({url:item.site || '',diameter:24,icons:this.icons,fetch:(url: string) => this.send('favicon', url)})
-        }
-        Column({space:3}) {
-          Text(item.title).fontSize(16).width('100%').fontColor(this.colors.ink)
-          if (item.keyword) { Text(item.keyword).fontSize(14).width('100%').fontColor(this.colors.subtle) }
-        }.layoutWeight(1)
-        Radio({value:item.id,group:'engine'}).checked(item.id === this.selectedEngineId)
-          .radioStyle({checkedBackgroundColor:this.colors.accent})
-          .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
-      }.width('calc(100% - 32vp)').constraintSize({minHeight:64}).padding({top:12,bottom:12,left:16,right:16})
-        .margin({top:1,bottom:1}).backgroundColor(this.colors.module)
-        .borderRadius({topLeft:index === 0 ? 16 : 4,topRight:index === 0 ? 16 : 4,
-          bottomLeft:index === items().length - 1 ? 16 : 4,bottomRight:index === items().length - 1 ? 16 : 4})
-        .accessibilityGroup(true).focusable(true).accessibilityRole(AccessibilityRoleType.RADIO)
-        .accessibilityText(item.title).accessibilityChecked(item.id === this.selectedEngineId)
-        .onClick(() => { if (item.id !== this.selectedEngineId) { this.send('setEngine', item.id); } })
-    }, (item: SearchEngine) => item.id)
+    PreferenceGroup() {
+      ForEach(items(), (item: SearchEngine) => {
+        Row({space:16}) {
+          if (item.google) {
+            Image($r('app.media.phone_google_g')).width(24).height(24).accessibilityLevel('no')
+          } else {
+            PhoneSiteIcon({url:item.site || '',diameter:24,icons:this.icons,fetch:(url: string) => this.send('favicon', url)})
+          }
+          Column({space:3}) {
+            Text(item.title).fontSize(16).width('100%').fontColor(this.colors.ink)
+            if (item.keyword) { Text(item.keyword).fontSize(14).width('100%').fontColor(this.colors.subtle) }
+          }.layoutWeight(1)
+          Radio({value:item.id,group:'engine'}).checked(item.id === this.selectedEngineId)
+            .radioStyle({checkedBackgroundColor:this.colors.accent})
+            .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
+        }.width('100%').constraintSize({minHeight:64}).padding({top:12,bottom:12,left:16,right:16})
+          .backgroundColor(this.colors.module).borderRadius(4)
+          .accessibilityGroup(true).focusable(true).accessibilityRole(AccessibilityRoleType.RADIO)
+          .accessibilityText(item.title).accessibilityChecked(item.id === this.selectedEngineId)
+          .onClick(() => { if (item.id !== this.selectedEngineId) { this.send('setEngine', item.id); } })
+      }, (item: SearchEngine) => item.id)
+    }
   }
 
   private commitHomepage(): boolean {
@@ -6967,11 +7070,13 @@ struct PhoneBrowser {
 
   @Builder
   homeSettings() {
-    PreferenceSwitch({ label: this.showHome ? '已启用' : '关闭',
-      isOn: this.showHome,
-      change: (on: boolean) => { this.showHome = on; } })
+    PreferenceGroup() {
+      PreferenceSwitch({ label: this.showHome ? '已启用' : '关闭',
+        isOn: this.showHome,
+        change: (on: boolean) => { this.showHome = on; } })
+    }
     if (this.showHome) {
-      this.settingsGroup('打开此网页')
+      PreferenceHeading({ label: '打开此网页' })
       PreferenceRadio({ label: 'Chromium 首页', value: 'newtab', group: 'homepage',
         isSelected: !this.useCustomHome,
         choose: () => { this.useCustomHome = false; this.homeInvalid = false; } })
@@ -7026,7 +7131,7 @@ struct PhoneBrowser {
 
   @Builder
   zoomSettings() {
-    this.settingsGroup('默认缩放设置')
+    PreferenceHeading({ label: '默认缩放设置' })
     this.settingsNote('在您访问的所有网站上放大或缩小文字和图片')
     Row({space:8}) {
       Text('−').fontSize(20).accessibilityLevel('no').fontColor(this.colors.subtle)
@@ -7040,14 +7145,18 @@ struct PhoneBrowser {
         })
       Text(this.zoom + '%').fontSize(14).fontColor(this.colors.ink)
     }.width('100%').padding({left:32,right:32}).height(56)
-    this.settingsGroup('预览')
-    Column({space:6}) {
-      Text('绿野仙踪').width('100%').fontSize(18 * this.zoom / 100).fontColor(this.colors.ink).fontWeight(FontWeight.Medium)
-      Text('第 11 章：奥兹国神奇的翡翠城').width('100%').fontSize(16 * this.zoom / 100).fontColor(this.colors.ink)
-      Text('尽管有绿色眼镜保护着眼睛，桃乐丝和她的朋友们在刚看到这座奇妙的城市时，还是被它耀眼的光芒照得眼花缭乱')
-        .width('100%').fontSize(14 * this.zoom / 100).fontColor(this.colors.ink)
-    }.width('calc(100% - 32vp)').padding(16)
-      .backgroundColor(this.colors.module).borderRadius(16)
+    PreferenceHeading({ label: '预览' })
+    PreferenceGroup() {
+      Column({space:6}) {
+        Text('绿野仙踪').width('100%').fontSize(18 * this.zoom / 100).fontColor(this.colors.ink).fontWeight(FontWeight.Medium)
+        Text('第 11 章：奥兹国神奇的翡翠城').width('100%').fontSize(16 * this.zoom / 100).fontColor(this.colors.ink)
+        Text('尽管有绿色眼镜保护着眼睛，桃乐丝和她的朋友们在刚看到这座奇妙的城市时，还是被它耀眼的光芒照得眼花缭乱')
+          .width('100%').fontSize(14 * this.zoom / 100).fontColor(this.colors.ink)
+      }.width('100%').padding(16)
+        .backgroundColor(this.colors.module).borderRadius(4)
+      PreferenceSwitch({label:'显示缩放选项',detail:'在主菜单中显示缩放选项',isOn:this.showZoom,
+        change:(on:boolean) => { this.showZoom = on; }})
+    }
   }
 
   private isLanguagePicker(name: string): boolean {
@@ -7151,9 +7260,11 @@ struct PhoneBrowser {
 
   @Builder
   languageSettings() {
-    this.settingsGroup('Chromium 的语言')
-    PreferenceValue({ label: '当前设备语言', detail: i18n.System.getDisplayLanguage(i18n.System.getSystemLanguage(), 'zh-CN', true) })
-    this.settingsGroup('首选语言')
+    PreferenceHeading({ label: 'Chromium 的语言' })
+    PreferenceGroup() {
+      PreferenceValue({ label: '当前设备语言', detail: i18n.System.getDisplayLanguage(i18n.System.getSystemLanguage(), 'zh-CN', true) })
+    }
+    PreferenceHeading({ label: '首选语言' })
     this.settingsNote('让网站知道您所用的语言。它们将尽可能以这些语言显示内容。')
     Column() {
       ForEach(this.preferredLanguages, (item: PhoneLanguage, index: number) => {
@@ -7162,16 +7273,20 @@ struct PhoneBrowser {
       }, (item: PhoneLanguage, index: number) => item.id + ':' + index)
       if (this.languageEditable) { this.addLanguageRow('add') }
     }.width('calc(100% - 32vp)').borderRadius(16).clip(true).backgroundColor(this.colors.module)
-    this.settingsGroup('翻译设置')
-    this.nativeSwitch('translate', '询问是否要在其他语言的网页上显示 Google 翻译')
+    PreferenceHeading({ label: '翻译设置' })
+    PreferenceGroup() {
+      this.nativeSwitch('translate', '询问是否要在其他语言的网页上显示 Google 翻译')
+    }
     if (this.translateTarget && this.preferences.some((pref: SiteSetting) => pref.key === 'translate' && pref.enabled)) {
-      this.settingsGroup('高级')
-      PreferenceRow({ label: '翻译成所选语言', summary: this.translateChoices.find((item: PhoneLanguage) => item.id === this.translateTarget)?.title || this.translateTarget, last: false,
-        open: () => this.openLanguagePicker('target') })
-      PreferenceRow({ label: '自动翻译以下语言', summary: this.languageSummary(this.translateAlways), first: false, last: false,
-        open: () => this.openPreference('自动翻译') })
-      PreferenceRow({ label: '不询问是否翻译这些语言', summary: this.languageSummary(this.translateNever), first: false,
-        open: () => this.openPreference('一律不翻译') })
+      PreferenceHeading({ label: '高级' })
+      PreferenceGroup() {
+        PreferenceRow({ label: '翻译成所选语言', summary: this.translateChoices.find((item: PhoneLanguage) => item.id === this.translateTarget)?.title || this.translateTarget,
+          open: () => this.openLanguagePicker('target') })
+        PreferenceRow({ label: '自动翻译以下语言', summary: this.languageSummary(this.translateAlways),
+          open: () => this.openPreference('自动翻译') })
+        PreferenceRow({ label: '不询问是否翻译这些语言', summary: this.languageSummary(this.translateNever),
+          open: () => this.openPreference('一律不翻译') })
+      }
     }
   }
 
@@ -7183,7 +7298,7 @@ struct PhoneBrowser {
         Divider().strokeWidth(0.5).color(this.colors.menuRule)
       }, (item: PhoneLanguage) => item.id)
       this.addLanguageRow(mode)
-    }.width('100%').backgroundColor(this.colors.module)
+    }.width('calc(100% - 32vp)').borderRadius(16).clip(true).backgroundColor(this.colors.module)
   }
 
   @Builder
@@ -7210,18 +7325,18 @@ struct PhoneBrowser {
   }
 
   @Builder
-  siteCategory(keys: string[], title: string) {
-    this.settingsGroup(title)
-    ForEach(this.siteKeys(keys), (key: string, i: number) => {
+  siteCategory(keys: string[]) {
+    ForEach(this.siteKeys(keys), (key: string) => {
       PreferenceRow({ label: siteLabels.get(key) || key, summary: this.siteStatus(key),
-        first:i === 0,last:i === this.siteKeys(keys).length - 1,open:() => this.openPreference('site/' + key) })
+        open:() => this.openPreference('site/' + key) })
     }, (key: string) => key + this.siteStatus(key))
   }
 
-  private readSites(clearHost?: string, reset?: SiteRule): void {
+  private readSites(query: SiteQuery = {}): void {
     this.readingSites = true;
-    this.send('siteSettings', JSON.stringify({rulesFor:'all',siteRequest:++this.siteRequest,clearHost:clearHost,
-      category:reset?.category,remove:reset?.primary,secondary:reset?.secondary}));
+    query.rulesFor = 'all';
+    query.siteRequest = ++this.siteRequest;
+    this.send('siteSettings', JSON.stringify(query));
   }
 
   private siteStatus(key: string): string {
@@ -7229,36 +7344,45 @@ struct PhoneBrowser {
     return item ? siteSummary(item) : '';
   }
 
+  private groupRules(): SiteRule[] {
+    return this.siteRules.filter((rule:SiteRule) => accessGroupKey(rule) === this.accessGroup.key);
+  }
+
   @Builder
   sitePreferences(category: string) {
-    PhonePageScroll({ endInset: this.bottomInset }) {
-      Column() {
-        if (category) {
-          ForEach(this.siteSettings.filter((item: SiteSetting) => item.key === category), (item: SiteSetting) => {
-            PreferenceSwitch({ label: siteLabels.get(item.key) || item.key, detail: siteSummary(item),
-              isOn: item.enabled, available: item.editable,
-              change: (on: boolean) => {
-                const change: Record<string, boolean> = {};
-                change[item.key] = on; this.send('siteSettings', JSON.stringify(change));
-              } })
-          }, (item: SiteSetting) => JSON.stringify(item))
-          if (category === this.rulesFor) {
-            PhoneRuleList({rules:this.siteRules,truncated:this.rulesTruncated,remove:(rule:SiteRule) =>
-              this.send('siteSettings',JSON.stringify({rulesFor:category,remove:rule.primary,secondary:rule.secondary}))})
+    if (category) {
+      ForEach(this.siteSettings.filter((item:SiteSetting) => item.key === category), (item:SiteSetting) => {
+        PhoneSiteCategory({item:item,bottom:this.bottomInset,rules:this.rulesFor === category ? this.siteRules : [],
+          showGroup:(group:SiteAccessGroup) => { this.accessGroup = group; this.openPreference('网站访问权限'); },
+          added:this.siteAdded,change:(data:string) => this.send('siteSettings',data),
+          permissions:() => this.openAppPermissions(),notifications:() => this.openNotificationSettings()})
+      }, (item:SiteSetting) => JSON.stringify(item))
+    } else {
+      PhonePageScroll({endInset:this.bottomInset}) {
+        Column() {
+          PreferenceGroup() {
+            PreferenceRow({label:'所有网站',open:() => this.openPreference('所有网站')})
           }
-        } else {
-          PreferenceRow({label:'所有网站',open:() => this.openPreference('所有网站')})
-          this.siteCategory(['location','camera','microphone','notifications','sensors','usb','midi','clipboard',
-            'motion','localNetwork','loopback','autoPip'], '权限')
-          this.nativeSwitch('unusedPermissions','移除未使用的网站的权限','自动移除您最近未访问的网站的权限')
-          this.siteCategory(['javascript','images','popups','intrusive','backgroundSync','sound','automaticDownloads',
-            'storageAccess','identity','antiAbuse'], '内容')
-          if (this.privacy.blockThirdParty !== undefined) {
-            PreferenceRow({label:'第三方 Cookie',summary:this.privacy.blockThirdParty ? '已屏蔽第三方 Cookie' : '允许使用第三方 Cookie',
-              open:() => this.openPreference('第三方 Cookie')})
+          PreferenceHeading({ label: '权限' })
+          PreferenceGroup() {
+            this.siteCategory(['location','camera','microphone','notifications','storageAccess','sensors','nfc',
+              'usb','serial','hid','files','clipboard','bluetooth','scanning','vr','ar','hands','motion','windows',
+              'autoPip','localNetwork','loopback','midi'])
           }
-        }
-      }.width('100%').padding({top:8,bottom:16})
+          PreferenceHeading({ label: '内容' })
+          PreferenceGroup() {
+            if (this.privacy.blockThirdParty !== undefined) {
+              PreferenceRow({label:'第三方 Cookie',summary:this.privacy.blockThirdParty ? '已屏蔽第三方 Cookie' : '允许使用第三方 Cookie',
+                open:() => this.openPreference('第三方 Cookie')})
+            }
+            this.siteCategory(['javascript','images','popups','sound','intrusive','protectedMedia','identity',
+              'antiAbuse','siteData','desktop','darkWeb','backgroundSync','automaticDownloads','optimizer'])
+            PreferenceRow({label:'缩放',open:() => this.openPreference('缩放')})
+            PreferenceRow({label:'已存储的数据',open:() => this.openPreference('已存储的数据')})
+            this.nativeSwitch('unusedPermissions','移除未使用的网站的权限','自动移除您最近未访问的网站的权限')
+          }
+        }.width('100%').padding({top:8,bottom:16})
+      }
     }
   }
 
@@ -7267,16 +7391,18 @@ struct PhoneBrowser {
     PhonePageScroll({ endInset: this.bottomInset, blocked: () => !!this.languageDrag }) {
       Column() {
         if (name === '自动填充和密码') {
-          PreferenceRow({ label: 'Google 密码管理工具', summary: '密码 • 通行密钥', last: false,
-            open: () => this.openPreference('Google 密码管理工具') })
-          PreferenceRow({ label: '通行密钥', summary: this.passkeyProviderLabel(), first: false, last: false,
-            open: () => this.openPreference('通行密钥') }).id('phonePasskeySettings')
-          PreferenceRow({ label: '支付方式', summary: '信用卡和借记卡', first: false, last: false,
-            open: () => this.openPreference('支付方式') })
-          PreferenceRow({ label: '联系信息', summary: '地址', first: false,
-            open: () => this.openPreference('联系信息') })
+          PreferenceGroup() {
+            PreferenceRow({ label: 'Google 密码管理工具', summary: '密码 • 通行密钥',
+              open: () => this.openPreference('Google 密码管理工具') })
+            PreferenceRow({ label: '通行密钥', summary: this.passkeyProviderLabel(),
+              open: () => this.openPreference('通行密钥') }).id('phonePasskeySettings')
+            PreferenceRow({ label: '支付方式', summary: '信用卡和借记卡',
+              open: () => this.openPreference('支付方式') })
+            PreferenceRow({ label: '联系信息', summary: '地址',
+              open: () => this.openPreference('联系信息') })
+          }
         } else if (name === '通行密钥') {
-          this.settingsGroup('新通行密钥的保存位置')
+          PreferenceHeading({ label: '新通行密钥的保存位置' })
           PreferenceRadio({ label: '鸿蒙系统通行密钥', value: 'system', group: 'passkey',
             detail: this.passkeySystemDetail(), isSelected: this.passkeyProvider === 'system',
             available: !this.passkeyPending && this.passkeyPlatform === 'ready',
@@ -7292,54 +7418,70 @@ struct PhoneBrowser {
             available: !this.passkeyPending, choose: () => this.readPasskeySettings('ask') })
           this.settingsNote('更改保存位置不会移动已有的通行密钥。登录时仍可使用其他可用来源的通行密钥。')
           if (this.passkeyCustom) {
-            PreferenceRow({ label: '恢复默认保存位置', open: () => this.readPasskeySettings('reset') })
-              .id('phoneResetPasskeyProvider')
+            PreferenceGroup() {
+              PreferenceRow({ label: '恢复默认保存位置', open: () => this.readPasskeySettings('reset') })
+                .id('phoneResetPasskeyProvider')
+            }
           }
           if (this.passkeyGoogle && this.googleUvState) {
-            this.settingsGroup('Google 密码管理工具')
+            PreferenceHeading({ label: 'Google 密码管理工具' })
             if (this.googleUvState === 'pin') {
-              PreferenceRow({ label: '启用生物验证',
-                summary: this.googleBiometricAvailable ? '向 Google 验证一次身份，之后可用指纹或人脸创建和使用通行密钥' :
-                  '请先在系统设置中录入指纹或人脸',
-                open: () => this.enableGoogleBiometrics() }).id('phoneEnableGoogleBiometrics')
+              PreferenceGroup() {
+                PreferenceRow({ label: '启用生物验证',
+                  summary: this.googleBiometricAvailable ? '向 Google 验证一次身份，之后可用指纹或人脸创建和使用通行密钥' :
+                    '请先在系统设置中录入指纹或人脸',
+                  open: () => this.enableGoogleBiometrics() }).id('phoneEnableGoogleBiometrics')
+              }
             } else if (this.googleUvState === 'both') {
-              PreferenceSwitch({ label: '优先使用生物验证', isOn: this.googleBiometrics,
-                detail: this.googleBiometricAvailable ? '创建或使用 Google 通行密钥时验证指纹或人脸。关闭后使用 Google PIN' :
-                  '生物验证不可用时使用 Google PIN',
-                change: (on: boolean) => { this.googleBiometrics = on; } }).id('phoneGoogleBiometrics')
+              PreferenceGroup() {
+                PreferenceSwitch({ label: '优先使用生物验证', isOn: this.googleBiometrics,
+                  detail: this.googleBiometricAvailable ? '创建或使用 Google 通行密钥时验证指纹或人脸。关闭后使用 Google PIN' :
+                    '生物验证不可用时使用 Google PIN',
+                  change: (on: boolean) => { this.googleBiometrics = on; } }).id('phoneGoogleBiometrics')
+              }
             } else {
               this.settingsNote(this.googleUvState === 'biometric' ? '使用设备上的指纹或人脸验证身份' :
                 '首次使用时，Google 可能要求输入 PIN 码。')
             }
           }
-          this.settingsGroup('Google 账号')
-          PreferenceRow({ label: '密码和通行密钥', summary: passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady),
-            open: () => this.openAccount() }).id('phonePasskeySyncStatus')
+          PreferenceHeading({ label: 'Google 账号' })
+          PreferenceGroup() {
+            PreferenceRow({ label: '密码和通行密钥', summary: passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady),
+              open: () => this.openAccount() }).id('phonePasskeySyncStatus')
+          }
         } else if (name === 'Google 密码管理工具') {
-          PreferenceRow({label:'密码检查',summary:'检查已保存的密码',last:false,open:() => this.openPreference('密码检查')})
-          PreferenceRow({label:'通行密钥', first:false,
-            summary:passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady),
-            open:() => this.openPreference('通行密钥') }).id('phonePasskeyFromGoogle')
-          this.settingsGroup('设置')
-          this.nativeSwitch('passwords', '提示保存密码')
-          this.nativeSwitch('autoSignIn', '自动登录', '使用已保存的凭据自动登录网站')
-          PreferenceSwitch({ label: '填充密码前验证身份',
-            detail: this.passwordAuthAvailable ? '验证后填充浏览器保存的密码。密码保险箱由系统验证。' : '需要在系统中设置屏幕锁定',
-            isOn: this.passwordAuthEnabled, available: this.passwordAuthEditable,
-            change: (on: boolean) => {
-              if (!this.passwordAuthEditable) { return; }
-              this.passwordAuthEditable = false;
-              this.send('phonePasswordAuth', on ? 'on' : 'off');
-            } })
-          PreferenceRow({ label: '管理 Google 账号中的密码', summary: 'passwords.google.com',
-            open: () => this.googleLink('https://passwords.google.com/') })
+          PreferenceGroup() {
+            PreferenceRow({label:'密码检查',summary:'检查已保存的密码',open:() => this.openPreference('密码检查')})
+            PreferenceRow({label:'通行密钥',
+              summary:passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady),
+              open:() => this.openPreference('通行密钥') }).id('phonePasskeyFromGoogle')
+          }
+          PreferenceHeading({ label: '设置' })
+          PreferenceGroup() {
+            this.nativeSwitch('passwords', '提示保存密码')
+            this.nativeSwitch('autoSignIn', '自动登录', '使用已保存的凭据自动登录网站')
+            PreferenceSwitch({ label: '填充密码前验证身份',
+              detail: this.passwordAuthAvailable ? '验证后填充浏览器保存的密码。密码保险箱由系统验证。' : '需要在系统中设置屏幕锁定',
+              isOn: this.passwordAuthEnabled, available: this.passwordAuthEditable,
+              change: (on: boolean) => {
+                if (!this.passwordAuthEditable) { return; }
+                this.passwordAuthEditable = false;
+                this.send('phonePasswordAuth', on ? 'on' : 'off');
+              } })
+            PreferenceRow({ label: '管理 Google 账号中的密码', summary: 'passwords.google.com',
+              open: () => this.googleLink('https://passwords.google.com/') })
+          }
         } else if (name === '支付方式') {
-          this.nativeSwitch('payments', '保存并填写付款方式')
-          this.nativeSwitch('canMakePayment', '查询付款方式', '允许网站检查您是否已保存付款方式')
-          PreferenceRow({label:'管理付款方式',summary:'payments.google.com',open:() => this.googleLink('https://payments.google.com/')})
+          PreferenceGroup() {
+            this.nativeSwitch('payments', '保存并填写付款方式')
+            this.nativeSwitch('canMakePayment', '查询付款方式', '允许网站检查您是否已保存付款方式')
+            PreferenceRow({label:'管理付款方式',summary:'payments.google.com',open:() => this.googleLink('https://payments.google.com/')})
+          }
         } else if (name === '联系信息') {
-          this.nativeSwitch('addresses', '保存并填写地址')
-          PreferenceRow({label:'管理地址',summary:'Google 账号',open:() => this.googleLink('https://myaccount.google.com/addresses')})
+          PreferenceGroup() {
+            this.nativeSwitch('addresses', '保存并填写地址')
+            PreferenceRow({label:'管理地址',summary:'Google 账号',open:() => this.googleLink('https://myaccount.google.com/addresses')})
+          }
         } else if (name === '地址栏') {
           AddressBarPreview({ bottom:this.bottomToolbar, dark:this.darkArtwork() })
           this.settingsNote('您也可轻触并按住地址栏来更改其位置。')
@@ -7354,9 +7496,11 @@ struct PhoneBrowser {
         } else if (name === '工具栏中的快捷方式') {
           Image($r('app.media.phone_toolbar_shortcut_header')).width('100%').constraintSize({maxWidth:360})
             .height(120).objectFit(ImageFit.Contain).accessibilityLevel('no')
-          PreferenceSwitch({ label: '工具栏中的快捷方式',
-            isOn: this.shortcutEnabled,
-            change: (on: boolean) => { this.shortcutEnabled = on; } })
+          PreferenceGroup() {
+            PreferenceSwitch({ label: '工具栏中的快捷方式',
+              isOn: this.shortcutEnabled,
+              change: (on: boolean) => { this.shortcutEnabled = on; } })
+          }
           ForEach(toolbarActions, (action: string) => {
             PreferenceRadio({ label: action, value: action, group: 'toolbarShortcut',
               isSelected: action === this.shortcutAction, available: this.shortcutEnabled,
@@ -7375,39 +7519,47 @@ struct PhoneBrowser {
             choose: () => this.send('themeSetColorScheme', 'dark') })
         } else if (name === '无障碍') {
           this.zoomSettings()
-          PreferenceSwitch({label:'显示缩放选项',detail:'在主菜单中显示缩放选项',isOn:this.showZoom,
-            change:(on:boolean) => { this.showZoom = on; }})
-          this.settingsGroup('网页内容')
-          this.nativeSwitch('forceZoom', '强制启用缩放', '取代网站不允许缩放的请求')
-          this.nativeSwitch('caret', '使用光标浏览网页', '使用文本光标在网页中浏览')
+          PreferenceHeading({ label: '网页内容' })
+          PreferenceGroup() {
+            this.nativeSwitch('forceZoom', '强制启用缩放', '取代网站不允许缩放的请求')
+            this.nativeSwitch('caret', '使用光标浏览网页', '使用文本光标在网页中浏览')
+          }
         } else if (name === '标签页和标签页分组') {
-          PreferenceRow({ label: '标签页组', last: false,
-            open: () => {
-              this.library = ''; this.showTabs(); this.groupsPane = true;
-            } })
-          PreferenceRow({ label: '最近打开的标签页', first: false,
-            open: () => this.openExtra('最近打开的标签页') })
+          PreferenceGroup() {
+            PreferenceRow({ label: '标签页组',
+              open: () => {
+                this.library = ''; this.showTabs(); this.groupsPane = true;
+              } })
+            PreferenceRow({ label: '最近打开的标签页',
+              open: () => this.openExtra('最近打开的标签页') })
+          }
         } else if (name === '语言') {
           this.languageSettings()
         } else if (name === '自动翻译' || name === '一律不翻译') {
           this.translationList(name === '自动翻译' ? 'always' : 'block')
         } else if (name === '下载内容') {
-          PreferenceValue({ label: '下载内容保存位置', detail: this.downloadFolder || '下载' })
+          PreferenceGroup() {
+            PreferenceValue({ label: '下载内容保存位置', detail: this.downloadFolder || '下载' })
+          }
         } else if (name === '首页') {
           this.homeSettings()
         } else if (name === '关于 Chromium') {
-          PreferenceValue({ label: '应用版本', detail: VERSION_NAME })
-          PreferenceValue({ label: '内核版本', detail: 'Chromium 158.0.8116.0' })
-          PreferenceValue({ label: '操作系统', detail: deviceInfo.osFullName })
-          PreferenceRow({ label: '法律信息', summary: '开源许可和服务条款',
-            open: () => this.openPreference('法律信息') })
+          PreferenceGroup() {
+            PreferenceValue({ label: '应用版本', detail: VERSION_NAME })
+            PreferenceValue({ label: '内核版本', detail: 'Chromium 158.0.8116.0' })
+            PreferenceValue({ label: '操作系统', detail: deviceInfo.osFullName })
+            PreferenceRow({ label: '法律信息', summary: '开源许可和服务条款',
+              open: () => this.openPreference('法律信息') })
+          }
         } else if (name === '法律信息') {
-          PreferenceRow({ label: '开源许可', last: false,
-            open: () => this.googleLink('chrome://credits/') })
-          PreferenceRow({ label: 'Google 服务条款', first: false, last: false,
-            open: () => this.googleLink('https://policies.google.com/terms') })
-          PreferenceRow({ label: 'Google 隐私权政策', first: false,
-            open: () => this.googleLink('https://policies.google.com/privacy') })
+          PreferenceGroup() {
+            PreferenceRow({ label: '开源许可',
+              open: () => this.googleLink('chrome://credits/') })
+            PreferenceRow({ label: 'Google 服务条款',
+              open: () => this.googleLink('https://policies.google.com/terms') })
+            PreferenceRow({ label: 'Google 隐私权政策',
+              open: () => this.googleLink('https://policies.google.com/privacy') })
+          }
         }
       }.width('100%').padding({ top: 8, bottom: 16 })
     }
@@ -7485,7 +7637,7 @@ struct PhoneBrowser {
           }
 
         } else {
-          Text(this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
+          Text(this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : name === '网站访问权限' ? this.accessGroup.name : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
             .fontColor(this.colors.ink).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.isLanguagePicker(name)) {
             PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索语言', activate: () => { this.searchingLanguage = true; } })
@@ -7509,8 +7661,10 @@ struct PhoneBrowser {
         this.servicesPage()
       } else if (name === '个性化 Google 服务') {
         PhonePageScroll({ endInset: this.bottomInset }) {
-          PreferenceRow({ label: '网络与应用活动', summary: '管理您的 Google 活动记录',
-            open: () => this.googleLink('https://myaccount.google.com/activitycontrols/search') })
+          PreferenceGroup() {
+            PreferenceRow({ label: '网络与应用活动', summary: '管理您的 Google 活动记录',
+              open: () => this.googleLink('https://myaccount.google.com/activitycontrols/search') })
+          }
         }
       } else if (name === '加密') {
         this.encryptionPage()
@@ -7521,7 +7675,7 @@ struct PhoneBrowser {
       } else if (privacyPages.includes(name)) {
         PhonePrivacy({page:name,step:$guideStep,bottom:this.bottomInset,info:this.privacy,prefs:this.preferences,
           level:this.protectionLevel,editable:this.protectionEditable,rules:this.rulesFor === 'cookies' ? this.siteRules : [],
-          truncated:this.rulesTruncated,added:this.siteAdded,lockEnabled:this.privateLock,lockAvailable:this.screenLockAvailable,
+          added:this.siteAdded,lockEnabled:this.privateLock,lockAvailable:this.screenLockAvailable,
           lock:(on:boolean) => this.authenticatePrivate(on),
           improve:!!this.account.improve,canImprove:!!this.account.improveEditable,hasAccount:!!this.account.email,
           history:!!this.account.types.find((row:SyncTypeRow) => row.key === 'typedUrls')?.on,
@@ -7530,10 +7684,28 @@ struct PhoneBrowser {
           change:(data:string) => this.send('phonePreferences',data),cookieRule:(data:string) => this.send('siteSettings',data),
           open:(dest:string) => this.openPreference(dest),link:(url:string) => this.googleLink(url),
           protection:(level:number) => this.chooseProtection(level),back:() => this.navigateBack()})
-      } else if (name === '所有网站' || name === '网站详情') {
+      } else if (name === '缩放') {
+        PhoneZoomSites({items:this.siteZooms,bottom:this.bottomInset,open:() => this.openPreference('无障碍'),
+          reset:(host:string) => this.send('siteSettings',JSON.stringify({rulesFor:'zoom',resetZoom:host}))})
+      } else if (name === '所有网站' || name === '网站详情' || name === '已存储的数据') {
         PhoneSites({items:this.siteData,bottom:this.bottomInset,host:name === '网站详情' ? this.siteHost : '',
-          busy:this.readingSites,select:(host:string) => { this.siteHost = host; this.openPreference('网站详情'); },
-          clear:(host:string) => this.readSites(host),remove:(rule:SiteRule) => this.readSites(undefined,rule)})
+          storageOnly:name === '已存储的数据',busy:this.readingSites,select:(host:string) => { this.siteHost = host; this.openPreference('网站详情'); },
+          clear:(host:string) => this.readSites({clearHost:host}),
+          change:(rule:SiteRule,value:number,precise?:boolean) => this.readSites({
+            category:rule.category,remove:rule.primary,secondary:rule.secondary,ruleValue:value,precise:precise}),
+          resetHost:(host:string) => this.readSites({resetHost:host}),
+          resetZoom:(host:string) => this.readSites({resetZoom:host})})
+      } else if (name === '网站访问权限') {
+        PhonePageScroll({endInset:this.bottomInset}) {
+          Column() {
+            if (this.rulesFor === 'storageAccess') {
+              PreferenceHeading({ label: this.groupRules()[0]?.allowed ? '可以在您浏览以下网站时使用您的相关信息' : '已被禁止使用您在以下网站上的信息' })
+            }
+            PhoneRuleList({rules:this.groupRules(),inGroup:true,change:(rule:SiteRule,value:number) =>
+              this.send('siteSettings',JSON.stringify({rulesFor:rule.category,remove:rule.primary,
+                secondary:rule.secondary,ruleValue:value}))})
+          }.width('100%').padding({top:8,bottom:16})
+        }
       } else if (name === '网站设置' || name.startsWith('site/')) {
         this.sitePreferences(name.startsWith('site/') ? name.substring(5) : '')
       } else if (name === '搜索引擎') {
@@ -7541,7 +7713,7 @@ struct PhoneBrowser {
           Column() {
             this.engineChoices(() => this.engines.filter((item: SearchEngine) => !item.recent))
             if (this.engines.some((e: SearchEngine) => !!e.recent)) {
-              this.settingsGroup('最近用过的搜索引擎')
+              PreferenceHeading({ label: '最近用过的搜索引擎' })
               this.engineChoices(() => this.engines.filter((item: SearchEngine) => !!item.recent))
             }
           }.width('100%')
@@ -7559,13 +7731,15 @@ struct PhoneBrowser {
                 Text('找不到相关设置').fontSize(16).padding(24).fontColor(this.colors.subtle)
               }
             } else {
-            this.settingsGroup('我与 Google')
-            this.googleSettingsEntry(false)
-            this.googleSettingsEntry(true)
-            this.settingsGroup('基本')
-            this.preferencesList(() => this.largeScreen ? basicSettings.filter((name: string) => name !== '地址栏') : basicSettings, true)
-            this.settingsGroup('高级')
-            this.preferencesList(() => advancedSettings, true)
+              PreferenceHeading({ label: '我与 Google' })
+              PreferenceGroup() {
+                this.googleSettingsEntry(false)
+                this.googleSettingsEntry(true)
+              }
+              PreferenceHeading({ label: '基本' })
+              this.preferencesList(() => this.largeScreen ? basicSettings.filter((name: string) => name !== '地址栏') : basicSettings, true)
+              PreferenceHeading({ label: '高级' })
+              this.preferencesList(() => advancedSettings, true)
             }
           }.width('100%').padding({ bottom: 16 })
         }
@@ -8291,13 +8465,43 @@ struct PhoneBrowser {
   }
 
   @Builder
+  quietRequest(request: SiteDialogModel) {
+    Column() {
+      PhoneMessageBanner({messageKey:'permission-' + request.id,timeoutMs:this.topMessageTimeout(10000),
+        dismiss:() => this.finishSiteDialog(request.id, 'dismiss')}) {
+        Row({space:12}) {
+          Column({space:3}) {
+            Text(request.title).width('100%').fontSize(15).fontWeight(FontWeight.Medium)
+              .fontColor(this.colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+            Text(request.body).width('100%').fontSize(14).fontColor(this.colors.subtle).maxLines(2)
+          }.layoutWeight(1)
+          Button('查看').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
+            .onClick(() => {
+              if (this.sitePromptId !== request.id || this.siteDialogQueue[0]?.id !== request.id) { return; }
+              this.quietPermission = undefined;
+              this.sitePromptId = 0;
+              this.siteDialogQueue[0].quiet = false;
+              this.showNextSiteDialog();
+            })
+        }.width('100%').padding(16).borderRadius(20).backgroundColor(this.colors.module)
+          .shadow(ShadowStyle.OUTER_DEFAULT_SM)
+      }
+    }.topMessageBounds().align(Alignment.Top)
+  }
+
+  @Builder
   browserContent() {
     Stack({ alignContent: Alignment.Top }) {
       Stack({ alignContent: Alignment.Top }) {
       Navigation(this.menuNav) { this.browserScene() }
         .mode(NavigationMode.Stack).hideTitleBar(true).hideToolBar(true)
         .navDestination(this.menuDestination).width('100%').height('100%')
-      if (this.passwordNotice && this.passwordNotice.tab === this.activeId && !this.privateMode &&
+      if (this.quietPermission && this.quietPermission.tab === this.activeId && !this.privateMode &&
+          !this.library && !this.tabSheet && !this.editing && !this.menuOpen && !this.pageFullscreen) {
+        ForEach([this.quietPermission], (request:SiteDialogModel) => {
+          this.quietRequest(request)
+        }, (request:SiteDialogModel) => String(request.id))
+      } else if (this.passwordNotice && this.passwordNotice.tab === this.activeId && !this.privateMode &&
           !this.library && !this.tabSheet && !this.editing && !this.menuOpen && !this.pageFullscreen) {
         ForEach([this.passwordNotice], (offer: SiteDialogModel) => {
           this.passwordBanner(offer)
