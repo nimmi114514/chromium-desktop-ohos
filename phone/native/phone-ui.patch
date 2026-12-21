@@ -544,7 +544,7 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +315,5202 @@
+@@ -55,6 +315,5212 @@
  }
  }
 
@@ -1754,6 +1754,16 @@
 +      !contents->GetUserAgentOverride().ua_metadata_override->mobile);
 +  SetPhoneFullscreenState(contents, contents->IsFullscreen(), state);
 +  state.Set("webDocument", contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
++  // A committed tab can continue while subresources are still loading.
++  // Never offer a pending address, a restored placeholder or a recovery tab.
++  const GURL& committed = contents->GetLastCommittedURL();
++  state.Set("continuableDocument",
++            committed.SchemeIsHTTPOrHTTPS() && committed == contents->GetVisibleURL() &&
++            !committed.has_username() && !committed.has_password() &&
++            !contents->GetBrowserContext()->IsOffTheRecord() &&
++            !contents->GetController().IsInitialNavigation() &&
++            !contents->GetPrimaryMainFrame()->IsErrorDocument() &&
++            !IsPhonePasskeyRecoveryTab(contents));
 +  const auto* entry = pending ? pending : contents->GetController().GetLastCommittedEntry();
 +  if (entry && !entry->IsInitialEntry())
 +    state.Set("showStartPage", PhoneStartPage(entry->GetVirtualURL()) || PhoneStartPage(entry->GetURL()));
@@ -5747,7 +5757,7 @@
  // static
  ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
    static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +5559,34 @@
+@@ -103,12 +5569,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {

@@ -32,7 +32,7 @@ export class WebAbilityStage extends AbilityStage {
   }
 
   onAcceptWant(want: Want): string {
-    LogUtil.info(TAG, '[ohoswindow] in WebAbilityStage onAcceptWant, want is ' + JSON.stringify(want));
+    LogUtil.info(TAG, '[ohoswindow] in WebAbilityStage onAcceptWant');
     let instanceKey = want.parameters?.instanceKey;
     if (instanceKey) {
       return instanceKey.toString();

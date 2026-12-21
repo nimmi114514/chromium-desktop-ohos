@@ -74,6 +74,9 @@ def stage_shared_sources(project):
     for path in ('adapter/DisplayAdapter.ets', 'utils/CmdArgsHelper.ets'):
         source = Path('web_engine/src/main/ets') / path
         copy(ROOT / source, project / source)
+    for source in (Path('chromium/src/main/ets/entryability/ContinuationAbility.ets'),
+                   Path('web_engine/src/main/ets/application/WebAbilityStage.ets')):
+        copy(ROOT / source, project / source)
     # git archive brings the base commit's Hvigor settings, not the current ones.
     copy(PHONE / 'hvigor-config.json5', project / 'hvigor/hvigor-config.json5')
     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1',

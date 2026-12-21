@@ -1,3 +1,4 @@
+import { continuationPage, setContinuationUrl } from '../entryability/ContinuationAbility';
 import { phoneHaptic } from './PhoneHaptics';
 import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
   WallpaperColors, WallpaperPalette, WallpaperRequest } from './PhoneThemeColors';
@@ -253,6 +254,7 @@ interface BrowserState extends PhoneSiteDetails {
   restorePreviewKey?: string;
   previewReady?: boolean;
   webDocument?: boolean;
+  continuableDocument?: boolean;
   loadProgress?: number;
   leavePhoneWindow?: boolean;
   hapticTab?: number;
@@ -568,8 +570,8 @@ struct PhoneBrowser {
   @State pageBookmarkId: string = '';
   private bookmarkRequest: number = 0;
   private bookmarkPage: string = '';
-  @State regularWebDocument: boolean = false;
-  @State pdfPreview: string = '';
+  @State @Watch('updateContinuation') regularWebDocument: boolean = false;
+  @State @Watch('updateContinuation') pdfPreview: string = '';
   @State topInset: number = 0;
   @State bottomInset: number = 0;
   @State largeScreen: boolean = false;
@@ -821,6 +823,7 @@ struct PhoneBrowser {
   @State downloadDetail: string = '';
   private transferTask?: PhoneDownloadTask;
   private pageActionExpiry: number = -1;
+  @StorageLink('phoneContinuationUrl') @Watch('receiveContinuation') continuationUrl: string = '';
   @StorageLink('phoneOpenDownloads') @Watch('openDownloadNotification') openDownloadsRequested: boolean = false;
   @State downloadId: string = '';
   @State bookmarkSheet: boolean = false;
@@ -854,6 +857,8 @@ struct PhoneBrowser {
   private nextPrivateId: number = 1;
   private activePrivate: number = -1;
   private regularState?: BrowserState;
+  private continuationTarget: number = -1;
+  private continuationTimer: number = -1;
   private cableAnnounced: boolean = false;
   private requestedRegular: boolean = false;
   private searchTemplate: string = '';
@@ -1184,6 +1189,12 @@ struct PhoneBrowser {
         // Do not replay an expired preview when returning from private mode.
         const regular = this.regularState;
         if (regular && regular.tabs[regular.active]?.id === state.navigationTab) {
+          // Progress messages lack an address. They can invalidate the offer,
+          // but only a full tab snapshot can establish a new committed URL.
+          if (regular.continuableDocument && !state.continuableDocument) {
+            regular.continuableDocument = false;
+            this.updateContinuation();
+          }
           regular.desktopSite = state.desktopSite;
           regular.restorePreviewKey = state.restorePreviewKey;
           regular.startupContentReady = state.startupContentReady;
@@ -1526,6 +1537,7 @@ struct PhoneBrowser {
       }
       this.flushHomeAction();
       this.openDownloadNotification();
+      this.receiveContinuation();
       if (!this.requestedRegular && !state.regularModelReady) {
         this.requestedRegular = true;
         this.send('resumeRegular', AppStorage.get<boolean>('phoneRecoverAfterCrash') ? 'recover' : '-1');
@@ -1574,6 +1586,7 @@ struct PhoneBrowser {
     }
     const tab = state.tabs[state.active];
     if (!tab) {
+      this.updateContinuation();
       return;
     }
     if (this.emptyRegularHub) {
@@ -1600,6 +1613,7 @@ struct PhoneBrowser {
     this.back = state.back;
     this.forward = state.forward;
     this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
+    this.updateContinuation();
     if (activated && this.nativeScene() === '最近打开的标签页') { this.loadRecentTabs(); }
     if (activated && this.nativeScene() === 'history' && this.visitedManagers.has(tab.id)) { ++this.libraryChange; }
     this.updateNativeTabs();
@@ -2156,7 +2170,47 @@ struct PhoneBrowser {
     this.privacyProtected = false;
   }
 
+  private updateContinuation(): void {
+    if (!this.widget) { return; }
+    // The regular tab grid still has an active tab. Merely showing it must
+    // not tear down discovery and force the other device to rediscover us.
+    const regular = this.regularState;
+    const tab = regular?.tabs[regular.active];
+    const visible = this.pageVisible && !this.vaultRequest && !this.privateMode && !this.hubPrivate &&
+      !this.awaitingRestore && !this.library && !this.editing && !this.signinStage && !this.signinSheet;
+    const current = tab && tab.id === this.activeId && tab.url === this.currentUrl;
+    if (this.continuationTarget >= 0) {
+      const target = regular?.tabs.find((item: PhoneTab) => item.id === this.continuationTarget);
+      if (visible && target && (!current || tab?.id !== target.id ||
+          (!regular?.continuableDocument && regular?.loading && !regular?.pdfPreview))) {
+        // Never send a grid card's URL. It only determines whether an
+        // existing offer may survive the wait for the active tab.
+        setContinuationUrl(this.widget, '', !!continuationPage(target.url));
+        return;
+      }
+      clearTimeout(this.continuationTimer);
+      this.continuationTarget = -1;
+      if (!target || target.id !== tab?.id) {
+        setContinuationUrl(this.widget, '');
+        return;
+      }
+    }
+    setContinuationUrl(this.widget, visible && current && tab && regular?.continuableDocument &&
+      !this.showStartPage && !this.pdfPreview && this.regularWebDocument ? tab.url : '');
+  }
+
+  private receiveContinuation(): void {
+    if (!this.continuationUrl || !this.pageVisible || this.awaitingRestore || this.vaultRequest) { return; }
+    const page = this.continuationUrl;
+    this.continuationUrl = '';
+    // Preserve every private tab, including a locked session, and bring the
+    // regular model forward before sending the new-tab command.
+    this.changeModel(false, 'page');
+    this.action('new', page);
+  }
+
   private async syncBarColors(): Promise<void> {
+    this.updateContinuation();
     this.syncTheme();
     this.syncToolbarInset();
     const ui = this.getUIContext();
@@ -2196,6 +2250,7 @@ struct PhoneBrowser {
       return;
     }
     this.transferTask?.foreground();
+    this.receiveContinuation();
     this.openDownloadNotification();
     this.requestDiscover();
     this.requestProviderLogo();
@@ -2249,6 +2304,7 @@ struct PhoneBrowser {
     if (!this.privateMode && !this.showStartPage && !this.tabSheet && this.activeId >= 0) { this.send('overview', String(this.activeId)); }
     this.scheduledPreview = '';
     this.pageVisible = false;
+    this.updateContinuation();
     this.onKeyboardDidHide();
     this.clearPrivateSelection();
     this.dismissSiteDialogs(true);
@@ -2267,6 +2323,8 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    this.pageVisible = false;
+    this.updateContinuation();
     this.logoProgress.cancel();
     this.releaseWindowPrivacy();
     this.transferTask?.dispose();
@@ -2306,6 +2364,16 @@ struct PhoneBrowser {
   }
 
   private send(action: string, value: string = ''): void {
+    if (action === 'select' && !this.privateMode) {
+      clearTimeout(this.continuationTimer);
+      this.continuationTarget = Number(value);
+      // Withdraw after a stalled switch. Keep checking the target ID so
+      // a delayed update from the previous tab cannot offer it again.
+      this.continuationTimer = setTimeout(() => {
+        setContinuationUrl(this.widget, '');
+      }, 1000);
+      this.updateContinuation();
+    }
     this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {
       url: value, user_data: this.widget.toString() + '/' + action,
       is_sync: false, is_webapp: false

@@ -2,10 +2,10 @@ import { consumeVaultRequest } from '../pages/PhoneVault';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import Want from '@ohos.app.ability.Want';
-import { WebAbility } from 'web_engine';
+import { ContinuationAbility } from './ContinuationAbility';
 import { CommandType, ConfigData } from 'web_engine/src/main/ets/common/Constants';
 
-export default class EntryAbility extends WebAbility {
+export default class EntryAbility extends ContinuationAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     const token = want.parameters?.phoneVaultNonce;
     const request = consumeVaultRequest(this.context.cacheDir, typeof token === 'string' ? token : '');
@@ -36,8 +36,16 @@ export default class EntryAbility extends WebAbility {
     if (config.colorMode !== undefined) { AppStorage.setOrCreate('phoneEffectiveColorMode', config.colorMode); }
   }
 
+  protected openContinuation(page: string): void {
+    AppStorage.setOrCreate('phoneContinuationUrl', page);
+  }
+
   protected handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     if (AppStorage.get<string>('phoneVaultRequest')) { return; }
+    if (launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION) {
+      super.handleNewWant(want, launchParam);
+      return;
+    }
     if (want.parameters?.phoneDownloads === true) {
       AppStorage.setOrCreate('phoneOpenDownloads', true);
       return;

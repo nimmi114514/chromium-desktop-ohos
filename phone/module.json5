@@ -27,6 +27,9 @@
     "pages": "$profile:main_pages",
     "abilities": [{
       "name": "EntryAbility",
+      "continuable": true,
+      "continueType": ["ChromiumBrowser"],
+      "continueBundleName": ["com.example.ohos.chromium"],
       "srcEntry": "./ets/entryability/EntryAbility.ets",
       "label": "$string:phone_app_name",
       "icon": "$media:phone_launcher",

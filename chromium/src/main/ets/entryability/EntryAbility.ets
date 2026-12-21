@@ -32,14 +32,21 @@ import Want from '@ohos.app.ability.Want';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import { Configuration } from '@ohos.app.ability.Configuration';
 
-import { WebAbility } from 'web_engine';
+import { ContinuationAbility, setContinuationUrl } from './ContinuationAbility';
+import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
 
-export default class EntryAbility extends WebAbility {
+let continuationBound = false;
+
+export default class EntryAbility extends ContinuationAbility {
   onConfigurationUpdate(config: Configuration) {
     super.onConfigurationUpdate(config);
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam) {
+    if (!continuationBound) {
+      JsBindingUtils.bindFunction('AppWindow.SetContinuationUrl', setContinuationUrl);
+      continuationBound = true;
+    }
     super.onCreate(want, launchParam);
   }
 

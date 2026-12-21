@@ -24,6 +24,9 @@
     "abilities": [
       {
         "name": "EntryAbility",
+        "continuable": true,
+        "continueType": ["ChromiumBrowser"],
+        "continueBundleName": ["com.example.ohos.chromium.phone"],
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
         "icon": "$media:app_icon",
