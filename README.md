@@ -7,6 +7,13 @@
 | **桌面版**         | 平板、2in1 | Chromium 158.0.8116.0 桌面浏览器，支持多窗口                 |
 | **手机版（预览）** | 手机       | ArkUI 原生手机界面，使用 Chromium 158 内核 |
 
+## 下载与安装
+
+**安装前需要自行签名。** 请选择以下任一方式。
+
+- **第三方侧载工具**　从 [GitHub Releases](https://github.com/nimmi114514/chromium-desktop-ohos/releases) 下载对应的 `Chromium_desktop_unsigned.hap` 或 `Chromium_phone_unsigned.hap`，使用支持鸿蒙 HAP 签名的侧载工具签名并安装。
+- **DevEco Studio**　按照[桌面版构建与安装流程](#快速构建与安装桌面版)或[手机版构建与签名指南](phone/docs/build.md)配置签名、打包并安装。
+
 ## 仓库架构与前置依赖
 
 本仓库仅包含应用壳与打包工程，**无法单独编译出完整浏览器**。构建前需先在配套内核仓库编译原生库与运行资源：

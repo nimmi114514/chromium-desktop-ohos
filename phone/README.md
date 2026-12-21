@@ -13,9 +13,9 @@
 
 ## 下载与安装
 
-在 [GitHub Releases](https://github.com/nimmi114514/chromium-desktop-ohos/releases) 中选择文件名带有 `Chromium_phone` 的 HAP。开发版本可能领先于发行版。
+从 [GitHub Releases](https://github.com/nimmi114514/chromium-desktop-ohos/releases) 下载 `Chromium_phone_unsigned.hap` 后，**需要自行签名才能安装**。开发版本可能领先于发行版。
 
-- **首次安装**　下载 `Chromium_phone_unsigned.hap` 后，需使用手机版包名签名才能安装。请核对[签名所需权限](docs/build.md#签名与安装)。
+- **首次安装**　可使用第三方侧载工具为手机版 HAP 签名并安装，或按照[构建指南](docs/build.md)使用 DevEco Studio 配置签名、打包并安装。两种方式都请核对[签名所需权限](docs/build.md#签名与安装)。
 - **覆盖升级**　沿用与已安装版本兼容的签名。手机版和桌面版包名不同，可以分别安装，不能相互覆盖。
 
 ## 主要功能
