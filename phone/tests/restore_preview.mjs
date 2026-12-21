@@ -64,3 +64,23 @@ test('a late progress event cannot extend the preview or undo dismissal', t => {
   page.updateNavigation(request);
   assert.equal(page.restoringWebPage, false);
 });
+
+test('only abnormal exits request a dormant tab restore, before the native browser starts', async () => {
+  const entry = readFileSync(new URL('../ets/EntryAbility.ets', import.meta.url), 'utf8');
+  const method = entry.slice(entry.indexOf('  onCreate('), entry.indexOf('\n  }') + 4);
+  const code = stripTypeScriptTypes(
+      'export function launch(AbilityConstant, launchParam) {\n' +
+      'const flags = new Map(); const AppStorage = {setOrCreate:(k,v) => flags.set(k,v)};\n' +
+      'const consumeVaultRequest = () => "";\n' +
+      'let recovery;\n' +
+      'class Parent {context = {}; setWindowTitle() {} onCreate() {recovery = flags.get("phoneRecoverAfterCrash");}}\n' +
+      'class Entry extends Parent {\n' + method + '\n}\n' +
+      'new Entry().onCreate({}, launchParam); return recovery; }');
+  const { launch } = await import('data:text/javascript,' + encodeURIComponent(code));
+  const LastExitReason = {NORMAL: 0, CPP_CRASH: 3, JS_ERROR: 4, APP_FREEZE: 5, RESOURCE_CONTROL: 6};
+  for (const [key, reason] of Object.entries(LastExitReason)) {
+    assert.equal(launch({LastExitReason}, {lastExitReason: reason}),
+        ['CPP_CRASH', 'JS_ERROR', 'APP_FREEZE'].includes(key), key);
+  }
+  assert.equal(launch({LastExitReason}, {}), false);
+});

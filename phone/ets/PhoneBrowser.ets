@@ -29,7 +29,7 @@ import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlph
 import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
 import { display, ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
-import { PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring } from './PhoneMotion';
+import { PhoneForegroundTab, PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring } from './PhoneMotion';
 import { image } from '@kit.ImageKit';
 import { systemShare } from '@kit.ShareKit';
 import defaultAppMgr from '@ohos.bundle.defaultAppManager';
@@ -42,6 +42,7 @@ import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackba
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
 import { PhoneDownloadTask } from './PhoneDownloadTask';
+import { PhonePdf } from './PhonePdf';
 import { PhoneDownloadFeedback, PhoneDownloads } from './PhoneDownloads';
 import { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
 import { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
@@ -243,6 +244,7 @@ interface BrowserState extends PhoneSiteDetails {
   backgroundTabFrom?: number;
   signinWebTab?: number;
   navigationTab?: number;
+  pdfPreview?: string;
   fullscreenTab?: number;
   pageFullscreen?: boolean;
   fullscreenOrigin?: string;
@@ -567,6 +569,7 @@ struct PhoneBrowser {
   private bookmarkRequest: number = 0;
   private bookmarkPage: string = '';
   @State regularWebDocument: boolean = false;
+  @State pdfPreview: string = '';
   @State topInset: number = 0;
   @State bottomInset: number = 0;
   @State largeScreen: boolean = false;
@@ -904,6 +907,8 @@ struct PhoneBrowser {
   private hubImageUrl: string = '';
   @State hubBounds: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
   @State flightPage: TabPageBounds = { x: 0, y: 0, width: 1, height: 1, bottomControls: 0 };
+  @State private openingTab?: TabPageBounds = undefined;
+  private openingSource: number = -1;
   @State hubFlying: boolean = false;
   @State hubOpacity: number = 1;
   @State hubCornerFraction: number = 0;
@@ -1523,7 +1528,7 @@ struct PhoneBrowser {
       this.openDownloadNotification();
       if (!this.requestedRegular && !state.regularModelReady) {
         this.requestedRegular = true;
-        this.send('resumeRegular', '-1');
+        this.send('resumeRegular', AppStorage.get<boolean>('phoneRecoverAfterCrash') ? 'recover' : '-1');
       }
     });
     // Paint the ArkUI home or welcome screen before attaching the native browser surface.
@@ -1540,6 +1545,7 @@ struct PhoneBrowser {
 
   private presentRegular(state: BrowserState): void {
     this.desktopSite = !!state.desktopSite;
+    this.pdfPreview = state.emptyOverview ? '' : state.pdfPreview || '';
     if (state.emptyOverview) {
       this.setPageFullscreen(false);
       this.updateRestorePreview('');
@@ -1848,6 +1854,10 @@ struct PhoneBrowser {
     if (this.windowWidth === width && this.windowHeight === height &&
         this.largeScreen === tablet && this.landscape === wide) { return; }
     // A tab flight's endpoints are no longer valid after a bounds change.
+    if (this.openingTab) {
+      this.selectNewTab();
+      this.openingTab = undefined;
+    }
     if (this.hubFlying) { this.resetTabMotion(); }
     this.windowWidth = width;
     this.windowHeight = height;
@@ -2203,6 +2213,7 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    this.openingTab = undefined;
     this.dismissPageAction();
     this.googleVerification.cancel();
     if (this.siteDialogQueue.some((p: SiteDialogModel) => p.id === this.sitePromptId && !!p.qrImage)) {
@@ -2799,6 +2810,7 @@ struct PhoneBrowser {
   }
 
   onBackPress(): boolean {
+    if (this.openingTab) { this.openingTab = undefined; return true; }
     if (this.vaultRequest) {
       if (!this.hideVisibleKeyboard()) { this.returnFromVault(); }
       return true;
@@ -3289,8 +3301,20 @@ struct PhoneBrowser {
     return $r('app.media.phone_share');
   }
 
+  private selectNewTab(): void {
+    if (!this.openingTab || this.openingSource !== this.activeId || this.tabSheet || this.library) { return; }
+    this.openingSource = -1;
+    this.switchMode(this.privateMode);
+  }
+
   private runShortcut(): void {
-    if (this.shortcutAction === '打开新的标签页') { this.switchMode(this.privateMode); }
+    if (this.shortcutAction === '打开新的标签页') {
+      if (this.openingTab) { return; }
+      const page = this.largeScreen ? undefined : this.pageBounds();
+      if (!page) { this.switchMode(this.privateMode); return; }
+      this.openingSource = this.activeId;
+      this.openingTab = page;
+    }
     else if (this.shortcutAction === '添加到书签') { this.action('bookmark'); }
     else if (this.shortcutAction === '翻译') { this.action('translate'); }
     else { this.sharePage(); }
@@ -8018,6 +8042,15 @@ struct PhoneBrowser {
         }, (tab: PhoneTab) => String(this.privateMode) + ':' + tab.id + ':' + tab.url)
         if (this.showStartPage) {
           if (this.privateMode) { this.privateStartPage() } else { this.startPage() }
+        } else if (this.pdfPreview && !this.privateMode && !this.signinStage && !this.nativeScene()) {
+          ForEach([this.pdfPreview], (source: string) => {
+            Column() {
+              PhonePdf({source:source, retry:() => this.action('reload')})
+            }.width('100%').height('100%').padding({
+              top: this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
+              bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0
+            })
+          }, (source: string) => this.activeId.toString() + ':' + source)
         } else if (this.restoringWebPage && !this.privateMode && !this.signinStage &&
             !this.pageFullscreen && !this.nativeScene()) {
           Column() {
@@ -8104,6 +8137,11 @@ struct PhoneBrowser {
             .style({ strokeWidth: 2 }).color(this.colors.accent).backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.None).accessibilityText('网页加载进度')
         }
+      }
+      if (this.openingTab) {
+        PhoneForegroundTab({ page:this.openingTab, surface:this.privateMode ? this.colors.ntp : this.ntpSurface(),
+          rtl:i18n.isRTL(i18n.System.getSystemLanguage()), ready:this.showStartPage,
+          select:() => this.selectNewTab(), finish:() => { this.openingTab = undefined; } })
       }
       }.width('100%').height('100%').backgroundColor(this.browserSurface()).enabled(this.navigationReady() || this.awaitingRestore && this.showStartPage)
         .hitTestBehavior(this.library || this.tabSheet ? HitTestMode.None : HitTestMode.Default)

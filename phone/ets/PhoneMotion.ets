@@ -1,3 +1,4 @@
+import { TabPageBounds } from './PhoneLayout';
 import { phoneHaptic } from './PhoneHaptics';
 import { FrameCallback, curves } from '@kit.ArkUI';
 
@@ -15,6 +16,93 @@ export class PhoneMotionFrame extends FrameCallback {
 // Use the settings stack spring for every app-authored transition. Drag
 // velocity still decides the destination, not the easing of the release.
 export const settingsPageSpring = curves.interpolatingSpring(0, 1, 342, 37);
+
+// Android 158 NewForegroundTabAnimationHostView expands a solid home surface,
+// selects the new tab under it, then fades the surface. Keep the live page
+// underneath until selection, including when its controls are docked below it.
+@Component
+export struct PhoneForegroundTab {
+  page: TabPageBounds = { x: 0, y: 0, width: 0, height: 0, bottomControls: 0 };
+  rtl: boolean = false;
+  surface: ResourceColor = Color.Transparent;
+  select: () => void = () => {};
+  finish: () => void = () => {};
+  @Prop @Watch('reveal') ready: boolean = false;
+  @State private expanded: boolean = false;
+  @State private alpha: number = 1;
+  private mounted: boolean = false;
+  private selected: boolean = false;
+  private timeout: number = -1;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    const ui = this.getUIContext();
+    // Lay out the small rectangle before starting the render-thread transform.
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      if (!this.mounted) { return; }
+      // interpolatingSpring ignores duration and settles long after the
+      // surface covers the page. 0.2 + 0.9 * progress reaches 1 at 8/9
+      // (about 205 ms with our settings spring). Allow two more frames for
+      // the bottom toolbar translation. Finish early if animations are off.
+      this.timeout = setTimeout(() => this.selectWhenCovered(), 240);
+      ui.animateTo({ curve: settingsPageSpring, onFinish: () => this.selectWhenCovered() },
+        () => { this.expanded = true; });
+    }));
+  }
+
+  private selectWhenCovered(): void {
+    if (!this.mounted || this.selected) { return; }
+    this.selected = true;
+    clearTimeout(this.timeout);
+    // A rejected tab request must never leave a blocking layer behind.
+    this.timeout = setTimeout(() => this.dismiss(), 1500);
+    this.select();
+    this.reveal();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    clearTimeout(this.timeout);
+  }
+
+  private dismiss(): void {
+    if (!this.mounted) { return; }
+    this.mounted = false;
+    clearTimeout(this.timeout);
+    this.finish();
+  }
+
+  private reveal(): void {
+    if (!this.mounted || !this.selected || !this.ready || !this.alpha) { return; }
+    this.getUIContext().animateTo({ curve: settingsPageSpring,
+      onFinish: () => this.dismiss() }, () => { this.alpha = 0; });
+  }
+
+  // NewTabAnimationUtils uses 20% -> 110%, with a square origin corner.
+  // Compensate for the transform so the initial visible radius is 10 vp.
+  private radius(): number {
+    return this.expanded ? 10 * 0.2 / (1.1 * 1.1) : 10 / 0.2;
+  }
+
+  build() {
+    Stack() {
+      Stack() {
+        Column().width('100%').height('100%').backgroundColor(this.surface)
+          .borderRadius({
+            topLeft: !this.rtl && !this.page.bottomControls ? 0 : this.radius(),
+            topRight: this.rtl && !this.page.bottomControls ? 0 : this.radius(),
+            bottomLeft: !this.rtl && this.page.bottomControls > 0 ? 0 : this.radius(),
+            bottomRight: this.rtl && this.page.bottomControls > 0 ? 0 : this.radius()
+          })
+          .scale({ x: this.expanded ? 1.1 : 0.2, y: this.expanded ? 1.1 : 0.2,
+            centerX: this.rtl ? '100%' : '0%', centerY: this.page.bottomControls > 0 ? '100%' : '0%' })
+          .translate({ y: this.expanded ? 0 : -this.page.bottomControls })
+      }.width(this.page.width).height(this.page.height + this.page.bottomControls)
+        .position({ x: this.page.x, y: this.page.y }).clip(true)
+    }.id('phoneForegroundTab').width('100%').height('100%').opacity(this.alpha)
+      .hitTestBehavior(this.alpha ? HitTestMode.Block : HitTestMode.None).accessibilityLevel('no-hide-descendants')
+  }
+}
 
 export function resistedDrag(distance: number, limit: number): number {
   return Math.sign(distance) * limit * (1 - Math.exp(-Math.abs(distance) / limit));

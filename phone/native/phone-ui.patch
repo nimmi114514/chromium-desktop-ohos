@@ -86,7 +86,7 @@
  }
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2181,11 +2181,17 @@
+@@ -2181,11 +2181,19 @@
      sources += [
        "ui/ohos/browser_exit_monitor_ohos.cc",
        "ui/ohos/execute_command_singleton.cc",
@@ -94,6 +94,8 @@
 +      "ui/ohos/phone_autofill_view.h",
 +      "ui/ohos/phone_passwords.cc",
 +      "ui/ohos/phone_passwords.h",
++      "ui/ohos/phone_pdf.cc",
++      "ui/ohos/phone_pdf.h",
        "ui/ohos/browser_list_observer_ohos.cc",
        "ui/ohos/browser_list_observer_ohos.h",
      ]
@@ -253,7 +255,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,258 @@
+@@ -2,17 +2,259 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -484,6 +486,7 @@
 +#include "base/strings/utf_string_conversions.h"
 +#include "chrome/browser/ui/ohos/phone_autofill_view.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "chrome/browser/ui/ohos/phone_pdf.h"
 +#include "chrome/browser/ui/ohos/phone_passwords.h"
 +#include "chrome/browser/ui/ohos/phone_passkey_policy.h"
 +#include "content/public/browser/phone_passkey_offer.h"
@@ -512,7 +515,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +268,28 @@
+@@ -27,10 +269,28 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -541,7 +544,7 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +314,5159 @@
+@@ -55,6 +315,5202 @@
  }
  }
 
@@ -1827,6 +1830,19 @@
 +    PublishNavigation();
 +    SchedulePhoneNavigationSave(web_contents());
 +  }
++  void DidFinishNavigation(content::NavigationHandle* handle) override {
++    if (!handle->IsInPrimaryMainFrame() || snapshot_pending_)
++      return;
++    // Loading progress does not carry the sanitized visible URL or history
++    // buttons. BFCache restores and same-document traversals can skip the
++    // desktop toolbar invalidation entirely. Read the final visible entry
++    // after the commit (or pending-entry cancellation) has settled.
++    snapshot_pending_ = true;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&PhonePageColors::PublishCommittedTab,
++                                  weak_.GetWeakPtr()));
++  }
++
 +  void NavigationEntriesDeleted() override { SchedulePhoneNavigationSave(web_contents()); }
 +  void DidToggleFullscreenModeForTab(bool entered, bool) override {
 +    EndPull(false);
@@ -1856,6 +1872,16 @@
 +  }
 +
 + private:
++  void PublishCommittedTab() {
++    snapshot_pending_ = false;
++    if (!web_contents() || web_contents()->IsBeingDestroyed())
++      return;
++    auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
++    auto* window = tab && tab->IsActivated() ? tab->GetBrowserWindowInterface() : nullptr;
++    if (window && !window->IsDeleteScheduled())
++      PublishPhoneTabs(window);
++  }
++
 +  void PublishNavigation() {
 +    if (web_contents()->GetVisibility() != content::Visibility::VISIBLE)
 +      return;
@@ -1882,6 +1908,8 @@
 +  int pull_distance_ = 0;
 +  const int widget_;
 +  const int tab_id_;
++  bool snapshot_pending_ = false;
++  base::WeakPtrFactory<PhonePageColors> weak_{this};
 +};
 +
 +void PreparePhoneVault(
@@ -3385,7 +3413,10 @@
 +  std::u16string title;
 +};
 +
-+bool RestorePhoneTabs(base::WeakPtr<BrowserWindowInterface> window, std::string_view bytes, int preferred_handle) {
++bool RestorePhoneTabs(base::WeakPtr<BrowserWindowInterface> window,
++                      std::string_view bytes,
++                      int preferred_handle,
++                      bool recover_after_crash = false) {
 +  if (!window || bytes.empty()) return false;
 +  auto it = base::PickleIterator::WithData(base::as_byte_span(bytes));
 +  int version, count, selected;
@@ -3456,7 +3487,15 @@
 +  }
 +  // Select the saved tab before removing the placeholder. Otherwise closing
 +  // the active placeholder first can start loading an unrelated background tab.
-+  if (replace_blank) {
++  // On abnormal exit leave the startup page in front. AddRestoredTab
++  // keeps every saved history stack dormant until its tab is selected.
++  // An explicit external launch keeps its own foreground URL as usual.
++  if (replace_blank && recover_after_crash) {
++    if (!PhoneStartPage(startup->GetVisibleURL())) {
++      startup->GetController().LoadURL(GURL("about:blank#newtab"),
++          content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, {});
++    }
++  } else if (replace_blank) {
 +    tabs->ActivateTabAt(tabs->GetIndexOfWebContents(restored[selected]));
 +    CloseWebContents(window.get(), startup, false);
 +    restored[selected]->GetController().LoadIfNecessary();
@@ -3593,7 +3632,9 @@
 +      }, browser->GetWeakPtr(), account, error));
 +}
 +
-+void MaybeResumePhoneWindow(BrowserWindowInterface* browser, int preferred_handle) {
++void MaybeResumePhoneWindow(BrowserWindowInterface* browser,
++                            int preferred_handle,
++                            bool recover_after_crash) {
 +  static const char requested = 0;
 +  auto* profile = browser->GetProfile();
 +  if (profile->IsOffTheRecord() || profile->GetUserData(&requested)) return;
@@ -3604,13 +3645,14 @@
 +        std::string state;
 +        if (!base::ReadFileToStringWithMaxSize(file, &state, kPhoneSessionLimit)) state.clear();
 +        return state;
-+      }, PhoneSessionFile(profile)), base::BindOnce([](base::WeakPtr<BrowserWindowInterface> window, int preferred, std::string bytes) {
++      }, PhoneSessionFile(profile)), base::BindOnce([](base::WeakPtr<BrowserWindowInterface> window,
++            int preferred, bool recover, std::string bytes) {
 +        if (!window) return;
-+        if (!bytes.empty() && !RestorePhoneTabs(window, bytes, preferred))
++        if (!bytes.empty() && !RestorePhoneTabs(window, bytes, preferred, recover))
 +          LOG(WARNING) << "Could not restore the regular phone tab session";
 +        window->GetProfile()->SetUserData(&kPhoneRegularModelReady, std::make_unique<PhoneRegularSession>(window.get()));
 +        PublishPhoneTabs(window.get());
-+      }, browser->GetWeakPtr(), preferred_handle));
++      }, browser->GetWeakPtr(), preferred_handle, recover_after_crash));
 +}
 +
 +void SuspendPrivateTabs(BrowserWindowInterface* browser) {
@@ -4433,8 +4475,9 @@
 +  }
 +  if (action == "writeHub") { WritePhoneHub(browser, value); return; }
 +  if (action == "resumeRegular") {
-+    int preferred;
-+    if (base::StringToInt(value, &preferred)) MaybeResumePhoneWindow(browser, preferred);
++    int preferred = -1;
++    if (value == "recover" || base::StringToInt(value, &preferred))
++      MaybeResumePhoneWindow(browser, preferred, value == "recover");
 +    return;
 +  }
 +  if (action == "readHub") {
@@ -5673,6 +5716,9 @@
 +      tabs->GetTabAtIndex(tabs->active_index())->GetHandle().raw_value()));
 +  state.Set("pageColor", PhonePageBackground(active));
 +  SetPhoneNavigationState(active, state);
++  // Do not display an old document under the origin of a new pending URL.
++  if (active->GetVisibleURL().EqualsIgnoringRef(active->GetLastCommittedURL()))
++    state.Set("pdfPreview", phone_pdf::State(active));
 +  state.Set("privateProfile", browser->GetProfile()->IsOffTheRecord());
 +  state.Set("regularModelReady", browser->GetProfile()->GetUserData(&kPhoneRegularModelReady) != nullptr);
 +  int visible_active = -1;
@@ -5701,7 +5747,7 @@
  // static
  ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
    static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +5515,34 @@
+@@ -103,12 +5559,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -15037,3 +15083,34 @@
                 WebsiteSettingsRegistry::PLATFORM_IOS,
             ContentSettingsInfo::INHERIT_IN_INCOGNITO,
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_AND_INSECURE_ORIGINS);
+--- a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
++++ b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
+@@ -8,6 +8,8 @@
+ #include <utility>
+
+ #include "base/byte_size.h"
++#include "base/command_line.h"
++#include "chrome/browser/ui/ohos/phone_pdf.h"
+ #include "base/containers/span.h"
+ #include "base/functional/bind.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -162,6 +164,19 @@
+   const bool embedded =
+       request_destination_ != network::mojom::RequestDestination::kDocument;
+
++  // Never start a desktop PDF extension in the phone's shared renderer.
++  // Respect attachment responses and handle inline PDFs by MIME, not suffix.
++  if (response_head->mime_type == pdf::kPDFMimeType &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    if (web_contents->IsPrerenderedFrame(frame_tree_node_id_)) {
++      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT);
++      return;
++    }
++    chrome::phone_pdf::Intercept(web_contents, navigation_id_, embedded,
++                                 response_head, delegate_);
++    return;
++  }
++
+   std::string extension_id;
+   if (response_head->mime_type == pdf::kPDFMimeType) {
+     // A generic MIME handler extension called

@@ -10,6 +10,11 @@ export default class EntryAbility extends WebAbility {
     const token = want.parameters?.phoneVaultNonce;
     const request = consumeVaultRequest(this.context.cacheDir, typeof token === 'string' ? token : '');
     AppStorage.setOrCreate('phoneVaultRequest', request);
+    // A swipe away, upgrade or memory reclamation still restores the active
+    // tab normally. After a crash keep the saved tabs dormant for this launch.
+    const exit = launchParam.lastExitReason;
+    AppStorage.setOrCreate('phoneRecoverAfterCrash', exit === AbilityConstant.LastExitReason.CPP_CRASH ||
+      exit === AbilityConstant.LastExitReason.JS_ERROR || exit === AbilityConstant.LastExitReason.APP_FREEZE);
     super.onCreate(want, launchParam);
     // Reset a mission label retained from a previous version after an upgrade.
     super.setWindowTitle('Chromium');

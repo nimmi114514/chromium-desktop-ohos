@@ -199,6 +199,7 @@ def main():
                        ('ets/PhoneSync.ets', 'chromium/src/main/ets/pages/PhoneSync.ets'),
                        ('ets/PhoneVault.ets', 'chromium/src/main/ets/pages/PhoneVault.ets'),
                        ('ets/PhoneSiteSettings.ets', 'chromium/src/main/ets/pages/PhoneSiteSettings.ets'),
+                       ('ets/PhonePdf.ets', 'chromium/src/main/ets/pages/PhonePdf.ets'),
                        ('ets/PhonePrivacy.ets', 'chromium/src/main/ets/pages/PhonePrivacy.ets'),
                        ('ets/PhoneOmnibox.ets', 'chromium/src/main/ets/pages/PhoneOmnibox.ets'),
                        ('ets/PhoneTabStrip.ets', 'chromium/src/main/ets/pages/PhoneTabStrip.ets'),
