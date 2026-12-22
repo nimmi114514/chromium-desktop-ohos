@@ -234,7 +234,7 @@ export struct PhoneSiteCategory {
           }
           if (this.item.key === 'notifications') {
             PreferenceRow({label:'系统通知设置',open:() => this.notifications()})
-          } else if (['location','microphone','camera','bluetooth','scanning'].includes(this.item.key)) {
+          } else if (['location','microphone','camera','bluetooth','scanning','clipboard'].includes(this.item.key)) {
             PreferenceRow({label:'系统权限设置',open:() => this.permissions()})
           }
           if (this.item.canAdd) { this.exception() }

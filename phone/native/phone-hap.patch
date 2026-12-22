@@ -477,13 +477,20 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
    descriptions: Array<string>,
 --- a/web_engine/src/main/ets/adapter/PermissionManagerAdapter.ets
 +++ b/web_engine/src/main/ets/adapter/PermissionManagerAdapter.ets
-@@ -75,7 +75,7 @@
-       'ohos.permission.CAMERA',
-     ]],
-     ['pasteboard', [
--      'ohos.permission.READ_PASTEBOARD'
-+      'ohos.permission.SECURE_PASTE'
-     ]],
-     ['bluetooth', [
-       'ohos.permission.ACCESS_BLUETOOTH',
-diff --git a/web_engine/src/main/ets/adapter/DisplayAdapter.ets b/web_engine/src/main/ets/adapter/DisplayAdapter.ets
+@@ -32,3 +32,4 @@
+ import { Permissions } from '@ohos.abilityAccessCtrl';
++import { canPaste, CLIPBOARD_BLOCKED_EVENT } from '../utils/PhoneClipboard';
+ import { BusinessError } from '@ohos.base';
+ import bundleManager from '@ohos.bundle.bundleManager';
+@@ -152,5 +153,11 @@
+   @LogMethod
+   async checkPermissions(permissionType: string, callback: (granted: boolean) => void): Promise<void> {
++    if (permissionType === 'pasteboard') {
++      const allowed = canPaste(this.ctxAdapter.getContext());
++      callback(allowed);
++      if (!allowed) { this.ctxAdapter.getActiveContext()?.eventHub.emit(CLIPBOARD_BLOCKED_EVENT); }
++      return;
++    }
+     const permissions = this.needPermissions.get(permissionType) as Array<Permissions>;
+     if (!permissions) {
+       LogUtil.error(TAG, 'unsupported permission:' + permissionType);

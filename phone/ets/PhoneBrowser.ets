@@ -27,6 +27,7 @@ import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlph
   SELECTION_MENU_GAP, SelectionMenuPlacement, selectionMenuPlacement, showStrip, splitSettings, sameTabBounds,
   TabBounds, tabColumns, tabletDisplay, TabPageBounds, tabPageBounds, tabTargetVisible,
   TabletToolbar, tabletToolbar, tabletLocation, twoColumnFeed } from './PhoneLayout';
+import { CLIPBOARD_BLOCKED_EVENT, requestClipboardRead, ClipboardSuggestion } from 'web_engine/src/main/ets/utils/PhoneClipboard';
 import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
 import { display, ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
@@ -961,6 +962,7 @@ struct PhoneBrowser {
     }
     this.updateWindowPrivacy();
     this.getUIContext().getHostContext()?.eventHub.on(PHONE_NOTICE_EVENT, this.showNotice);
+    this.getUIContext().getHostContext()?.eventHub.on(CLIPBOARD_BLOCKED_EVENT, this.clipboardBlocked);
     const context = this.getUIContext().getHostContext();
     if (context) {
       this.previewCache = new PhoneTabPreviews(context.cacheDir, (key: string, preview?: SavedTabPreview) => {
@@ -1595,6 +1597,7 @@ struct PhoneBrowser {
       this.keepHubOnUndo = false;
     }
     const activated = this.activeId !== tab.id || this.currentUrl !== tab.url;
+    if (activated) { this.clipboardNoticeShown = false; }
     this.tabs = state.tabs;
     if (this.groupId && !this.hubTabs().some((t: PhoneTab) => t.group === this.groupId)) { this.groupId = ''; }
     if (this.activeId !== tab.id || this.currentUrl && this.currentUrl !== tab.url) {
@@ -2338,6 +2341,7 @@ struct PhoneBrowser {
     ++this.authEpoch;
     this.cancelDiscover();
     this.getUIContext().getHostContext()?.eventHub.off(PHONE_NOTICE_EVENT, this.showNotice);
+    this.getUIContext().getHostContext()?.eventHub.off(CLIPBOARD_BLOCKED_EVENT, this.clipboardBlocked);
     this.clearSnackbars();
     clearTimeout(this.bookmarkTimer);
     clearTimeout(this.previewTimer);
@@ -2487,6 +2491,19 @@ struct PhoneBrowser {
     }
     if (!text) { this.suggestions = []; }
     this.send(text ? 'suggest' : 'suggestFocus', text);
+  }
+
+  private useClipboard(item: ClipboardSuggestion): void {
+    if (!this.editing || this.address || this.searchImage || this.awaitingRestore ||
+        !this.pageVisible || this.privateMode || this.library || this.tabSheet) { return; }
+    if (item.link) {
+      this.action('open', item.text);
+    } else {
+      // Use the existing current-tab search path. Never feed clipboard text
+      // to the autocomplete service or interpret it as a browser command.
+      const request: HomeSearchRequest = { tab: this.activeId, provider: this.selectedEngineId, query: item.text };
+      if (this.canSearchHome(request)) { this.action('homeVoice', JSON.stringify(request)); }
+    }
   }
 
   private submitAddress(): void {
@@ -3742,6 +3759,71 @@ struct PhoneBrowser {
     if (prompt) { this.finishSiteDialog(prompt.id, 'dismiss'); }
   }
 
+  private pendingClipboardPrompt: number = 0;
+  private clipboardNoticeShown: boolean = false;
+
+  private clipboardPageActive(tab: number): boolean {
+    return this.pageVisible && !this.privateMode && !this.tabSheet && !this.library && !this.editing &&
+      !this.signinStage && !this.signinSheet && !this.awaitingRestore && this.activeId === tab;
+  }
+
+  // Chromium can remember a site's Allow decision longer than the OS grant.
+  // Never block the native clipboard callback on a system permission dialog.
+  private clipboardBlocked = (): void => {
+    const tab = this.activeId;
+    if (this.clipboardNoticeShown || this.sitePromptId || !this.clipboardPageActive(tab) ||
+        !this.regularWebDocument || !/^https?:\/\//i.test(this.currentUrl)) { return; }
+    this.clipboardNoticeShown = true;
+    const page = this.currentUrl;
+    this.postSnackbar('notice', $r('app.string.phone_clipboard_blocked'), $r('app.string.phone_clipboard_allow'),
+      (accepted: boolean) => {
+        if (accepted && !this.sitePromptId && this.clipboardPageActive(tab) && page === this.currentUrl) {
+          this.enableClipboard(tab);
+        }
+      });
+  };
+
+  private async enableClipboard(tab: number): Promise<void> {
+    const granted = await requestClipboardRead(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    if (this.clipboardPageActive(tab)) {
+      this.showNotice(granted ? '已允许读取剪贴板，请重试' : '请在系统设置中允许 Chromium 读取剪贴板');
+    }
+  }
+
+  private async answerSiteDialog(model: SiteDialogModel, decision: string): Promise<void> {
+    if (model.kind !== 'permission' || model.permission !== 'clipboard' ||
+        (decision !== 'allow' && decision !== 'once')) {
+      this.finishSiteDialog(model.id, decision);
+      return;
+    }
+    if (this.sitePromptId !== model.id || this.pendingClipboardPrompt === model.id) { return; }
+    this.pendingClipboardPrompt = model.id;
+    let granted = await requestClipboardRead(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    if (granted && this.sitePromptId === model.id && this.siteController) {
+      // The OS window can be focused while the site dialog still owns focus.
+      // Keep the original prompt pending until its exit transition completes
+      // and the web surface can deliver the focus event to Blink.
+      const dialog = this.siteController;
+      this.siteController = undefined;
+      granted = await new Promise<boolean>((resolve) => {
+        const timeout = setTimeout(() => { resolve(false); }, 1500);
+        model.clipboardDialogClosed = () => {
+          clearTimeout(timeout);
+          setTimeout(() => { resolve(true); }, 50);
+        };
+        dialog.close();
+      });
+      model.clipboardDialogClosed = undefined;
+    }
+    if (this.pendingClipboardPrompt !== model.id) { return; }
+    this.pendingClipboardPrompt = 0;
+    if (this.sitePromptId !== model.id) { return; }
+    const current = this.clipboardPageActive(model.tab);
+    // A system denial must not save an Allow or Block rule for this site.
+    this.finishSiteDialog(model.id, granted && current ? decision : 'dismiss');
+    if (!granted && current) { this.showNotice('请在系统设置中允许 Chromium 读取剪贴板'); }
+  }
+
   private showNextSiteDialog(): void {
     if (this.sitePromptId || !this.siteDialogQueue.length) { return; }
     const model = this.siteDialogQueue[0];
@@ -3790,10 +3872,11 @@ struct PhoneBrowser {
         },
         pinMounted: () => this.updatePinViewport(),
         submitPin: (value: string) => this.submitPasskeyPin(model, value),
-        answer: (choice: string) => this.finishSiteDialog(model.id, choice) }),
+        answer: (choice: string) => this.answerSiteDialog(model, choice) }),
       autoCancel: true, alignment: credentials ? DialogAlignment.Bottom : DialogAlignment.Center,
       keyboardAvoidMode: model.pinDigits !== undefined ? KeyboardAvoidMode.NONE : KeyboardAvoidMode.DEFAULT,
       customStyle: true,
+      onDidDisappear: () => { model.clipboardDialogClosed?.(); },
       cancel: () => this.finishSiteDialog(model.id, 'dismiss')
     });
     this.siteController.open();
@@ -4162,6 +4245,9 @@ struct PhoneBrowser {
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
       Column() {
         PhoneOmnibox({
+          clipboardTab: this.pageVisible && !this.awaitingRestore && !this.privateMode && !this.library &&
+            !this.tabSheet && !this.signinStage && !this.signinSheet && !this.voiceRequest ? this.activeId : -1,
+          selectClipboard: (item: ClipboardSuggestion) => this.useClipboard(item),
           query:$address, suggestions:$suggestions, tablet:this.fullToolbar(), viewport:this.windowWidth,
           availableHeight:this.windowHeight - this.toolbarTop() -
             Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight)),

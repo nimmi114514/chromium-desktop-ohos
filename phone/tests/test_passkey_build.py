@@ -73,6 +73,7 @@ class PhonePasskeyBuildTest(unittest.TestCase):
         self.assertEqual([p['name'] for p in module['requestPermissions']],
                          ['ohos.permission.KEEP_BACKGROUND_RUNNING',
                           'ohos.permission.VIBRATE',
+                          'ohos.permission.READ_PASTEBOARD',
                           'ohos.permission.ACCESS_BLUETOOTH',
                           'ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY',
                           internet['name']])

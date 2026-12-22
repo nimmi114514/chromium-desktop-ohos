@@ -7,6 +7,11 @@
       { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
       { "name": "ohos.permission.VIBRATE" },
       {
+        "name": "ohos.permission.READ_PASTEBOARD",
+        "reason": "$string:phone_clipboard_permission",
+        "usedScene": { "when": "inuse", "abilities": ["EntryAbility"] }
+      },
+      {
         "name": "ohos.permission.ACCESS_FIDO2_ONLINEAUTH"
       },
       {

@@ -1,6 +1,18 @@
 {
   "string": [
     {
+      "name": "phone_clipboard_blocked",
+      "value": "Chromium needs permission to read the clipboard."
+    },
+    {
+      "name": "phone_clipboard_allow",
+      "value": "Allow"
+    },
+    {
+      "name": "phone_clipboard_permission",
+      "value": "Read copied text and links you select in the address bar and let websites you allow access the clipboard."
+    },
+    {
       "name": "phone_cable_permission",
       "value": "Use Bluetooth to check that the device scanning the passkey QR code is nearby."
     },

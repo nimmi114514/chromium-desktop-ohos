@@ -43,6 +43,7 @@ export interface PhoneDeviceList {
 }
 
 export interface SiteDialogModel {
+  clipboardDialogClosed?: () => void;
   devices?: PhoneDeviceList;
   help?: string;
   updateDevices?: (devices: PhoneDeviceList) => void;
@@ -935,15 +936,7 @@ export struct PhoneSiteDialog {
                   .onClick(() => { this.precise = !this.precise; })
               }.width('100%')
             }
-            if (this.model.kind === 'permission' && this.model.permission === 'clipboard') {
-              Row({space:8}) {
-                if (this.model.negative) { this.actionButton(this.model.negative, 'deny', false, false) }
-                PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
-                  .height(44).onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-                    if (result === PasteButtonOnClickResult.SUCCESS) { this.answer(this.model.once ? 'once' : 'allow'); }
-                  })
-              }.width('100%').justifyContent(FlexAlign.End)
-            } else if (this.model.kind === 'permission' && this.model.once) {
+            if (this.model.kind === 'permission' && this.model.once) {
               Column({space:6}) {
                 this.actionButton(this.model.upgrade ? $r('app.string.phone_site_upgrade_action') : this.model.positive, 'allow', true, false)
                 if (this.model.once) { this.actionButton(this.model.once, 'once', true, false) }

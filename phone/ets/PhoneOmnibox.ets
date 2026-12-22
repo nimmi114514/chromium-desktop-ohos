@@ -1,5 +1,8 @@
 import { phoneHaptic } from './PhoneHaptics';
 import { PhoneColors } from './PhoneThemeColors';
+import { common } from '@kit.AbilityKit';
+import { ClipboardSuggestion, detectClipboard, readClipboard, requestClipboardRead,
+  clipboardLifetime } from 'web_engine/src/main/ets/utils/PhoneClipboard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HomeProvider, ImageSourceKind } from './PhoneHomeSearch';
 import { OmniboxBounds, omniboxBounds } from './PhoneLayout';
@@ -26,7 +29,15 @@ export interface FrequentSite {
 @Component
 export struct PhoneOmnibox {
   @Consume('phoneColors') colors: PhoneColors;
-  @Link query: string;
+  @Link @Watch('refreshClipboard') query: string;
+  @Prop @Watch('refreshClipboard') clipboardTab: number = -1;
+  @State private clipboard: ClipboardSuggestion | undefined = undefined;
+  private clipboardEpoch: number = 0;
+  private clipboardExpiry: number = -1;
+  private readingClipboard: boolean = false;
+  private board?: pasteboard.SystemPasteboard;
+  private boardChanged = (): void => { this.refreshClipboard(); };
+  selectClipboard: (item: ClipboardSuggestion) => void = () => {};
   @Link suggestions: SearchSuggestion[];
   @Prop tablet: boolean;
   @Prop viewport: number;
@@ -39,10 +50,10 @@ export struct PhoneOmnibox {
   @Prop currentUrl: string;
   @Prop currentTitle: string;
   @Prop hint: string;
-  @Prop privateMode: boolean;
+  @Prop @Watch('refreshClipboard') privateMode: boolean;
   @Prop voice: boolean;
   @Prop provider: HomeProvider;
-  @Prop preview: string;
+  @Prop @Watch('refreshClipboard') preview: string;
   @Prop sites: FrequentSite[];
   icons: SiteIcons = new SiteIcons();
   private input: TextInputController | undefined = canIUse('SystemCapability.ArkUI.ArkUI.Full') ?
@@ -61,8 +72,84 @@ export struct PhoneOmnibox {
   selectImage: (kind: ImageSourceKind) => void = () => {};
   dropImage: () => void = () => {};
 
-  aboutToAppear(): void { this.mounted = true; }
-  aboutToDisappear(): void { this.mounted = false; }
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.refreshClipboard();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.refreshClipboard();
+  }
+
+  private clipboardEligible(): boolean {
+    return this.mounted && this.clipboardTab >= 0 && !this.query && !this.privateMode && !this.preview;
+  }
+
+  private async refreshClipboard(): Promise<void> {
+    const epoch = ++this.clipboardEpoch;
+    this.clipboard = undefined;
+    clearTimeout(this.clipboardExpiry);
+    if (!this.clipboardEligible()) {
+      try { this.board?.off('update', this.boardChanged); } catch (_) {}
+      this.board = undefined;
+      return;
+    }
+    try {
+      if (!this.board) {
+        this.board = pasteboard.getSystemPasteboard();
+        try { this.board.on('update', this.boardChanged); } catch (_) {}
+      }
+      const item = await detectClipboard(this.board);
+      if (!item || epoch !== this.clipboardEpoch || !this.clipboardEligible()) { return; }
+      this.clipboard = item;
+      this.clipboardExpiry = setTimeout(() => {
+        if (epoch === this.clipboardEpoch) {
+          this.clipboardEpoch++;
+          this.clipboard = undefined;
+        }
+      }, clipboardLifetime(item.change));
+    } catch (_) {}
+  }
+
+  private async useClipboard(reveal: boolean): Promise<void> {
+    const board = this.board;
+    const item = this.clipboard;
+    if (!board || !item || this.readingClipboard || !this.clipboardEligible()) { return; }
+    if (reveal && item.text) {
+      this.clipboard = { change: item.change, link: item.link, text: '' };
+      return;
+    }
+    const epoch = this.clipboardEpoch;
+    this.readingClipboard = true;
+    try {
+      const allowed = await requestClipboardRead(this.getUIContext().getHostContext() as common.UIAbilityContext);
+      if (epoch !== this.clipboardEpoch || !this.clipboardEligible()) { return; }
+      if (!allowed) {
+        this.notice('请在系统设置中允许 Chromium 读取剪贴板');
+        return;
+      }
+      const result = await readClipboard(board, item.change);
+      if (epoch !== this.clipboardEpoch || !this.clipboardEligible()) { return; }
+      if (board.getChangeCount() !== item.change) { this.refreshClipboard(); return; }
+      if (!result) {
+        this.clipboard = undefined;
+        this.notice('没有可用的剪贴板内容');
+        return;
+      }
+      // A detected URL can be just one part of a paragraph. Show the
+      // corrected action before allowing a search instead of a navigation.
+      if (reveal || result.link !== item.link) {
+        this.clipboard = result;
+      } else {
+        this.selectClipboard(result);
+      }
+    } catch (_) {
+      if (epoch === this.clipboardEpoch) { this.notice('无法读取剪贴板'); }
+    } finally {
+      this.readingClipboard = false;
+    }
+  }
 
   private frame(): OmniboxBounds {
     return omniboxBounds(this.tablet, this.viewport, this.anchorLeft, this.anchorWidth);
@@ -101,7 +188,8 @@ export struct PhoneOmnibox {
   }
 
   private listHeight(): number {
-    const wanted = (this.showingPage() ? 64 : 0) + (this.showSites() ? 90 : 0) + this.rows().length * 56;
+    const wanted = (this.showingPage() ? 64 : 0) + (this.showSites() ? 90 : 0) +
+      (this.rows().length + (this.clipboard ? 1 : 0)) * 56;
     return Math.max(0, Math.min(wanted, this.availableHeight - (this.tablet ? 72 : 68)));
   }
 
@@ -237,6 +325,28 @@ export struct PhoneOmnibox {
   }
 
   @Builder
+  clipboardRow() {
+    Row() {
+      Row() {
+        Stack() {
+          Image(this.clipboard?.link ? $r('app.media.phone_image_preview_globe') : $r('app.media.phone_search'))
+            .width(24).height(24).fillColor(this.colors.subtle)
+        }.width(56)
+        Column({space:2}) {
+          Text(this.clipboard?.link ? '您复制的链接' : '您复制的文字').fontSize(16).maxLines(1).fontColor(this.colors.ink)
+            .textOverflow({overflow:TextOverflow.Ellipsis})
+          if (this.clipboard?.text) {
+            Text(this.clipboard?.text).fontSize(14).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+              .fontColor(this.clipboard?.link ? this.colors.accent : this.colors.subtle)
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).height(56).accessibilityGroup(true).onClick(() => this.useClipboard(false))
+      PhoneActionButton({source:this.clipboard?.text ? $r('app.media.phone_omnibox_conceal') : $r('app.media.phone_omnibox_reveal'),
+        label:this.clipboard?.text ? '隐藏剪贴板内容' : '显示剪贴板内容', activate:() => this.useClipboard(true)})
+    }.width('100%').height(56)
+  }
+
+  @Builder
   matchRow(item: SearchSuggestion) {
     Row() {
       Row() {
@@ -279,6 +389,7 @@ export struct PhoneOmnibox {
         this.field()
         List({scroller:this.results}) {
           if (this.showingPage()) { ListItem() { this.pageActions() } }
+          if (this.clipboard) { ListItem() { this.clipboardRow() } }
           if (this.showSites()) { ListItem() { this.frequentSites() } }
           ForEach(this.rows(), (item: SearchSuggestion, index: number) => {
             ListItem() { this.matchRow(item) }

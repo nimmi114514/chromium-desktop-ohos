@@ -49,6 +49,7 @@ python3 phone/build.py --without-native-passkeys
 | 检查项 | 适用范围 |
 | --- | --- |
 | `ohos.permission.ACCESS_FIDO2_ONLINEAUTH` | 默认包需要 Profile 授予此[受限权限](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)。安装报错 `9568289` 且点名该权限时，更新 Profile 或改用兼容包。 |
+| `ohos.permission.READ_PASTEBOARD` | 两种包都需要此[受限权限](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)。添加权限后请在手机工程中更新并应用签名 Profile。用户在地址栏点按剪贴板建议或允许网站读取时，应用才会请求系统授权。 |
 | `ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY` | 两种包都声明该权限，请核对 Profile 授权。安装后若系统安全模式或内存权限检查不允许 JIT，浏览器会自动使用 JITless。 |
 
 完成首次构建后，复用手机内核并显式传入刚配置的工程文件，即可同时导出签名包和未签名包。
