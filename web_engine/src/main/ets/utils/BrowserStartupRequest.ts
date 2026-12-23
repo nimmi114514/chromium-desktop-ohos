@@ -7,6 +7,25 @@ export enum BrowserStartupState {
 }
 
 export class BrowserStartupRequest {
+  // Only the desktop EntryAbility opts into manual starting-window removal.
+  // The first ArkUI frame contains an empty host, not the browser surface.
+  private static startingWindows: Map<string, () => void> = new Map();
+
+  static onFirstFrame(widget: string, reveal: () => void): () => void {
+    BrowserStartupRequest.startingWindows.set(widget, reveal);
+    return () => {
+      if (BrowserStartupRequest.startingWindows.get(widget) === reveal) {
+        BrowserStartupRequest.startingWindows.delete(widget);
+      }
+    };
+  }
+
+  static revealWindow(widget: string): void {
+    const reveal = BrowserStartupRequest.startingWindows.get(widget);
+    BrowserStartupRequest.startingWindows.delete(widget);
+    reveal?.();
+  }
+
   private static waiting: Map<string, BrowserStartupRequest> = new Map();
   private timer: number = -1;
   private attempt?: () => number;
@@ -36,6 +55,10 @@ export class BrowserStartupRequest {
       result = this.attempt();
     } catch {
       // A failed native call must leave the original request available to retry.
+    }
+    // Let the user see the profile lock or retry UI even without a compositor.
+    if (result !== 0) {
+      BrowserStartupRequest.revealWindow(this.widget);
     }
     if (result === 0) {
       this.notify?.(BrowserStartupState.Ready);

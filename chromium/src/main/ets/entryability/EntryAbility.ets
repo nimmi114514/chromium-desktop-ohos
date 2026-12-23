@@ -35,17 +35,22 @@ import { Configuration } from '@ohos.app.ability.Configuration';
 import { ContinuationAbility, setContinuationUrl } from './ContinuationAbility';
 import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
 
-let continuationBound = false;
+import { BrowserStartupRequest } from 'web_engine/src/main/ets/utils/BrowserStartupRequest';
+
+let bindingsRegistered = false;
 
 export default class EntryAbility extends ContinuationAbility {
+  private cancelFirstFrame?: () => void;
+
   onConfigurationUpdate(config: Configuration) {
     super.onConfigurationUpdate(config);
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam) {
-    if (!continuationBound) {
+    if (!bindingsRegistered) {
       JsBindingUtils.bindFunction('AppWindow.SetContinuationUrl', setContinuationUrl);
-      continuationBound = true;
+      JsBindingUtils.bindFunction('AppWindow.FirstPresentation', BrowserStartupRequest.revealWindow);
+      bindingsRegistered = true;
     }
     super.onCreate(want, launchParam);
   }
@@ -55,14 +60,24 @@ export default class EntryAbility extends ContinuationAbility {
   }
 
   async onDestroy(): Promise<void> {
+    this.cancelFirstFrame?.();
     await super.onDestroy();
   }
 
   onWindowStageCreate(windowStage: window.WindowStage) {
+    this.cancelFirstFrame?.();
+    this.cancelFirstFrame = BrowserStartupRequest.onFirstFrame(this.xcomponentId, () => {
+      // WindowKit also removes the starting window on timeout.
+      windowStage.removeStartingWindow().catch(() => {
+        // The window may have been dismissed by the system already.
+      });
+    });
     super.onWindowStageCreate(windowStage);
   }
 
   onWindowStageDestroy() {
+    this.cancelFirstFrame?.();
+    this.cancelFirstFrame = undefined;
     super.onWindowStageDestroy();
   }
 

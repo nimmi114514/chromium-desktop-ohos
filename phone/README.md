@@ -6,7 +6,7 @@
 
 | 项目 | 说明 |
 | --- | --- |
-| 开发版本 | [1.1.2](app.json5)（预览） |
+| 开发版本 | [1.1.3](app.json5)（预览） |
 | 目标平台 | HarmonyOS / OpenHarmony · arm64 · API 26 |
 | 网页渲染 | 普通标签页使用 Chromium 158.0.8116.0，无痕标签页使用系统 ArkWeb |
 | 应用包名 | `com.example.ohos.chromium.phone` |

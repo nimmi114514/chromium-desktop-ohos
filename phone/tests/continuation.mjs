@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 const desktop = 'chromium/src/main/';
 const shared = read(desktop + 'ets/entryability/ContinuationAbility.ets');
+const startup = read('web_engine/src/main/ets/utils/BrowserStartupRequest.ts');
 const phonePage = read('phone/ets/PhoneBrowser.ets');
 const incoming = {launchReason: 3};
 const article = 'https://example.test/article?q=7#part2';
@@ -38,10 +39,10 @@ function stage() {
 function device(kind, id = 1) {
   const phone = kind === 'phone';
   const entry = read(phone ? 'phone/ets/EntryAbility.ets' : desktop + 'ets/entryability/EntryAbility.ets');
-  const source = [shared, entry, 'class Page {', method('updateContinuation'), method('receiveContinuation'),
+  const source = [phone ? '' : startup, shared, entry, 'class Page {', method('updateContinuation'), method('receiveContinuation'),
     method('send'), method('hubCommand'), '}']
     .join('\n').replace(/^import .*;$/gm, '').replace(/export (default )?/g, '');
-  const storage = new Map(), states = [], opened = [];
+  const storage = new Map(), states = [], opened = [], bindings = new Map();
   const timers = new Map();
   let nextTimer = 0;
   class WebAbility {
@@ -59,7 +60,7 @@ function device(kind, id = 1) {
     async onDestroy() {}
   }
   const {EntryAbility, Page, setContinuationUrl} = runInNewContext(
-    stripTypeScriptTypes(source + '\n;({EntryAbility, Page, setContinuationUrl})'), {
+    stripTypeScriptTypes(source + '\n;({EntryAbility, Page, setContinuationUrl})', { mode:'transform' }), {
       window:{WindowStageEventType:events},
       setTimeout: fn => { timers.set(++nextTimer,fn); return nextTimer; },
       clearTimeout: id => timers.delete(id),
@@ -67,7 +68,7 @@ function device(kind, id = 1) {
       AbilityConstant:{LaunchReason:{CONTINUATION:3}, OnContinueResult:{AGREE:0,REJECT:1},
         ContinueState:{ACTIVE:0, INACTIVE:1}, LastExitReason:{CPP_CRASH:3, JS_ERROR:4, APP_FREEZE:5}},
       wantConstant:{Params:{SUPPORT_CONTINUE_PAGE_STACK_KEY:'stack', SUPPORT_CONTINUE_SOURCE_EXIT_KEY:'exit'}},
-      JsBindingUtils:{bindFunction() {}}, ConfigData:{WINDOW_PREFIX:'browser'}, CommandType:{kOpenURL:6},
+      JsBindingUtils:{bindFunction:(name, callback) => bindings.set(name, callback)}, ConfigData:{WINDOW_PREFIX:'browser'}, CommandType:{kOpenURL:6},
       consumeVaultRequest: () => '', AppStorage:{setOrCreate:(k,v)=>storage.set(k,v),get:k=>storage.get(k)}
     });
   const ability = new EntryAbility();
@@ -102,8 +103,25 @@ function device(kind, id = 1) {
     timers.delete(id);
     fn();
   }
-  return {ability, states, opened, page, receive, setContinuationUrl, main, start, show, timers, retry};
+  return {ability, bindings, states, opened, page, receive, setContinuationUrl, main, start, show, timers, retry};
 }
+
+test('desktop cold continuation dismisses only its own launch window on presentation', () => {
+  const d = device('desktop', 2);
+  let removals = 0;
+  d.main.removeStartingWindow = async () => { ++removals; };
+  d.ability.onCreate({parameters:{chromiumPageV1:article}}, incoming);
+  d.ability.onWindowStageRestore(d.main);
+  const present = d.bindings.get('AppWindow.FirstPresentation');
+  present('browser1');
+  assert.equal(removals, 0);
+  present('browser2');
+  present('browser2');
+  assert.equal(removals, 1);
+  const mobile = device('phone');
+  mobile.start();
+  assert.equal(mobile.bindings.has('AppWindow.FirstPresentation'), false);
+});
 
 const products = ['phone','desktop'];
 for (const from of products) {

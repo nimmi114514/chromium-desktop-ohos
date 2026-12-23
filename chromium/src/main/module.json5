@@ -71,6 +71,10 @@
         ],
         "metadata": [
           {
+            "name": "enable.remove.starting.window",
+            "value": "true"
+          },
+          {
             "name": "ohos.ability.shortcuts",
             "resource": "$profile:shortcuts_config"
           },
