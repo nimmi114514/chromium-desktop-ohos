@@ -6682,6 +6682,24 @@
        !base::DiscardableMemoryAllocator::HasInstance()) {
      base::DiscardableMemoryAllocator::SetInstance(
          discardable_memory::DiscardableSharedMemoryManager::Get());
+--- a/content/child/runtime_features.cc
++++ b/content/child/runtime_features.cc
+@@ -599,6 +599,15 @@
+     WebRuntimeFeatures::EnableFeatureFromString(feature, false);
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  // The phone shell hosts native video PiP but has no document PiP window.
++  // Hide only the document API so players can select video PiP instead.
++  if (command_line.HasSwitch("ohos-phone-ui")) {
++    WebRuntimeFeatures::EnableFeatureFromString("DocumentPictureInPictureAPI",
++                                                false);
++  }
++#endif
++
+   if (command_line.HasSwitch(blink::switches::kXSLTEnabledPolicy)) {
+     std::string value =
+         command_line.GetSwitchValueASCII(blink::switches::kXSLTEnabledPolicy);
 --- a/content/renderer/render_thread_impl.cc
 +++ b/content/renderer/render_thread_impl.cc
 @@ -627,8 +627,13 @@

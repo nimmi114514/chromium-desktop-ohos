@@ -23,9 +23,24 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
+test('the phone renderer disables only document PiP and receives the phone switch', () => {
+  const native = readFileSync(new URL('../native/phone-ui.patch', import.meta.url), 'utf8');
+  function additions(file) {
+    const section = native.split('+++ b/' + file + '\n')[1]?.split('\n--- a/')[0];
+    assert.ok(section, file);
+    return section.split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n');
+  }
+  assert.match(additions('content/browser/renderer_host/render_process_host_impl.cc'), /"ohos-phone-ui",/);
+  const runtime = additions('content/child/runtime_features.cc');
+  const guard = runtime.match(/if \(command_line\.HasSwitch\("ohos-phone-ui"\)\) \{([^}]+)\}/);
+  assert.ok(guard, 'phone-only runtime configuration');
+  assert.match(guard[1], /EnableFeatureFromString\("DocumentPictureInPictureAPI",\s*false\)/);
+  assert.deepEqual(runtime.match(/\w*PictureInPicture\w*/g), ['DocumentPictureInPictureAPI']);
+});
+
 for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verification', phone]]) {
   const code = stripTypeScriptTypes(source.replace(/^import .*$/gm, '').replaceAll('export ', ''));
-  function launchArgs(native, deviceType = 'phone', sdkApiVersion = 26) {
+  function launchArgs(native, deviceType = 'phone', sdkApiVersion = 26, childProcesses = false) {
     const helper = runInNewContext(code + '\nCmdArgsHelper', {
       deviceInfo: { deviceType, sdkApiVersion },
       bundleManager: {
@@ -34,7 +49,7 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
       },
       JsBindingUtils: { getNativeContext: () => native },
       ContextType: {}, LogUtil: { warn() {} }, getContext: () => ({ resourceDir: 'resources' }),
-      childProcessManager: { isNativeChildProcessSupported: () => false },
+      childProcessManager: { isNativeChildProcessSupported: () => childProcesses },
       AppStorage: { get: () => name === 'verification' ? '3:4321' : undefined },
       phoneRelease: () => 'test', PHONE_COMPAT_HOSTS: [],
     });
@@ -54,10 +69,14 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
       ['--ohos-hap-version=2.3.4/23', '--ohos-hap-target-api=26']);
   });
 
-  test(name + ': only the phone shell omits document PiP, keeping video PiP available', () => {
-    const args = launchArgs({ ShouldDisableJit: () => false });
-    const pipFlags = args.filter(arg => arg.startsWith('--disable-') && /PictureInPicture/.test(arg));
-    assert.deepEqual(pipFlags, name === 'desktop' ? [] : ['--disable-blink-features=DocumentPictureInPictureAPI']);
+  test(name + ': leave PiP to the renderer without Blink command-line overrides', () => {
+    for (const childProcesses of [false, true]) {
+      const args = launchArgs({ ShouldDisableJit: () => false }, 'phone', 26, childProcesses);
+      assert.equal(args.includes('--ohos-phone-ui'), name !== 'desktop');
+      assert.equal(args.includes('--single-process'), name !== 'desktop' && !childProcesses);
+      assert.deepEqual(args.filter(arg => /^--(?:enable|disable)-blink-features(?:=|$)/.test(arg) ||
+        arg.startsWith('--disable-') && arg.includes('PictureInPicture')), []);
+    }
   });
 
   test(name + ': only a successful explicit approval enables JIT', () => {

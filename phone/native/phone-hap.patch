@@ -212,7 +212,7 @@ index 9eb6b3d..7cc1b06 100644
      if (appId !== undefined) {
        vec_args.push(appId);
      }
-@@ -167,6 +170,50 @@
+@@ -167,6 +170,46 @@
        }
      }
 
@@ -250,10 +250,6 @@ index 9eb6b3d..7cc1b06 100644
 +      } catch {
 +        LogUtil.warn(TAG, 'Unable to read HAP version details');
 +      }
-+      // The phone hosts a video surface, but has no document PiP window.
-+      // Match Android's default so dual-mode players select the video API
-+      // before moving their video into a document the shell cannot display.
-+      vec_args.push('--disable-blink-features=DocumentPictureInPictureAPI');
 +      // Both normal and isolated verification launches discard external
 +      // JS flags. Preserve the original system decision without probing again.
 +      if (jsFlagsValue && jsFlagsValue.split(' ').includes('--jitless')) {
