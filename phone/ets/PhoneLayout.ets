@@ -190,6 +190,23 @@ export function internalAddressLabel(value: string): string {
   return /^chrome:\/\/[^/?#]+\/$/i.test(value) ? value.slice(0, -1) : value;
 }
 
+// Used only for the active tab's display URL. Typed destinations still go
+// through the native WebUI policy and the browser's normal navigation path.
+export function omniboxPage(value: string, incognito: boolean): boolean {
+  if (/^https?:\/\//i.test(value)) { return true; }
+  return !incognito && /^chrome:\/\/[a-z0-9-]+(?:\/|$)/i.test(value) &&
+    !/^chrome:\/\/(?:newtab|new-tab-page|new-tab-page-third-party)(?:\/|$)/i.test(value);
+}
+
+// MostVisitedTilesProcessor and DynamicSpacingRecyclerViewItemDecoration.
+// In portrait leave half of the next 80 dp tile visible after the 20 dp inset.
+export function omniboxTileGap(width: number, largeScreen: boolean, landscape: boolean): number {
+  const minimum = largeScreen ? 8 : 6;
+  const room = width - 20 - 40;
+  const count = Math.floor(room / (80 + minimum));
+  return landscape || count < 1 ? minimum : (room / count) - 80;
+}
+
 // Only rewrite destinations implemented by ArkUI. Keep other omnibox input
 // intact for Chromium, including mixed-case paths and flag fragments.
 export function nativeAddress(input: string): string {

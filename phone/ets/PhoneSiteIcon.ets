@@ -46,6 +46,7 @@ export struct PhoneSiteIcon {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop @Watch('load') url: string;
   @Prop tile: boolean = false;
+  @Prop tileBackground: ResourceColor | undefined = undefined;
   @Prop searchEngine: boolean = false;
   @Prop searchTint: ResourceColor | undefined = undefined;
   @Prop diameter: number = 36;
@@ -89,6 +90,7 @@ export struct PhoneSiteIcon {
           .borderRadius(this.diameter / 2).backgroundColor(this.tile || this.history ? '#787878' : Color.Transparent)
       }
     }.width(this.diameter).height(this.diameter).borderRadius(this.strip ? 0 : this.diameter / 2)
-      .backgroundColor(this.searchEngine || this.strip ? Color.Transparent : this.tile ? this.colors.tile : this.colors.field).accessibilityLevel('no')
+      .backgroundColor(this.searchEngine || this.strip ? Color.Transparent :
+        this.tile ? (this.tileBackground ?? this.colors.tile) : this.colors.field).accessibilityLevel('no')
   }
 }

@@ -5,7 +5,8 @@ import { ClipboardSuggestion, detectClipboard, readClipboard, requestClipboardRe
   clipboardLifetime } from 'web_engine/src/main/ets/utils/PhoneClipboard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HomeProvider, ImageSourceKind } from './PhoneHomeSearch';
-import { OmniboxBounds, omniboxBounds } from './PhoneLayout';
+import { internalAddressLabel, OmniboxBounds, omniboxBounds, omniboxPage, omniboxTileGap } from './PhoneLayout';
+import { settingsPageSpring } from './PhoneMotion';
 import { PhoneActionButton } from './PhonePreference';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 
@@ -40,6 +41,8 @@ export struct PhoneOmnibox {
   selectClipboard: (item: ClipboardSuggestion) => void = () => {};
   @Link suggestions: SearchSuggestion[];
   @Prop tablet: boolean;
+  @Prop largeScreen: boolean;
+  @Prop landscape: boolean;
   @Prop viewport: number;
   @Prop availableHeight: number;
   @Prop anchorLeft: number;
@@ -47,6 +50,7 @@ export struct PhoneOmnibox {
   @Prop startY: number;
   @Prop startWidth: number;
   @Prop home: boolean;
+  @Prop currentTab: number;
   @Prop currentUrl: string;
   @Prop currentTitle: string;
   @Prop hint: string;
@@ -65,7 +69,7 @@ export struct PhoneOmnibox {
   submit: () => void = () => {};
   open: (url: string) => void = () => {};
   dismiss: () => void = () => {};
-  share: () => void = () => {};
+  share: (tab: number, address: string) => void = () => {};
   remove: (url: string) => void = () => {};
   notice: (message: string) => void = () => {};
   startVoice: () => void = () => {};
@@ -166,6 +170,7 @@ export struct PhoneOmnibox {
   }
 
   private change(text: string, placeCursor: boolean): void {
+    if (!text || !this.query) { this.results.scrollTo({ xOffset: 0, yOffset: 0 }); }
     this.query = text;
     this.suggest(text);
     if (placeCursor) {
@@ -174,7 +179,7 @@ export struct PhoneOmnibox {
   }
 
   private showingPage(): boolean {
-    return !this.home && !this.query && !this.preview && /^https?:\/\//i.test(this.currentUrl);
+    return !this.home && !this.query && !this.preview && omniboxPage(this.currentUrl, this.privateMode);
   }
 
   private showSites(): boolean {
@@ -187,10 +192,24 @@ export struct PhoneOmnibox {
       !(this.showingPage() && row.url === this.currentUrl));
   }
 
-  private listHeight(): number {
-    const wanted = (this.showingPage() ? 64 : 0) + (this.showSites() ? 90 : 0) +
-      (this.rows().length + (this.clipboard ? 1 : 0)) * 56;
-    return Math.max(0, Math.min(wanted, this.availableHeight - (this.tablet ? 72 : 68)));
+  // Android's sw600dp resources narrow the icon column only when the
+  // large display is hosting a window too narrow for the tablet toolbar.
+  private iconWidth(): number {
+    return this.largeScreen && !this.tablet ? 40 : 56;
+  }
+
+  private suggestionHeight(): number {
+    // Keep the backdrop full height. Only the results scroll above the IME.
+    const gap = this.tablet ? 8 : 4;
+    return Math.max(0, this.availableHeight - 8 - 56 - gap - 8);
+  }
+
+  private showAttachments(): boolean {
+    return !this.privateMode && this.provider.google && this.provider.images;
+  }
+
+  private pageLabel(): string {
+    return internalAddressLabel(this.currentUrl).replace(/^https?:\/\//i, '');
   }
 
   private async copyAddress(): Promise<void> {
@@ -215,8 +234,7 @@ export struct PhoneOmnibox {
     });
   }
 
-  // ToolbarPhone uses 225 ms. Anchor the phone transition to the tapped
-  // fakebox, while a tablet expands the already visible toolbar address bar.
+  // Anchor to the tapped fakebox or expand the existing tablet address bar.
   private focusTransition(): TransitionEffect {
     const width = this.frame().width;
     const start = this.tablet ? this.anchorWidth : this.startWidth;
@@ -224,8 +242,25 @@ export struct PhoneOmnibox {
     return TransitionEffect.asymmetric(
       TransitionEffect.translate({y: this.tablet ? 0 : this.startY})
         .combine(TransitionEffect.scale({x: scale, y: this.startY > 0 && !this.tablet ? 1.12 : 1}))
-        .animation({duration: 225, curve: Curve.FastOutSlowIn}),
-      TransitionEffect.OPACITY.animation({duration: 100}));
+        .animation({curve: settingsPageSpring}),
+      TransitionEffect.OPACITY.animation({curve: settingsPageSpring}));
+  }
+
+  // Offer only sources that the current search provider can actually use.
+  @Builder
+  attachmentMenu() {
+    Menu() {
+      MenuItem({startIcon:$r('app.media.phone_dl_image'), content:'图库'})
+        .onClick(() => this.selectImage('gallery'))
+      MenuItem({startIcon:$r('app.media.phone_permission_camera'), content:'摄像头'})
+        .onClick(() => this.selectImage('camera'))
+      MenuItem({startIcon:$r('app.media.phone_dl_file'), content:'文件'})
+        .onClick(() => this.selectImage('file'))
+      if (this.voice && !this.query && !this.preview) {
+        MenuItem({startIcon:$r('app.media.phone_omnibox_mic'), content:'语音搜索'})
+          .onClick(() => this.startVoice())
+      }
+    }.width(250)
   }
 
   @Builder
@@ -245,7 +280,14 @@ export struct PhoneOmnibox {
   @Builder
   field() {
     Row() {
-      this.leadingIcon()
+      if (this.showAttachments()) {
+        Button({type:ButtonType.Circle}) {
+          Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.ink)
+        }.id('phoneOmniboxAdd').width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('添加更多搜索条件').bindMenu(this.attachmentMenu())
+      } else {
+        this.leadingIcon()
+      }
       if (this.preview) {
         Stack({alignContent: Alignment.TopEnd}) {
           Image('data:image/jpeg;base64,' + this.preview).width(36).height(36).objectFit(ImageFit.Cover).borderRadius(8)
@@ -254,7 +296,7 @@ export struct PhoneOmnibox {
         }.margin({right:8}).accessibilityText('移除图片').onClick(() => { this.dropImage(); this.focusInput(); })
       }
       TextInput({ text: this.query, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
-        .id('phoneOmnibox').layoutWeight(1).height(48).padding(0).borderRadius(0)
+        .id('phoneOmnibox').layoutWeight(1).height(48).padding({left:4}).borderRadius(0)
         .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
         .placeholderColor(this.colors.subtle).caretColor(this.colors.accent)
         .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
@@ -268,60 +310,67 @@ export struct PhoneOmnibox {
       }
       if (this.preview) {
         PhoneActionButton({source:$r('app.media.phone_search'), label:'搜索', activate:this.submit})
-      } else if (!this.query && !this.privateMode) {
-        if (this.voice) {
-          PhoneActionButton({source:$r('app.media.phone_omnibox_mic'), label:'语音搜索', activate:this.startVoice})
-        }
-        if (this.provider.images) {
-          Button({type:ButtonType.Circle}) {
-            Image($r('app.media.phone_omnibox_lens')).width(24).height(24).fillColor(this.colors.ink)
-          }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('以图搜图')
-            .bindMenu([
-              {value:'相机', icon:$r('app.media.phone_permission_camera'), action:() => this.selectImage('camera')},
-              {value:'照片', icon:$r('app.media.phone_dl_image'), action:() => this.selectImage('gallery')},
-              {value:'文件', icon:$r('app.media.phone_dl_file'), action:() => this.selectImage('file')}
-            ])
-        }
+      } else if (!this.query && !this.privateMode && this.voice && !this.showAttachments()) {
+        PhoneActionButton({source:$r('app.media.phone_omnibox_mic'), label:'语音搜索', activate:this.startVoice})
       }
-    }.width('100%').height(48).borderRadius(this.tablet ? 16 : 24).padding({left:4,right:4})
+    }.width('calc(100% - 16vp)').height(56).borderRadius(16).padding({left:4,right:4})
       .backgroundColor(this.colors.module).transition(this.focusTransition())
+  }
+
+  @Builder
+  addressIcon(address: string) {
+    if (/^chrome:\/\//i.test(address)) {
+      Image($r('app.media.phone_image_preview_globe')).width(24).height(24).fillColor(this.colors.subtle)
+    } else {
+      PhoneSiteIcon({url:address, diameter:32, icons:this.icons, fetch:this.fetchIcon})
+    }
   }
 
   @Builder
   pageActions() {
     Row() {
-      Stack() {
-        if (this.privateMode) {
-          Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.subtle)
-        } else {
-          PhoneSiteIcon({url:this.currentUrl, diameter:32, icons:this.icons, fetch:this.fetchIcon})
-        }
-      }.width(56)
-      Column({space:2}) {
-        Text(this.currentTitle || this.currentUrl).fontSize(16).maxLines(1).fontColor(this.colors.ink)
-          .textOverflow({overflow:TextOverflow.Ellipsis})
-        Text(this.currentUrl.replace(/^https?:\/\//i, '')).fontSize(14).maxLines(1).fontColor(this.colors.accent)
-          .textOverflow({overflow:TextOverflow.Ellipsis})
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => this.change(this.currentUrl, true))
-      PhoneActionButton({source:$r('app.media.phone_share'), label:'分享链接', activate:this.share})
+      Row() {
+        Stack() {
+          if (this.privateMode) {
+            Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.subtle)
+          } else {
+            this.addressIcon(this.currentUrl)
+          }
+        }.width(this.iconWidth())
+        Column() {
+          if (this.currentTitle && this.currentTitle !== this.currentUrl) {
+            Text(this.currentTitle).fontSize(16).lineHeight(24).maxLines(1).fontColor(this.colors.ink)
+              .textOverflow({overflow:TextOverflow.Ellipsis})
+          }
+          Text(this.pageLabel()).fontSize(14).lineHeight(20).maxLines(1).fontColor(this.colors.accent)
+            .textOverflow({overflow:TextOverflow.Ellipsis})
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).height('100%').accessibilityGroup(true).onClick(() => this.open(this.currentUrl))
+      PhoneActionButton({source:$r('app.media.phone_share'), label:'分享链接',
+        activate:() => this.share(this.currentTab, this.currentUrl)})
       PhoneActionButton({source:$r('app.media.phone_omnibox_copy'), label:'复制链接', activate:() => this.copyAddress()})
       PhoneActionButton({source:$r('app.media.phone_omnibox_edit'), label:'编辑网址', activate:() => this.change(this.currentUrl, true)})
-    }.height(64).width('100%').id('phoneOmniboxPage')
+    }.height(60).width('calc(100% - 16vp)').id('phoneOmniboxPage')
+      .backgroundColor(this.colors.module).borderRadius(16)
   }
 
   @Builder
   frequentSites() {
     Scroll() {
-      Row({space:12}) {
+      Row({space:omniboxTileGap(this.frame().width, this.largeScreen, this.landscape)}) {
         ForEach(this.sites, (site: FrequentSite) => {
-          Column({space:6}) {
-            PhoneSiteIcon({url:site.url, diameter:48, tile:true, icons:this.icons, fetch:this.fetchIcon})
-            Text(site.title).fontSize(12).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-              .fontColor(this.colors.subtle)
-          }.width(64).onClick(() => this.open(site.url))
-        }, (site: FrequentSite) => site.url)
-      }.padding({left:12,right:12})
-    }.width('100%').height(90).scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
+          Column({space:8}) {
+            PhoneSiteIcon({url:site.url, diameter:48, tile:true, tileBackground:this.colors.module,
+              icons:this.icons, fetch:this.fetchIcon})
+            Text(site.title || site.url.replace(/^https?:\/\//i, '').split('/')[0])
+              .width('100%').textAlign(TextAlign.Center).fontSize(12).lineHeight(16).maxLines(1)
+              .textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(this.colors.ink)
+          }.width(80).height(86).padding({top:8,left:4,right:4}).accessibilityGroup(true)
+            .onClick(() => this.open(site.url))
+        }, (site: FrequentSite) => JSON.stringify([site.url, site.title]))
+      }.padding({left:20,right:20,top:5,bottom:12})
+    }.id('phoneOmniboxSites').width('100%').scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -331,7 +380,7 @@ export struct PhoneOmnibox {
         Stack() {
           Image(this.clipboard?.link ? $r('app.media.phone_image_preview_globe') : $r('app.media.phone_search'))
             .width(24).height(24).fillColor(this.colors.subtle)
-        }.width(56)
+        }.width(this.iconWidth())
         Column({space:2}) {
           Text(this.clipboard?.link ? '您复制的链接' : '您复制的文字').fontSize(16).maxLines(1).fontColor(this.colors.ink)
             .textOverflow({overflow:TextOverflow.Ellipsis})
@@ -343,7 +392,8 @@ export struct PhoneOmnibox {
       }.layoutWeight(1).height(56).accessibilityGroup(true).onClick(() => this.useClipboard(false))
       PhoneActionButton({source:this.clipboard?.text ? $r('app.media.phone_omnibox_conceal') : $r('app.media.phone_omnibox_reveal'),
         label:this.clipboard?.text ? '隐藏剪贴板内容' : '显示剪贴板内容', activate:() => this.useClipboard(true)})
-    }.width('100%').height(56)
+    }.width('calc(100% - 16vp)').height(60).id('phoneOmniboxClipboard')
+      .margin({top:this.showingPage() ? 13 : 0}).backgroundColor(this.colors.module).borderRadius(16)
   }
 
   @Builder
@@ -355,9 +405,9 @@ export struct PhoneOmnibox {
             Image(item.history ? $r('app.media.phone_history') : $r('app.media.phone_search'))
               .width(24).height(24).fillColor(this.colors.subtle)
           } else {
-            PhoneSiteIcon({ url:item.url, diameter:32, icons:this.icons, fetch:this.fetchIcon })
+            this.addressIcon(item.url)
           }
-        }.width(56)
+        }.width(this.iconWidth())
         Column({space:2}) {
           Text(item.search ? item.title || item.fill || item.url : item.detail || item.title || item.url).fontSize(16)
             .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(this.colors.ink)
@@ -387,20 +437,27 @@ export struct PhoneOmnibox {
       }
       Column() {
         this.field()
-        List({scroller:this.results}) {
-          if (this.showingPage()) { ListItem() { this.pageActions() } }
-          if (this.clipboard) { ListItem() { this.clipboardRow() } }
-          if (this.showSites()) { ListItem() { this.frequentSites() } }
-          ForEach(this.rows(), (item: SearchSuggestion, index: number) => {
-            ListItem() { this.matchRow(item) }
-          }, (item: SearchSuggestion, index: number) => JSON.stringify([index,item]))
-        }.width('100%').height(this.listHeight()).margin({top:this.listHeight() > 0 ? 8 : 0})
-          .id('phoneOmniboxSuggestions').backgroundColor(this.colors.module).borderRadius(16).clip(true)
+        Scroll(this.results) {
+          Column() {
+            if (this.showingPage()) { this.pageActions() }
+            if (this.clipboard) { this.clipboardRow() }
+            if (this.showSites()) { this.frequentSites() }
+            if (this.rows().length) {
+              Column() {
+                ForEach(this.rows(), (item: SearchSuggestion) => {
+                  this.matchRow(item)
+                }, (item: SearchSuggestion, index: number) => JSON.stringify([index,item]))
+              }.width('calc(100% - 16vp)').backgroundColor(this.colors.module).borderRadius(16).clip(true)
+                .margin({top:!this.showSites() && (this.showingPage() || this.clipboard) ? 13 : 0})
+            }
+          }.width('100%')
+        }.width('100%').constraintSize({maxHeight:this.suggestionHeight()})
+          .margin({top:this.tablet ? 8 : 4}).id('phoneOmniboxSuggestions').align(Alignment.Top)
           .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
           .transition(TransitionEffect.translate({y:-12}).combine(TransitionEffect.OPACITY)
-            .animation({duration:225, curve:Curve.FastOutSlowIn}))
+            .animation({curve:settingsPageSpring}))
       }.id('phoneOmniboxPanel').width(this.frame().width).height(this.tablet ? 'auto' : '100%')
-        .padding({top:this.tablet ? 8 : 4,left:8,right:8,bottom:8})
+        .padding({top:8,bottom:8})
         .position({x:this.frame().left,y:this.tablet ? -4 : 0})
         .borderRadius(this.tablet ? 24 : 0)
         .backgroundColor(this.colors.tile)

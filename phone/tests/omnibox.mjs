@@ -1,0 +1,172 @@
+import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const read = file => readFileSync(new URL('../ets/' + file + '.ets', import.meta.url), 'utf8');
+const layout = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(read('PhoneLayout'))));
+function component(file, names, context = {}) {
+  const source = read(file);
+  const methods = names.map(name => {
+    const start = source.search(new RegExp('^  private (?:async )?' + name + '\\(', 'm'));
+    assert.ok(start >= 0, name);
+    return source.slice(start, source.indexOf('\n  }', start) + 4);
+  });
+  return runInNewContext(stripTypeScriptTypes('(class Host {\n' + methods.join('\n') + '\n})'),
+    { ...layout, ...context });
+}
+
+const Browser = component('PhoneBrowser', ['editAddress', 'navigationReady', 'requestSuggestions',
+  'shareOmniboxPage', 'stopEditing', 'openBrowserLink']);
+const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 'clipboardEligible',
+  'rows', 'change', 'showAttachments', 'iconWidth', 'suggestionHeight'], { setTimeout: fn => fn() });
+const version = 'chrome://version/';
+
+function focus(overrides = {}) {
+  const sent = [], shares = [], actions = [];
+  const page = Object.assign(new Browser(), {
+    regularTabs:[{id:7}], activeId:7, currentUrl:version, privateMode:false, showStartPage:false,
+    library:'', pageVisible:true, suggestions:[{url:'https://stale.test/'}],
+    send(...args) { sent.push(args); }, action(...args) { actions.push(args); },
+    shareSelection(text) { shares.push(text); }, sharePage() { shares.push('web'); },
+    getUIContext() { return { getFocusController: () => ({ clearFocus() {} }) }; }
+  }, overrides);
+  page.editAddress();
+  const box = Object.assign(new Box(), {
+    mounted:true, clipboardTab:7, privateMode:page.privateMode, query:page.address,
+    currentUrl:page.currentUrl, home:page.showStartPage, preview:page.searchImage?.jpeg || '',
+    suggestions:page.suggestions, sites:[], provider:{google:true, images:true},
+    results:{scrollTo() {}}, focusInput(caret) { this.caret = caret; },
+    suggest(text) { page.address = text; page.requestSuggestions(text); }
+  });
+  return {page, box, sent, shares, actions};
+}
+
+test('touching the address bar on a restored WebUI tab starts empty and fetches local tiles', () => {
+  const {box, sent, page, actions} = focus();
+  assert.equal(box.query, '');
+  assert.equal(box.pageLabel(), 'chrome://version');
+  assert.equal(box.showingPage(), true);
+  assert.equal(box.clipboardEligible(), true);
+  assert.equal(box.showSites(), false);
+  assert.equal(box.rows().length, 0);
+  assert.deepEqual(sent, [['topsites'], ['suggestFocus', '']]);
+  box.sites = [{url:'https://example.test/'}];
+  assert.equal(box.showSites(), true);
+  box.suggestions = [{url:version}, {url:'https://example.test/'}];
+  assert.deepEqual(box.rows(), [{url:'https://example.test/'}]);
+  page.openBrowserLink(version);
+  assert.deepEqual(actions, [['internalLink', version]]);
+});
+
+test('editing uses the canonical current URL and clearing returns to the current-page card', () => {
+  for (const currentUrl of [version, 'chrome://flags/#some-flag', 'chrome://gpu/', 'https://example.test/q?q=test']) {
+    const {box, sent} = focus({currentUrl});
+    box.sites = [{url:'https://example.test/'}];
+    box.change(currentUrl, true);
+    assert.equal(box.query, currentUrl);
+    assert.equal(box.caret, currentUrl.length);
+    assert.deepEqual(sent.at(-1), ['suggest', currentUrl]);
+    assert.equal(box.showingPage(), false);
+    assert.equal(box.clipboardEligible(), false);
+    assert.equal(box.showSites(), false);
+    box.change('', true);
+    assert.equal(box.caret, 0);
+    assert.deepEqual(sent.at(-1), ['suggestFocus', '']);
+    assert.equal(box.showingPage(), true);
+    assert.equal(box.showSites(), true);
+    assert.equal(box.clipboardEligible(), true);
+  }
+});
+
+test('home, file URIs and overlays do not turn into current-page suggestions', () => {
+  const home = focus({showStartPage:true, currentUrl:''});
+  assert.equal(home.box.showingPage(), false);
+  assert.deepEqual(home.sent, [['suggestFocus','']]);
+  const recent = focus({library:'最近打开的标签页'});
+  assert.equal(recent.box.query, 'chrome://recent-tabs');
+  assert.equal(recent.box.showingPage(), false);
+  for (const value of ['chrome://newtab/', 'chrome://new-tab-page/', 'chrome://new-tab-page-third-party/',
+    'chrome-native://settings', 'chrome-untrusted://example/', 'chrome://version@invalid/',
+    'chrome://version:443/', 'about:blank', 'data:text/plain,x', 'file:///test.html', 'javascript:alert(1)']) {
+    assert.equal(layout.omniboxPage(value, false), false, value);
+  }
+});
+
+test('private browsing, restore and image previews do not request regular suggestions or tiles', () => {
+  for (const options of [{privateMode:true}, {awaitingRestore:true}, {searchImage:{jpeg:'example'}}]) {
+    assert.deepEqual(focus(options).sent, []);
+  }
+  for (const currentUrl of [version, 'https://example.test/']) {
+    const {box} = focus({privateMode:true, currentUrl});
+    box.sites = [{url:'https://example.test/'}];
+    assert.equal(box.showingPage(), currentUrl !== version);
+    assert.equal(box.showSites(), false);
+    assert.equal(box.showAttachments(), false);
+    assert.equal(box.clipboardEligible(), false);
+  }
+  const {box} = focus({searchImage:{jpeg:'test'}});
+  assert.equal(box.showingPage(), false);
+  assert.equal(box.clipboardEligible(), false);
+});
+
+test('share uses the internal origin only, retains native web sharing and ignores stale actions', () => {
+  for (const [url, expected] of [[version, 'chrome://version'], ['chrome://flags/path?test=1#abc', 'chrome://flags'],
+    ['https://example.test/', 'web']]) {
+    const {page, shares} = focus({currentUrl:url});
+    page.shareOmniboxPage(7, url);
+    assert.deepEqual(shares, [expected]);
+    assert.equal(page.editing, false);
+    page.shareOmniboxPage(7, url);
+    assert.equal(shares.length, 1);
+  }
+  for (const updates of [{activeId:9}, {currentUrl:'chrome://gpu/'}, {pageVisible:false}, {address:'x'},
+    {tabSheet:true}, {library:'settings'}, {searchImage:{}}, {privateMode:true}, {showStartPage:true}]) {
+    const {page, shares} = focus();
+    Object.assign(page, updates);
+    page.shareOmniboxPage(7, version);
+    assert.deepEqual(shares, []);
+  }
+});
+
+test('the plus menu uses available image search and split screens use the compact icon column', () => {
+  const {box} = focus();
+  assert.equal(box.showAttachments(), true);
+  box.provider = {google:true, images:false};
+  assert.equal(box.showAttachments(), false);
+  box.provider = {google:false, images:true};
+  assert.equal(box.showAttachments(), false);
+  assert.equal(box.iconWidth(), 56);
+  box.largeScreen = true;
+  assert.equal(box.iconWidth(), 40);
+  box.tablet = true;
+  assert.equal(box.iconWidth(), 56);
+  for (const large of [true, false]) {
+    const minimum = large ? 8 : 6;
+    for (const width of [120, 260, 320, 350, 412, 504, 640, 880]) {
+      assert.equal(layout.omniboxTileGap(width, large, true), minimum);
+      const gap = layout.omniboxTileGap(width, large, false);
+      assert.ok(gap >= minimum);
+      const full = Math.floor((width - 60) / (80 + minimum));
+      if (full > 0) { assert.ok(Math.abs(width - 20 - full * (80 + gap) - 40) < 0.001); }
+    }
+  }
+});
+
+test('the keyboard constrains suggestions without shrinking the full-height phone backdrop', () => {
+  const {box} = focus();
+  box.availableHeight = 640;
+  assert.equal(box.suggestionHeight(), 564);
+  box.availableHeight -= 310;
+  assert.equal(box.suggestionHeight(), 254);
+  box.tablet = true;
+  assert.equal(box.suggestionHeight(), 250);
+  box.availableHeight = 64;
+  assert.equal(box.suggestionHeight(), 0);
+  const panel = read('PhoneOmnibox').split("}.id('phoneOmniboxPanel')")[1];
+  assert.match(panel, /height\(this.tablet \? 'auto' : '100%'\)/);
+  assert.match(panel, /backgroundColor\(this.colors.tile\)/);
+  const owner = read('PhoneBrowser').split('  focusedAddress() {')[1].split('  private shortcuts()')[0];
+  assert.match(owner, /height\('100%'\)\s*\.backgroundColor\(this.fullToolbar\(\) \? Color.Transparent : this.colors.tile\)/);
+});

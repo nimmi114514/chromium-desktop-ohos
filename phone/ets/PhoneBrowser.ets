@@ -23,7 +23,7 @@ import inputMethod from '@ohos.inputMethod';
 import { canOfferExternalLink } from 'web_engine/src/main/ets/utils/PhoneExternalLinks';
 import notificationManager from '@ohos.notificationManager';
 import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlpha, homeSearchWidth, homeSideInset,
-  HomeTileLayout, homeTileLayout, internalAddressLabel, nativeAddress, nativePageInset, nativeTabScene, settingsAddressPage,
+  HomeTileLayout, homeTileLayout, internalAddressLabel, nativeAddress, nativePageInset, nativeTabScene, omniboxPage, settingsAddressPage,
   SELECTION_MENU_GAP, SelectionMenuPlacement, selectionMenuPlacement, showStrip, splitSettings, sameTabBounds,
   TabBounds, tabColumns, tabletDisplay, TabPageBounds, tabPageBounds, tabTargetVisible,
   TabletToolbar, tabletToolbar, tabletLocation, twoColumnFeed } from './PhoneLayout';
@@ -2533,8 +2533,10 @@ struct PhoneBrowser {
     const recent = this.library === '最近打开的标签页';
     if (recent) { this.library = ''; }
     this.fromHomeSearch = fromHomeSearch || !!this.searchImage;
+    // On touch focus the active URL is context for EditUrlSuggestion, not
+    // typed input. The recent-tabs overlay is not the tab underneath it.
     this.address = recent ? 'chrome://recent-tabs' :
-      this.showStartPage || /^https?:\/\//i.test(this.currentUrl) ? '' : this.currentUrl;
+      this.showStartPage || omniboxPage(this.currentUrl, this.privateMode) ? '' : this.currentUrl;
     this.editing = true;
     this.requestSuggestions(this.address);
   }
@@ -2551,7 +2553,11 @@ struct PhoneBrowser {
       this.send('suggest', '');
       return;
     }
-    if (!text) { this.suggestions = []; }
+    if (!text) {
+      this.suggestions = [];
+      // Restoring a document directly may never have mounted the NTP.
+      if (!this.showStartPage && omniboxPage(this.currentUrl, this.privateMode)) { this.send('topsites'); }
+    }
     this.send(text ? 'suggest' : 'suggestFocus', text);
   }
 
@@ -4235,6 +4241,20 @@ struct PhoneBrowser {
     return this.privateMode ? /^https?:/.test(this.currentUrl) : this.regularWebDocument;
   }
 
+  private shareOmniboxPage(tab: number, address: string): void {
+    if (!this.editing || !this.pageVisible || this.tabSheet || this.library || this.showStartPage ||
+        this.searchImage || this.address || tab !== this.activeId || address !== this.currentUrl ||
+        !omniboxPage(address, this.privateMode)) { return; }
+    this.stopEditing();
+    if (/^chrome:\/\//i.test(address)) {
+      // WebUI is not a system hyperlink. Share only the internal page name,
+      // never the page's diagnostic data, query, fragment or subpath.
+      this.shareSelection(address.split('/', 3).join('/'));
+    } else {
+      this.sharePage();
+    }
+  }
+
   private sharePage(): void {
     this.menuOpen = false;
     if (!this.privateMode) {
@@ -4320,6 +4340,7 @@ struct PhoneBrowser {
             !this.tabSheet && !this.signinStage && !this.signinSheet && !this.voiceRequest ? this.activeId : -1,
           selectClipboard: (item: ClipboardSuggestion) => this.useClipboard(item),
           query:$address, suggestions:$suggestions, tablet:this.fullToolbar(), viewport:this.windowWidth,
+          largeScreen:this.largeScreen, landscape:this.landscape, currentTab:this.activeId,
           availableHeight:this.windowHeight - this.toolbarTop() -
             Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight)),
           anchorLeft:this.addressLeft, anchorWidth:this.addressWidth, startY:this.searchOriginY(),
@@ -4331,7 +4352,7 @@ struct PhoneBrowser {
           fetchIcon:(url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
           suggest:(text: string) => this.requestSuggestions(text), submit:() => this.submitAddress(),
           open:(url: string) => this.openBrowserLink(url), dismiss:() => this.stopEditing(),
-          share:() => this.sharePage(),
+          share:(tab: number, address: string) => this.shareOmniboxPage(tab, address),
           remove:(url: string) => { if (!this.privateMode && this.editing) { this.send('deleteSuggestion', url); } },
           notice:(message: string) => this.showNotice(message),
           startVoice:() => this.startVoiceSearch(),
