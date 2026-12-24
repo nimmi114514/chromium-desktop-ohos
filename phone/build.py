@@ -83,6 +83,20 @@ def stage_shared_sources(project):
                     '-i', PHONE / 'native/phone-hap.patch'], cwd=project, check=True)
 
 
+def stage_domain_suffixes(port, project):
+    # Only the ICANN root labels are needed to distinguish a bare hostname
+    # from dotted prose. Use the same snapshot as the phone engine.
+    source = port / 'src/net/base/registry_controlled_domains/effective_tld_names.dat'
+    icann = source.read_text(encoding='utf-8').split('// ===BEGIN ICANN DOMAINS===', 1)[1]
+    roots = {line.strip().rsplit('.', 1)[-1].encode('idna').decode('ascii').lower()
+             for line in icann.split('// ===END ICANN DOMAINS===', 1)[0].splitlines()
+             if line.strip() and not line.startswith('//')}
+    dest = project / 'web_engine/src/main/ets/utils/PhoneDomainSuffixes.ets'
+    dest.write_text('// Generated from the Public Suffix List (MPL 2.0, https://publicsuffix.org/list/).\n'
+                    'export const domainSuffixes: string = ' + json.dumps(' ' + ' '.join(sorted(roots)) + ' ') + ';\n',
+                    encoding='utf-8')
+
+
 def prepare_signing_profile(project, supplied):
     profile = project / 'build-profile.json5'
     if supplied:
@@ -210,6 +224,7 @@ def main():
                        ('ets/PhoneTabStrip.ets', 'chromium/src/main/ets/pages/PhoneTabStrip.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
+    stage_domain_suffixes(port, project)
     # The starting window draws at intrinsic pixel size. Its density variants
     # in phone/resources are separate from both high-resolution launcher icons.
     shutil.copytree(PHONE / 'app-resources', project / 'AppScope/resources', dirs_exist_ok=True)

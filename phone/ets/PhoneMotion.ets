@@ -147,6 +147,46 @@ function EmptyContent(): void {}
 @Builder
 function EmptyPage(_name: string): void {}
 
+// EdgeEffect.dampStretchVector uses the same normalized pull on both axes.
+function edgeStretch(pull: number, extent: number): number {
+  if (extent <= 0) { return 0; }
+  const distance = Math.min(1, Math.abs(pull) / extent);
+  return 0.016 * (distance + 1 - Math.exp(-distance * Math.E / 0.33));
+}
+
+// Android's HomeModulesRecyclerView has no page to scroll to with a single
+// card. Anchor the pulled edge and stretch the content like PhoneEdgeStretch.
+@Component
+export struct PhoneHomeCard {
+  @BuilderParam content: () => void = EmptyContent;
+  @State private stretch: number = 0;
+  @State private rightEdge: boolean = false;
+  private widthVp: number = 0;
+
+  private drag(distance: number): void {
+    if (distance !== 0) { this.rightEdge = distance < 0; }
+    this.stretch = edgeStretch(distance, this.widthVp);
+  }
+
+  private release(): void {
+    if (!this.stretch) { return; }
+    this.getUIContext().animateTo({ curve: settingsPageSpring }, () => { this.stretch = 0; });
+  }
+
+  build() {
+    Stack() {
+      Column() { this.content() }.width('100%')
+        .scale({ x: 1 + this.stretch, y: 1, centerX: this.rightEdge ? '100%' : '0%' })
+    }.width('100%')
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.widthVp = Number(size.width); })
+      .priorityGesture(PanGesture({ direction: PanDirection.Horizontal, fingers: 1, distance: 8 })
+        .onActionStart((event: GestureEvent) => this.drag(event.offsetX))
+        .onActionUpdate((event: GestureEvent) => this.drag(event.offsetX))
+        .onActionEnd(() => this.release())
+        .onActionCancel(() => this.release()))
+  }
+}
+
 // Stretch only the viewport's contents. A fixed header, footer or sheet
 // handle stays outside this clip. No controller is needed for an empty state.
 @Component
@@ -180,9 +220,8 @@ export struct PhoneEdgeStretch {
     }
 
     this.excess = Math.max(-this.viewport, Math.min(this.viewport, next));
-    const distance = Math.abs(this.excess) / this.viewport;
     if (this.excess !== 0) { this.bottomEdge = this.excess < 0; }
-    this.stretch = 0.016 * (distance + 1 - Math.exp(-distance * Math.E / 0.33));
+    this.stretch = edgeStretch(this.excess, this.viewport);
   }
 
   private release(): void {

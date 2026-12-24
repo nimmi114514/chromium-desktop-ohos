@@ -31,7 +31,7 @@ import { CLIPBOARD_BLOCKED_EVENT, requestClipboardRead, ClipboardSuggestion } fr
 import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
 import { display, ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
-import { PhoneForegroundTab, PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring, settingsSearchTransition } from './PhoneMotion';
+import { PhoneForegroundTab, PhonePageScroll, PhoneHomeCard, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring, settingsSearchTransition } from './PhoneMotion';
 import { image } from '@kit.ImageKit';
 import { systemShare } from '@kit.ShareKit';
 import defaultAppMgr from '@ohos.bundle.defaultAppManager';
@@ -577,6 +577,9 @@ struct PhoneBrowser {
   @State windowWidth: number = 0;
   @State windowHeight: number = 0;
   private ntpScroller: Scroller = new Scroller();
+  @State private homePullTab: number = -1;
+  @State private homePullRequest: number = 0;
+  private homePullTimer: number = -1;
   @State private ntpScrollY: number = 0;
   @State @Watch('syncBarColors') pageColor: number = -1;
   @State back: boolean = false;
@@ -1772,18 +1775,18 @@ struct PhoneBrowser {
   }
 
   private secondarySurface(scene: string): ResourceColor {
-    if (scene === 'settings' || scene === 'downloadSettings') { return this.colors.ntp; }
+    if (scene === 'settings' || scene === 'downloadSettings' || scene === '帮助和反馈') { return this.colors.ntp; }
     if (scene === 'bookmarks' || scene === 'history' || scene === 'clearData') {
       return this.colors.bookmarkSurface;
     }
-    return ['最近打开的标签页','帮助和反馈'].includes(scene) ? this.colors.module : this.colors.toolbar;
+    return scene === '最近打开的标签页' ? this.colors.module : this.colors.toolbar;
   }
 
   private bottomSurface(): ResourceColor {
-    if (this.signinStage || this.signinSheet || this.library === '帮助和反馈' || this.library === '最近打开的标签页') { return this.colors.module; }
+    if (this.signinStage || this.signinSheet || this.library === '最近打开的标签页') { return this.colors.module; }
     if (this.library === 'bookmarks' || this.library === 'history' || this.library === 'clearData') { return this.colors.bookmarkSurface; }
     if (this.tabSheet) { return this.colors.toolbar; }
-    if (this.library === 'settings') { return this.colors.ntp; }
+    if (this.library === 'settings' || this.library === '帮助和反馈') { return this.colors.ntp; }
     if (this.showStartPage && !this.library && !this.editing && !this.privateMode) {
       return this.ntpSurface();
     }
@@ -2299,6 +2302,7 @@ struct PhoneBrowser {
       }
     }
     this.cancelDiscover();
+    this.endHomePull();
     this.pendingHomeAction = undefined;
     this.voiceRequest = undefined;
     this.clearSnackbars();
@@ -2339,6 +2343,7 @@ struct PhoneBrowser {
     this.setPageFullscreen(false);
     ++this.authEpoch;
     this.cancelDiscover();
+    this.endHomePull();
     this.getUIContext().getHostContext()?.eventHub.off(PHONE_NOTICE_EVENT, this.showNotice);
     this.getUIContext().getHostContext()?.eventHub.off(CLIPBOARD_BLOCKED_EVENT, this.clipboardBlocked);
     this.clearSnackbars();
@@ -2496,7 +2501,7 @@ struct PhoneBrowser {
     if (!this.editing || this.address || this.searchImage || this.awaitingRestore ||
         !this.pageVisible || this.privateMode || this.library || this.tabSheet) { return; }
     if (item.link) {
-      this.action('open', item.text);
+      if (item.destination) { this.action('open', item.destination); }
     } else {
       // Use the existing current-tab search path. Never feed clipboard text
       // to the autocomplete service or interpret it as a browser command.
@@ -4803,6 +4808,32 @@ struct PhoneBrowser {
     if (this.canSearchHome(request)) { this.action('homeAI', JSON.stringify(request)); }
   }
 
+  private endHomePull(): void {
+    clearTimeout(this.homePullTimer);
+    this.homePullTab = -1;
+    this.homePullRequest = 0;
+  }
+
+  private pullingHome(): boolean {
+    return this.activeId >= 0 && (this.homePullTab === this.activeId ||
+      (this.homePullRequest > 0 && this.homePullRequest === this.discoverRequest && this.discoverTab === this.activeId));
+  }
+
+  private refreshHome(): void {
+    if (this.pullingHome() || !this.pageVisible || !this.showStartPage || this.activeId < 0 || this.privateMode ||
+        this.awaitingRestore || this.tabSheet || this.library || this.signinStage || this.editing) { return; }
+    // Like FeedSurfaceMediator.manualRefresh, only refresh an available stream.
+    // Keep local tiles usable without Discover, a network or a signed-in account.
+    this.endHomePull();
+    this.homePullTab = this.activeId;
+    this.send('topsites');
+    this.requestDiscover(true);
+    this.homePullRequest = this.discoverRequest;
+    // Give the local refresh a short settling interval. A joined feed request
+    // keeps the indicator active until it completes, is cancelled or times out.
+    this.homePullTimer = setTimeout(() => { this.homePullTab = -1; }, 350);
+  }
+
   private discoverChanged(): void {
     this.clearDiscover(false);
     this.invalidateHomePreviews();
@@ -5194,10 +5225,8 @@ struct PhoneBrowser {
             // Avoid invalidating the header on every frame deep in Discover.
             this.ntpScrollY = Math.min(300, this.ntpScroller.currentOffset()?.yOffset ?? 0);
           },
-          refreshEnabled: this.discoverEnabled && this.homeProvider.google,
-          refreshing: this.discoverRequest > 0 && this.discoverNext > 0,
-          refresh: () => this.requestDiscover(true) })
-      }.id('phoneNtpSurface').onDisAppear(() => { this.ntpScrollY = 0; }).width('100%').height('100%').padding({ top: this.toolbarTop() + 56 })
+          refreshEnabled: true, refreshing: this.pullingHome(), refresh: () => this.refreshHome() })
+      }.id('phoneNtpSurface').onDisAppear(() => { this.ntpScrollY = 0; this.endHomePull(); }).width('100%').height('100%').padding({ top: this.toolbarTop() + 56 })
         .backgroundColor((this.backgroundName || this.homeTheme.url) ? Color.Transparent : this.ntpSurface())
       if (this.largeScreen && this.ntpInset() >= 72) {
         Button({type:ButtonType.Circle}) {
@@ -5331,12 +5360,15 @@ struct PhoneBrowser {
               })
             }.padding({ left: this.shortcutEdge(), right: this.shortcutEdge() })
           }.id('phoneNtpTiles').scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
             .width('100%').height(118).borderRadius(24).clip(true).margin({ top: 12 })
             .backgroundColor(this.colors.module)
         }
         if (this.cardsVisible && this.showResume) {
           ForEach(this.tabs.filter((tab: PhoneTab) => tab.id === this.lastWebTab && /^https?:/.test(tab.url)),
-            (tab: PhoneTab) => { this.resumeCard(tab) }, (tab: PhoneTab) => tab.id + tab.url)
+            (tab: PhoneTab) => {
+              PhoneHomeCard() { this.resumeCard(tab) }
+            }, (tab: PhoneTab) => tab.id + tab.url)
         }
       }.id('phoneNtpPrimary').width(this.ntpSearchWidth())
       if (this.discoverEnabled && this.homeProvider.google && !this.privateMode) {
@@ -7811,10 +7843,10 @@ struct PhoneBrowser {
       if (name === '帮助和反馈' || name === '删除浏览数据') {
         Column() {
           if (name === '帮助和反馈') {
-            PhoneHelp({bottomInset:this.bottomInset, close:() => this.navigateBack(), link:(url: string) => this.googleLink(url)})
+            PhoneHelp({bottomInset:Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight)), close:() => this.navigateBack(), link:(url: string) => this.googleLink(url)})
           } else { this.deletion(true) }
         }.width('100%').height('100%').padding({top:this.topInset})
-          .backgroundColor(name === '帮助和反馈' ? this.colors.module : this.colors.bookmarkSurface)
+          .backgroundColor(name === '帮助和反馈' ? this.colors.ntp : this.colors.bookmarkSurface)
       } else { this.settingsPage(name, (param as SettingsTarget)?.title || '') }
     }.hideTitleBar(true)
       .onBackPressed(() => {
@@ -8091,7 +8123,7 @@ struct PhoneBrowser {
           }.width('100%').layoutWeight(1).align(Alignment.Top)
         }.width('100%').height('100%').backgroundColor(this.colors.page)
       } else if (scene === '帮助和反馈') {
-        PhoneHelp({ bottomInset: this.bottomInset, close: () => this.exitSecondary(), link: (url: string) => this.googleLink(url) })
+        PhoneHelp({ bottomInset: Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight)), close: () => this.exitSecondary(), link: (url: string) => this.googleLink(url) })
 
       } else if (scene === 'clearData') {
         this.deletion(true)

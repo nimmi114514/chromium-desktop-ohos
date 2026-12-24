@@ -3,6 +3,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import systemDateTime from '@ohos.systemDateTime';
 import url from '@ohos.url';
 import window from '@ohos.window';
+import { domainSuffixes } from './PhoneDomainSuffixes';
 
 export const CLIPBOARD_BLOCKED_EVENT = 'chromium.phone.clipboardBlocked';
 
@@ -43,6 +44,7 @@ export interface ClipboardSuggestion {
   change: number;
   link: boolean;
   text: string;
+  destination?: string;
 }
 
 // Keep only the change counter and a local monotonic deadline. Clipboard
@@ -68,10 +70,42 @@ export async function detectClipboard(board: pasteboard.SystemPasteboard): Promi
   const types = await board.getMimeTypes();
   const plain = types.includes(pasteboard.MIMETYPE_TEXT_PLAIN);
   if (!plain && !types.includes(pasteboard.MIMETYPE_TEXT_URI)) { return undefined; }
-  const patterns = await board.detectPatterns([pasteboard.Pattern.URL]);
-  const link = patterns.includes(pasteboard.Pattern.URL);
+  const patterns = await board.detectPatterns([pasteboard.Pattern.URL, pasteboard.Pattern.HTTP_URL]);
+  const link = patterns.includes(pasteboard.Pattern.URL) || patterns.includes(pasteboard.Pattern.HTTP_URL);
   if ((!link && !plain) || board.getChangeCount() !== change) { return undefined; }
   return { change, link, text: '' };
+}
+
+// Model ClipboardImpl.getUrl(): take just the first web address in reading
+// order. A leading/trailing CJK word is not part of a Latin hostname.
+// Do not split a URL at balanced path parentheses.
+function trimLink(value: string): string {
+  let end = value.length;
+  let depth = 0;
+  for (let i = 0; i < end; ++i) {
+    if (value[i] === '(') { depth++; }
+    if (value[i] === ')') {
+      if (depth === 0) { end = i; break; }
+      depth--;
+    }
+  }
+  return value.slice(0, end).replace(/[.,;!]+$/, '');
+}
+
+function webSuggestion(text: string, change: number): ClipboardSuggestion | undefined {
+  const explicit = /^https?:\/\//i.test(text);
+  const destination = explicit ? text : 'https://' + text;
+  if (text.includes('\\') || /\s/.test(text)) { return undefined; }
+  try {
+    const parsed = url.URL.parseURL(destination);
+    const host = parsed.hostname;
+    if (!host || parsed.username || parsed.password || !/^https?:$/i.test(parsed.protocol)) { return undefined; }
+    if (/(?:^|\.)-|-(?:\.|$)/.test(host)) { return undefined; }
+    if (!explicit && !domainSuffixes.includes(' ' + host.slice(host.lastIndexOf('.') + 1).toLowerCase() + ' ')) {
+      return undefined;
+    }
+    return { change, link: true, text, destination };
+  } catch (_) { return undefined; }
 }
 
 export function classifyClipboard(raw: string, change: number): ClipboardSuggestion | undefined {
@@ -79,15 +113,25 @@ export function classifyClipboard(raw: string, change: number): ClipboardSuggest
   if (!text || text.length > 8192 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(text)) {
     return undefined;
   }
-  if (/^https?:\/\//i.test(text) && !/\s/.test(text)) {
-    try {
-      const parsed = url.URL.parseURL(text);
-      if (!parsed.hostname || parsed.username || parsed.password || text.includes('\\')) { return undefined; }
-      return { change, link: true, text };
-    } catch (_) { return undefined; }
+  // Never salvage a nested host from a command, credentials or a malformed
+  // authority. Only plain HTTP(S) is eligible for navigation.
+  if (/(?:^|\s)(?:javascript|data|file|content|chrome|chrome-native|about|intent|blob|ftp|mailto|tel):/i.test(text) ||
+      /(?:^|[^a-z0-9+.-])(?!https?:)[a-z][a-z\d+.-]*:\/\//i.test(text) ||
+      /https?:\/\/[^\s/?#]*[@\\]/i.test(text)) { return undefined; }
+  const pattern = /(?:^|[\s\u3400-\u9fff，。！？；：“”‘’、（）【】《》(<,"'])((?:https?:\/\/)?(?:[a-z0-9-]{1,63}\.)+[a-z0-9-]{1,63}(?::\d{1,5})?(?:[/?#][^\s<>"'，。！？；：“”‘’、（）【】《》]*)?)/ig;
+  let match = pattern.exec(text);
+  while (match) {
+    const candidate = trimLink(match[1]);
+    // Don't accept part of a longer label, a malformed port or an email.
+    const after = text.slice(pattern.lastIndex, pattern.lastIndex + 2);
+    if (!/^[a-z0-9_@:\\-]|^\.[a-z0-9-]/i.test(after)) {
+      const suggestion = webSuggestion(candidate, change);
+      if (suggestion) { return suggestion; }
+    }
+    match = pattern.exec(text);
   }
-  if (/^(?:javascript|data|file|content|chrome|chrome-native|about|intent|blob|ftp|mailto|tel):/i.test(text) ||
-    /^[a-z][a-z\d+.-]*:\/\//i.test(text) && !/\s/.test(text)) { return undefined; }
+  // Keep standalone localized domains, intranet hosts and IP literals working.
+  if (/^https?:\/\//i.test(text) && !/\s/.test(text)) { return webSuggestion(text, change); }
   return { change, link: false, text };
 }
 
@@ -98,5 +142,6 @@ export async function readClipboard(board: pasteboard.SystemPasteboard, change: 
   const plain = data.getPrimaryText();
   if (plain) { return classifyClipboard(plain, change); }
   const uri = data.getPrimaryUri();
-  return uri && /^https?:\/\//i.test(uri) ? classifyClipboard(uri, change) : undefined;
+  const suggestion = uri && /^https?:\/\//i.test(uri) ? classifyClipboard(uri, change) : undefined;
+  return suggestion?.link ? suggestion : undefined;
 }

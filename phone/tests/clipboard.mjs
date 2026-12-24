@@ -51,12 +51,12 @@ function scenario() {
     off(type,fn) { assert.equal(fn,this.listener); this.listener = undefined; }
   };
   const api = runInNewContext(script, {
-    $r:key=>key,
+    $r:key=>key, domainSuffixes:' cn com net org uk ',
     abilityAccessCtrl:{createAtManager:()=>manager,GrantStatus:{PERMISSION_GRANTED:0}},
     url:{URL:{parseURL:s=>new URL(s)}},
     window:{getLastWindow:async()=>manager},
     systemDateTime:{getUptime:()=>now+board.age,TimeType:{STARTUP:0}},
-    pasteboard:{getSystemPasteboard:()=>board,Pattern:{URL:0},MIMETYPE_TEXT_PLAIN:'text/plain',MIMETYPE_TEXT_URI:'text/uri'},
+    pasteboard:{getSystemPasteboard:()=>board,Pattern:{URL:0,HTTP_URL:3},MIMETYPE_TEXT_PLAIN:'text/plain',MIMETYPE_TEXT_URI:'text/uri'},
     clearTimeout(){}, setTimeout(fn,ms){ if (ms === 50) fn(); else board.expire = fn; return 1; }
   });
   const ctx = {applicationInfo:{accessTokenId:1}};
@@ -107,13 +107,82 @@ test('copied text is submitted to the selected engine only on tap', async () => 
   assert.deepEqual(JSON.parse(actions[0][1]),{tab:4,provider:'search',query:'示例 查询'});
 });
 
-test('a URL in prose cannot silently change a navigation into a search', async () => {
-  const {board,box,selected} = scenario();
-  board.text = 'see ' + link;
+test('URLs in prose open only the first matching address without submitting the rest', async () => {
+  const {board,box,selected,browser,actions} = scenario();
+  board.text = 'see ' + link + '，或者 https://example.org';
   await box.refreshClipboard();
+  assert.equal(board.reads, 0);
+  await box.useClipboard(false);
+  assert.equal(selected.length,1);
+  assert.equal(selected[0].text,link);
+  browser.useClipboard(selected[0]);
+  assert.deepEqual(actions,[['open',link]]);
+});
+
+test('a bare URL missed by metadata needs a second tap, and stays unmodified on the clipboard', async () => {
+  const {board,box,selected,browser,actions} = scenario();
+  const mixed = 'qwer一二三四www.bing.com五六七八tyui';
+  board.text = mixed;
+  await box.refreshClipboard();
+  assert.equal(box.clipboard.link,false);
+  assert.equal(board.reads,0);
+  await box.useClipboard(false);
+  assert.equal(selected.length,0);
+  assert.equal(box.clipboard.link,true);
+  assert.equal(box.clipboard.text,'www.bing.com');
+  await box.useClipboard(false);
+  browser.useClipboard(selected[0]);
+  assert.deepEqual(actions,[['open','https://www.bing.com']]);
+  assert.equal(board.text,mixed);
+});
+
+test('URL metadata can be a false positive, preview the actual action before search', async () => {
+  const {board,box,selected} = scenario();
+  board.text = '普通文字';
+  board.detectPatterns = async () => [3];
+  await box.refreshClipboard();
+  assert.equal(box.clipboard.link,true);
   await box.useClipboard(false);
   assert.equal(selected.length,0);
   assert.equal(box.clipboard.link,false);
+  assert.equal(box.clipboard.text,board.text);
+});
+
+test('mixed link boundaries preserve paths, ports and queries, ignoring email and file names', () => {
+  const {api} = scenario();
+  for (const [input, want] of [
+    ['打开（www.bing.com），接着 example.org','www.bing.com'],
+    ['file.txt example.co.uk/a(b)?id=1#here','example.co.uk/a(b)?id=1#here'],
+    ['链接：https://example.test:8443/路径？看看','https://example.test:8443/路径'],
+    ['中文HTTP://127.0.0.1:8123/hello。','HTTP://127.0.0.1:8123/hello'],
+    ['visit (https://example.com/p(a)).','https://example.com/p(a)'],
+    ['mail@test.org or example.cn','example.cn'],
+    ['https://[::1]:8000/','https://[::1]:8000/'],
+    ['example.com','example.com'],
+    ['https://例子.中国/路径','https://例子.中国/路径'],
+    ['a'.repeat(8000)+' 中文www.bing.com结束','www.bing.com'],
+  ]) {
+    const item=api.classifyClipboard(input,1);
+    assert.equal(item?.link,true,input);
+    assert.equal(item.text,want);
+    assert.equal(item.destination,/^https?:/i.test(want) ? want : 'https://' + want);
+  }
+  for (const text of ['hello@example.org','example.invalid','foo.txt','v1.2.3','my.example.com_abc','123.456',
+    'http://example.com:99999', 'test.org:abc','foo-bar-.com','https://example.com@other.org/',
+    'javascript:location="https://example.org"','转发 ftp://example.com/file','资料 https://user:pass@example.org/a']) {
+    assert.ok(!api.classifyClipboard(text,1)?.link,text);
+  }
+});
+
+test('the revealed link cannot be replaced by a second read under the same metadata', async () => {
+  const {board,box,selected} = scenario();
+  board.text = '测试https://example.com/';
+  await box.refreshClipboard();
+  await box.useClipboard(true);
+  assert.equal(box.clipboard.text,'https://example.com/');
+  board.text = 'https://example.org/';
+  await box.useClipboard(false);
+  assert.equal(selected.length,0);
   assert.equal(box.clipboard.text,board.text);
 });
 

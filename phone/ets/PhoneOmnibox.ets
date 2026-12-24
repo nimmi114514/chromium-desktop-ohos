@@ -137,9 +137,9 @@ export struct PhoneOmnibox {
         this.notice('没有可用的剪贴板内容');
         return;
       }
-      // A detected URL can be just one part of a paragraph. Show the
-      // corrected action before allowing a search instead of a navigation.
-      if (reveal || result.link !== item.link) {
+      // Metadata can miss a bare domain or mistake text for a URL. Let the
+      // user confirm any changed action or destination before submitting it.
+      if (reveal || result.link !== item.link || (item.text && item.text !== result.text)) {
         this.clipboard = result;
       } else {
         this.selectClipboard(result);
