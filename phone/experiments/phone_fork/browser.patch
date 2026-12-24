@@ -1,0 +1,28 @@
+--- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
++++ b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
+@@ -176,8 +176,10 @@
+         '--ohos-phone-ua-hosts=' + PHONE_COMPAT_HOSTS.join(','));
+       // The phone profile targets API 26, which exposes the platform capability query.
+       let canStartRenderer = false;
++      let unsupported = false;
+       try {
+         canStartRenderer = childProcessManager.isNativeChildProcessSupported();
++        unsupported = canStartRenderer === false;
+       } catch {
+         LogUtil.warn(TAG, 'Native child process capability unavailable on phone');
+       }
+@@ -191,7 +193,13 @@
+           '--disable-session-crashed-bubble'];
+         if (googleConfig) { vec_args.push('--gaia-config=' + googleConfig); }
+       }
+-      if (!canStartRenderer) {
++      // Dedicated dev build only. A failed capability query, crash recovery
++      // and the credential verification process keep the regular fallback.
++      vec_args = vec_args.filter(arg => arg !== '--ohos-phone-fork');
++      if (unsupported && deviceInfo.deviceType === 'phone' && !vault &&
++        !AppStorage.get<boolean>('phoneRecoverAfterCrash') && !vec_args.includes('--single-process')) {
++        vec_args.push('--ohos-phone-fork', '--renderer-process-limit=4');
++      } else if (!canStartRenderer) {
+         vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
+       }
+       vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');

@@ -1,0 +1,36 @@
+--- a/web_engine/oh-package.json5
++++ b/web_engine/oh-package.json5
+@@ -7,6 +7,7 @@
+   "license": "Apache-2.0",
+   "devDependencies": {
+     'libadapter.so': 'file:./src/main/cpp/types/libadapter',
++    'libchildprobe.so': 'file:./src/main/cpp/types/libchildprobe',
+   },
+   "dependencies": {
+     "inversify": "^6.0.1",
+--- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
++++ b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
+@@ -29,5 +29,6 @@
+ import { PHONE_COMPAT_HOSTS, phoneRelease } from './PhoneUserAgent';
+ import childProcessManager from '@ohos.app.ability.childProcessManager';
++import childProbe from 'libchildprobe.so';
+ import { bundleManager } from '@kit.AbilityKit';
+ import LogUtil from "./LogUtil";
+ import { deviceInfo } from '@kit.BasicServicesKit';
+@@ -177,10 +178,15 @@
+       // The phone profile targets API 26, which exposes the platform capability query.
+       let canStartRenderer = false;
++      let queryResult = -1;
+       try {
+         canStartRenderer = childProcessManager.isNativeChildProcessSupported();
++        queryResult = canStartRenderer ? 1 : 0;
+       } catch {
+         LogUtil.warn(TAG, 'Native child process capability unavailable on phone');
+       }
+       const vault = AppStorage.get<string>('phoneVaultRequest');
++      if (!vault) {
++        setTimeout(() => { childProbe.start(queryResult); }, 5000);
++      }
+       if (vault && /^[3-6pb]:[0-9]{1,5}$/.test(vault)) {
+         // Build from scratch. No external URI, dev flags, alternate GAIA
+         // origin, session restore or extensions in the verification process.

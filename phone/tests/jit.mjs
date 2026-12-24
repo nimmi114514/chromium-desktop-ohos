@@ -12,12 +12,16 @@ const patch = readFileSync(new URL('../native/phone-hap.patch', import.meta.url)
 const start = patch.indexOf('diff --git a/' + path);
 assert.notEqual(start, -1);
 const dir = mkdtempSync('/tmp/phone-jit-');
-let phone;
+let phone, forkExperiment;
 try {
   const helper = dir + '/CmdArgsHelper.ets';
   writeFileSync(helper, desktop);
   phone = execFileSync('patch', ['--batch', '--silent', '--fuzz=0', '--output=-', helper], {
     input: patch.slice(start, patch.indexOf('diff --git ', start + 1)), encoding: 'utf8',
+  });
+  writeFileSync(helper, phone);
+  forkExperiment = execFileSync('patch', ['--batch', '--silent', '--fuzz=0', '--output=-', helper], {
+    input: readFileSync(new URL('../experiments/phone_fork/browser.patch', import.meta.url)), encoding: 'utf8',
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });
@@ -38,9 +42,11 @@ test('the phone renderer disables only document PiP and receives the phone switc
   assert.deepEqual(runtime.match(/\w*PictureInPicture\w*/g), ['DocumentPictureInPictureAPI']);
 });
 
-for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verification', phone]]) {
+for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verification', phone],
+  ['experiment', forkExperiment]]) {
   const code = stripTypeScriptTypes(source.replace(/^import .*$/gm, '').replaceAll('export ', ''));
-  function launchArgs(native, deviceType = 'phone', sdkApiVersion = 26, childProcesses = false) {
+  function launchArgs(native, deviceType = 'phone', sdkApiVersion = 26, childProcesses = false,
+    recover = false, vault = name === 'verification') {
     const helper = runInNewContext(code + '\nCmdArgsHelper', {
       deviceInfo: { deviceType, sdkApiVersion },
       bundleManager: {
@@ -49,14 +55,32 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
       },
       JsBindingUtils: { getNativeContext: () => native },
       ContextType: {}, LogUtil: { warn() {} }, getContext: () => ({ resourceDir: 'resources' }),
-      childProcessManager: { isNativeChildProcessSupported: () => childProcesses },
-      AppStorage: { get: () => name === 'verification' ? '3:4321' : undefined },
+      childProcessManager: { isNativeChildProcessSupported() {
+        if (childProcesses instanceof Error) throw childProcesses;
+        return childProcesses;
+      } },
+      AppStorage: { get: key => key === 'phoneRecoverAfterCrash' ? recover : vault ? '3:4321' : undefined },
       phoneRelease: () => 'test', PHONE_COMPAT_HOSTS: [],
     });
     helper.prepareGoogleConfig = () => null;
     const args = Array.from(helper.buildArgs('about:blank', undefined, undefined, name !== 'desktop'));
-    assert.equal(args.includes('--ohos-phone-vault=3:4321'), name === 'verification');
+    assert.equal(args.includes('--ohos-phone-vault=3:4321'), vault);
     return args;
+  }
+
+  if (name === 'experiment') {
+    test('fork experiment preserves the regular fallback on errors, recovery and verification', () => {
+      for (const args of [
+        launchArgs({}, 'phone', 26, new Error('no capability')),
+        launchArgs({}, 'phone', 26, false, true),
+        launchArgs({}, 'phone', 26, false, false, true),
+        launchArgs({}, 'tablet'),
+      ]) {
+        assert.ok(args.includes('--single-process') && args.includes('--ohos-phone-renderer-fallback'));
+        assert.ok(!args.includes('--ohos-phone-fork'));
+        assert.ok(!args.includes('--renderer-process-limit=4'));
+      }
+    });
   }
 
   function flags(...params) {
@@ -73,7 +97,10 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
     for (const childProcesses of [false, true]) {
       const args = launchArgs({ ShouldDisableJit: () => false }, 'phone', 26, childProcesses);
       assert.equal(args.includes('--ohos-phone-ui'), name !== 'desktop');
-      assert.equal(args.includes('--single-process'), name !== 'desktop' && !childProcesses);
+      const fork = name === 'experiment' && !childProcesses;
+      assert.equal(args.includes('--ohos-phone-fork'), fork);
+      assert.equal(args.includes('--single-process'), name !== 'desktop' && !childProcesses && !fork);
+      if (fork) assert.ok(args.includes('--in-process-gpu') && args.includes('--renderer-process-limit=4'));
       assert.deepEqual(args.filter(arg => /^--(?:enable|disable)-blink-features(?:=|$)/.test(arg) ||
         arg.startsWith('--disable-') && arg.includes('PictureInPicture')), []);
     }

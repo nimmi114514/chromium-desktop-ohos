@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Local scroll test</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;overflow:hidden;background:#e9edf4;color:#16233a;height:100%;font:15px sans-serif}
+main{height:100%;overflow-y:scroll;overflow-x:hidden;overflow-anchor:none;scroll-behavior:auto;overscroll-behavior:none}
+article{margin:12px;display:grid;grid-template-columns:1fr 92px;gap:8px;background:white;border-radius:16px;box-shadow:0 3px 12px #28345b1c;padding:15px;overflow:hidden}
+h2{margin:0;font-size:17px}p{margin:6px 0;color:#425269;line-height:1.45}
+i{display:inline-block;vertical-align:bottom;background:linear-gradient(130deg,hsl(var(--h) 61% 80%),hsl(var(--h) 72% 47%));width:28px;height:18px;margin-right:9px;border-radius:7px}
+figure{margin:0;border-radius:10px;background:radial-gradient(ellipse at 80% 75%,#ffffffe0,transparent 65%),linear-gradient(150deg,hsl(var(--h) 81% 43%),hsl(var(--h) 65% 78%));overflow:hidden;display:flex;align-items:center}
+svg{width:100%;height:68px} footer{grid-column:span 2;display:flex;gap:8px}
+span{font-size:12px;background:#eaf0f7;border-radius:11px;padding:4px 8px;color:#34506e}
+#done{position:fixed;inset:0;display:grid;align-content:center;justify-items:center;line-height:2;background:#eff5ff;color:#183367}
+#done[hidden]{display:none} b{font-size:24px}
+</style>
+<main></main><div id="done" hidden></div>
+<script>
+'use strict';
+const run = __CONFIG__;
+const root = document.querySelector('main'), done = document.getElementById('done');
+history.scrollRestoration = 'manual';
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+let hidden = document.hidden, changed = false;
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hidden=true});
+let startWidth=innerWidth, startHeight=innerHeight, startupChanged=false;
+window.addEventListener('resize',()=>{if(innerWidth!==startWidth||innerHeight!==startHeight)changed=true});
+const longTasks = [];
+if(PerformanceObserver.supportedEntryTypes.includes('longtask')){
+  new PerformanceObserver(list=>{
+    for(const e of list.getEntries())longTasks.push([e.startTime,e.duration])
+  }).observe({type:'longtask',buffered:true});
+}
+const n=360, distance=14400, duration=8000, warmup=700;
+const buildStart=performance.now();
+let html='';
+for(let i=0;i<n;i++){
+  let d='M0 52';
+  for(let a=1;a<=76;a++) d+=' L'+(a*2)+' '+(48+((i*73+a*131+a*a*3)%29)-Math.floor(a/4));
+  html+='<article style="--h:'+((i*53)%360)+'"><section><h2><i></i>合成图表 '+(i+1)+'</h2>'+
+    '<p>本地固定内容，测试页面排版与滚动。相同工作量，不访问外部资源。</p></section>'+
+    '<figure><svg viewBox="0 0 152 90"><path d="'+d+'" stroke="white" stroke-width="2" fill="none"/></svg></figure>'+
+    '<footer><span>渲染测试</span><span>分组 '+(1+i%7)+'</span><span>统计 '+(i*17%113)+'</span></footer></article>';
+}
+root.innerHTML=html;
+html='';
+void root.scrollHeight;
+const layoutEnd=performance.now();
+const warm=[], frames=[];
+let first=0, firstCallback=0, last=0, start=0, peak=0, furthest=0;
+requestAnimationFrame(t=>{
+  firstCallback=performance.now();
+  first=last=t;
+  requestAnimationFrame(rest)
+});
+function rest(t){
+  if(t>last)warm.push(t-last);
+  last=t;
+  if(t-firstCallback<warmup){requestAnimationFrame(rest);return}
+  startupChanged=changed||innerWidth!==startWidth||innerHeight!==startHeight;
+  startWidth=innerWidth;startHeight=innerHeight;changed=false;
+  start=t;
+  requestAnimationFrame(scrollFrame)
+}
+function scrollFrame(t){
+  if(t>last)frames.push(t-last);
+  last=t;
+  const progress=Math.min(1,(t-start)/duration);
+  const y=distance*(1-Math.abs(2*progress-1));
+  root.scrollTop=y;
+  if(y>peak){peak=y;furthest=root.scrollTop}
+  if(progress<1){requestAnimationFrame(scrollFrame);return}
+  // Allow paint and long-task records from the last sampled frame to arrive.
+  setTimeout(upload,180)
+}
+function paint(name){return performance.getEntriesByName(name,'paint')[0]?.startTime??null}
+async function upload(){
+  const nav=performance.getEntriesByType('navigation')[0];
+  const payload={
+    width:startWidth,height:startHeight,dpr:devicePixelRatio,hidden,changed,startup_changed:startupChanged,
+    first_paint_ms:paint('first-paint'),fcp_ms:paint('first-contentful-paint'),
+    response_start_ms:nav?.responseStart??null,response_end_ms:nav?.responseEnd??null,
+    dom_build_start_ms:buildStart,layout_end_ms:layoutEnd,first_raf_ms:firstCallback,
+    scroll_start_ms:start,scroll_end_ms:last,elapsed_ms:performance.now(),extent_px:root.scrollHeight-root.clientHeight,peak_px:furthest,
+    long_task_supported:PerformanceObserver.supportedEntryTypes.includes('longtask'),
+    long_tasks_ms:longTasks.filter(a=>a[0]<last).map(a=>a[1]),warm_ms:warm,frames_ms:frames
+  };
+  done.hidden=false;
+  done.textContent='正在保存 '+run.id;
+  try{
+    const r=await fetch('/result/'+run.key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const summary=await r.json();
+    document.title=(summary.valid?'OK ':'CHECK ')+run.id;
+    done.innerHTML='<b>'+document.title+'</b><div>FCP '+(summary.fcp_ms??'—')+' ms</div><div>'+summary.fps+' FPS · P95 '+summary.p95_ms+' ms</div>';
+  }catch(e){done.textContent='保存失败 '+run.id+' '+e.message}
+}
+</script></html>

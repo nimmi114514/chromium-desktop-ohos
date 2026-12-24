@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Testrun-M</title>
+<link rel="icon" href="data:,">
+<style>
+body {margin:0;color:#102838;background:#e9edf3;font:20px sans-serif}
+main {height:100dvh;display:grid;align-content:center;justify-items:center;gap:1em}
+button {padding:1em;background:#214f77;border:0;color:white;font:inherit;border-radius:1em}
+</style>
+<main><strong></strong><button disabled>准备中</button></main>
+<script>
+'use strict';
+const {group, index, mib} = __RETENTION_CONFIG__;
+const id = 'Testrun-M' + index;
+const channel = new BroadcastChannel('fixture-' + group);
+const button = document.querySelector('button');
+document.title = document.querySelector('strong').textContent = id;
+function announce(event) {
+  return fetch('/status/' + group + '/' + index + '/' + event, {method:'POST', keepalive:true});
+}
+if (index) {
+  // Write to every page. Keep the backing allocation reachable until the tab closes.
+  window.hold = new Uint8Array(mib * 1024 * 1024);
+  for (let i = 0; i < window.hold.length; i += 4096) window.hold[i] = 1 + ((i >>> 12) % 251);
+  channel.onmessage = e => {
+    if (e.data === 'finish') window.close();
+  };
+  addEventListener('pagehide', () => announce('hidden'), {once:true});
+}
+function enable() {
+  button.textContent = index === 3 ? '结束测试 M3' : '打开负载 M' + (index + 1);
+  button.disabled = false;
+  button.onclick = () => {
+    if (index < 3) {
+      window.open('/hold/' + group + '/' + (index + 1), '_blank', 'noopener');
+    } else {
+      channel.postMessage('finish');
+      window.close();
+    }
+  };
+}
+if (!index) {
+  channel.onmessage = e => {
+    if (e.data === 'finish') announce('finished');
+  };
+}
+requestAnimationFrame(() => requestAnimationFrame(async () => {
+  enable();
+  await announce('ready');
+}));
+</script>
+</html>

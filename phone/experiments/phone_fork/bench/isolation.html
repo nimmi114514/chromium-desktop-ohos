@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local frame test</title>
+<style>
+body{padding:1em;font:18px sans-serif;color:#183367;background:#eff5ff}
+progress,iframe{display:block;border:0;width:100%;margin:1em auto}
+</style>
+<h3>Local frame test</h3>
+<progress max="100"></progress>
+<output></output>
+<script>
+const result = document.querySelector('output');
+const bar = document.querySelector('progress');
+const outer = 'http://127.0.0.1:' + location.port;
+const inner = 'http://localhost:' + location.port;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+if (location.origin === inner && window !== parent) {
+  let active = false;
+  addEventListener('message', async e => {
+    if (e.source !== parent || e.origin !== outer || e.data !== 'start' || active) return;
+    active = true;
+    const begin = performance.now();
+    for (let i = 0; i < 16; i++) {
+      const until = performance.now() + 90;
+      while (performance.now() < until) {}
+      bar.value = (i + 1) * 100 / 16;
+      await wait(160);
+    }
+    active = false;
+    parent.postMessage({elapsed: performance.now() - begin}, outer);
+  });
+  parent.postMessage('ready', outer);
+} else if (location.origin === outer && window === parent) {
+  const frame = document.createElement('iframe');
+  let invalid = false, finish;
+  for (const event of ['visibilitychange', 'resize']) {
+    addEventListener(event, () => { invalid = true; });
+  }
+  const ready = new Promise(resolve => {
+    addEventListener('message', e => {
+      if (e.origin !== inner || e.source !== frame.contentWindow) return;
+      if (e.data === 'ready') resolve();
+      else if (finish && Number.isFinite(e.data?.elapsed)) finish(e.data.elapsed);
+    });
+  });
+  frame.src = inner + '/worker';
+  document.body.append(frame);
+  (async () => {
+    await ready;
+    await wait(1200);
+    invalid = document.hidden;
+    const rows = [];
+    for (let i = 1; i <= 3; i++) {
+      await wait(550);
+      const frames = [];
+      let last = await new Promise(requestAnimationFrame);
+      let id;
+      function tick(t) {
+        if (t > last) frames.push(t - last);
+        last = t;
+        bar.value = (bar.value + 1) % 100;
+        id = requestAnimationFrame(tick);
+      }
+      id = requestAnimationFrame(tick);
+      const done = new Promise(resolve => { finish = resolve; });
+      frame.contentWindow.postMessage('start', inner);
+      const elapsed = await done;
+      cancelAnimationFrame(id);
+      rows.push({elapsed, frames});
+      result.textContent = i + ' / 3';
+    }
+    const r = await fetch('/save/__KEY__', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({invalid, rows})});
+    if (r.ok) document.title = result.textContent = 'Local frame test OK';
+  })();
+}
+</script>
+</html>

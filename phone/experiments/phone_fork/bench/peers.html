@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local peer test</title>
+<link rel="icon" href="data:,">
+<style>
+body {display:grid; height:100dvh; place-items:center; margin:0; background:#e9edf3; color:#102838}
+button {border:0; padding:1em; background:#214f77; color:white; font:20px sans-serif; border-radius:1em}
+</style>
+<button disabled>准备中</button>
+<script>
+'use strict';
+const token = '__TOKEN__';
+const channel = new BroadcastChannel('peers-' + token);
+const button = document.querySelector('button');
+function show(s) { document.title = button.textContent = s; }
+if (location.pathname === '/peers') {
+  document.title = 'Local peer test';
+  button.textContent = '打开同站测试';
+  button.disabled = false;
+  button.onclick = () => window.open('/run/' + token, '_blank', 'noopener');
+  channel.onmessage = ({data}) => {
+    if (data !== 'work' || !document.hidden) return;
+    const start = performance.now();
+    while (performance.now() - start < 90) {}
+    channel.postMessage(document.hidden ? 'done' : 'invalid');
+  };
+} else {
+  show('Local peer run');
+  const frame = () => new Promise(requestAnimationFrame);
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function test() {
+    await sleep(1200);
+    if (document.hidden) throw new Error();
+    let invalid = false;
+    document.addEventListener('visibilitychange', () => { invalid = true; });
+    const gaps = [];
+    for (let i = 0; i < 8; i++) {
+      await sleep(160);
+      const times = [await frame()];
+      let done = false;
+      channel.onmessage = ({data}) => {
+        invalid ||= data !== 'done';
+        done = true;
+      };
+      channel.postMessage('work');
+      do {
+        times.push(await frame());
+        if (invalid || times.at(-1) - times[0] > 2000) throw new Error();
+      } while (!done);
+      times.push(await frame());
+      times.push(await frame());
+      gaps.push(Math.round(Math.max(...times.slice(1).map((t, i) => t - times[i]))));
+    }
+    if (invalid) throw new Error();
+    const r = await fetch('/save/' + token, {method:'POST', body:gaps.join(',')});
+    if (!r.ok) throw new Error();
+    show('Local peer OK');
+    button.disabled = false;
+    button.onclick = () => window.close();
+  }
+  test().catch(() => show('Local peer invalid'));
+}
+</script>
+</html>

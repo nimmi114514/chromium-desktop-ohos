@@ -97,6 +97,46 @@ def stage_domain_suffixes(port, project):
                     encoding='utf-8')
 
 
+def stage_child_probe(project, studio, fork_dir=None):
+    """Opt-in, self-contained NDK probe. Never stage it in a production project."""
+    source = PHONE / 'experiments/child_process'
+    subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1',
+                    '-i', source / 'hook.patch'], cwd=project, check=True)
+    types = project / 'web_engine/src/main/cpp/types/libchildprobe'
+    types.mkdir(parents=True, exist_ok=True)
+    (types / 'oh-package.json5').write_text(json.dumps({
+        'name': 'libchildprobe.so', 'version': '1.0.0', 'types': './index.d.ts',
+    }))
+    (types / 'index.d.ts').write_text('export const start: (queryResult: number) => void;\n')
+    ndk = studio.resolve() / 'sdk/default/openharmony/native'
+    library = project / 'chromium/libs/arm64-v8a/libchildprobe.so'
+    library.parent.mkdir(parents=True, exist_ok=True)
+    if fork_dir:
+        # Take the process snapshot before engine startup, never in a delayed callback.
+        helper = project / 'web_engine/src/main/ets/utils/CmdArgsHelper.ets'
+        text = helper.read_text()
+        delayed = 'setTimeout(() => { childProbe.start(queryResult); }, 5000);'
+        if text.count(delayed) != 1:
+            raise ValueError('Missing child probe trigger')
+        helper.write_text(text.replace(delayed, 'if (queryResult === 0) { childProbe.start(queryResult); }'))
+        subprocess.run([
+            ndk / 'llvm/bin/clang++.exe', '--target=aarch64-linux-ohos', '--sysroot=' + win(ndk / 'sysroot'),
+            '-std=c++20', '-D__OHOS_API__=26', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC',
+            '-fvisibility=hidden', '-shared', '-static-libstdc++',
+            '-Wl,-z,defs,-z,relro,-z,now,-soname,libchildprobe.so', '-I' + win(fork_dir),
+            win(PHONE / 'experiments/phone_fork/check.cc'), win(fork_dir / 'fork_server_ohos.cc'),
+            '-lace_napi.z', '-lhilog_ndk.z', '-ldl', '-o', win(library),
+        ], check=True)
+        return
+    subprocess.run([
+        ndk / 'llvm/bin/clang.exe', '--target=aarch64-linux-ohos', '--sysroot=' + win(ndk / 'sysroot'),
+        '-std=c11', '-D__OHOS_API__=26', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC',
+        '-fvisibility=hidden', '-shared', '-Wl,-z,defs,-z,relro,-z,now,-soname,libchildprobe.so',
+        win(source / 'probe.c'), win(source / 'bridge.c'), '-lchild_process', '-lace_napi.z',
+        '-lhilog_ndk.z', '-lipc_capi', '-o', win(library),
+    ], check=True)
+
+
 def prepare_signing_profile(project, supplied):
     profile = project / 'build-profile.json5'
     if supplied:
@@ -141,6 +181,25 @@ def profile_has_web_fido(profile, project):
         return None
 
 
+FORK_LIMITS = (2, 3, 4)
+
+
+def stage_fork_policy(project, limit, per_site=False):
+    """Only the generated fork project gets the experimental launch policy."""
+    if limit not in FORK_LIMITS:
+        raise ValueError('Unknown experimental renderer reuse threshold')
+    policy = (PHONE / 'experiments/phone_fork/browser.patch').read_bytes()
+    default = b"'--renderer-process-limit=4'"
+    if policy.count(default) != 1:
+        raise ValueError('Unexpected phone fork policy template')
+    options = f"'--renderer-process-limit={limit}'"
+    if per_site:
+        options += ", '--process-per-site'"
+    subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1'],
+                   input=policy.replace(default, options.encode()),
+                   cwd=project, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=Path, default=ROOT.parent / 'chromium158-ohos')
@@ -148,6 +207,16 @@ def main():
     parser.add_argument('--reuse-phone-engine', action='store_true',
                         help='Reuse the two libraries already built by build-engine.sh')
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--experimental-phone-fork', action='store_true',
+                      help='Dev only, try same-UID renderer and utility children in a separate phone HAP')
+    parser.add_argument('--phone-renderer-limit', type=int, choices=FORK_LIMITS,
+                        help='Set the experimental soft process limit in a separate test artifact')
+    parser.add_argument('--phone-process-per-site', action='store_true',
+                        help='Try Chromium process-per-site in a separate fork experiment artifact')
+    mode.add_argument('--phone-fork-probe', action='store_true',
+                      help='Test only the early fork service and FD round trips with the existing engine')
+    mode.add_argument('--child-process-probe', action='store_true',
+                      help='Build a separate diagnostic HAP with a native child process IPC probe')
     mode.add_argument('--native-passkeys', action='store_true',
                       help='Keep the native-passkeys output subdirectory for existing scripts')
     mode.add_argument('--without-native-passkeys', action='store_true',
@@ -155,8 +224,18 @@ def main():
     parser.add_argument('--build-profile', type=Path,
                         help='Optional Hvigor profile configured for the phone bundle')
     args = parser.parse_args()
+    if args.phone_renderer_limit is not None and not args.experimental_phone_fork:
+        parser.error('--phone-renderer-limit requires --experimental-phone-fork')
+    if args.phone_process_per_site and not args.experimental_phone_fork:
+        parser.error('--phone-process-per-site requires --experimental-phone-fork')
     web_fido = not args.without_native_passkeys
     project = PHONE / 'build' / ('project' if web_fido else 'compat-project')
+    probe = args.child_process_probe or args.phone_fork_probe
+    probe_name = 'phone-fork-probe' if args.phone_fork_probe else 'child-process-probe'
+    if probe:
+        project = PHONE / 'build' / probe_name
+    elif args.experimental_phone_fork:
+        project = PHONE / 'build/fork-project'
     stage_manifests(project, web_fido)
     if web_fido:
         profile = args.build_profile or project / 'build-profile.json5'
@@ -170,12 +249,19 @@ def main():
         elif grant is None and args.build_profile:
             print('Could not verify the web FIDO2 grant. Keeping the declaration.', file=sys.stderr)
     port = args.port.resolve()
+    runtime = PHONE / 'build' / ('fork-runtime' if args.experimental_phone_fork else 'runtime')
     if not args.reuse_phone_engine:
-        subprocess.run(['bash', PHONE / 'build-engine.sh', port, args.studio], check=True)
+        options = ['--experimental-phone-fork'] if args.experimental_phone_fork else []
+        subprocess.run(['bash', PHONE / 'build-engine.sh', port, args.studio, *options], check=True)
+    symbols = subprocess.check_output(['readelf', '--wide', '--dyn-syms', runtime / 'libadapter.so'])
+    if (b'IsPhoneForkBrowser' in symbols) != args.experimental_phone_fork:
+        parser.error('Unexpected phone engine process configuration')
 
     # Materialize a separate DevEco project. The desktop signing profile and
     # desktop build outputs are never inputs to the phone build.
     stage_shared_sources(project)
+    if args.experimental_phone_fork:
+        stage_fork_policy(project, args.phone_renderer_limit or 4, args.phone_process_per_site)
     # Both shells use the same HUKS session handling and BLE service filters.
     for name in ('PhoneCable.ets', 'PhoneGpmVerification.ets'):
         copy(ROOT / 'web_engine/src/main/ets/passkeys' / name,
@@ -243,11 +329,16 @@ def main():
     sys.path.insert(0, str(port / 'scripts'))
     from verify_hap_contents import allocated_sections
 
-    copy(PHONE / 'build/runtime/resources.pak', project / 'web_engine/src/main/resources/resfile/resources.pak')
+    copy(runtime / 'resources.pak', project / 'web_engine/src/main/resources/resfile/resources.pak')
     native = project / 'chromium/libs/arm64-v8a'
     libs = ['libadapter.so', 'libchrome_main_web.so']
     for lib in libs:
-        copy(PHONE / 'build/runtime' / lib, native / lib)
+        copy(runtime / lib, native / lib)
+    if args.experimental_phone_fork or args.phone_fork_probe:
+        copy(port / 'phone/fork/LICENSE', project / 'chromium/src/main/resources/rawfile/phone_fork.LICENSE')
+    if probe:
+        stage_child_probe(project, args.studio, port / 'phone/fork' if args.phone_fork_probe else None)
+        libs.append('libchildprobe.so')
     subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                     '-File', win(PHONE / 'build.ps1'), '-Project', win(project),
                     '-Studio', win(args.studio)], check=True)
@@ -255,7 +346,15 @@ def main():
     identity = json.loads((PHONE / 'app.json5').read_text())['app']
     kinds = ['unsigned'] if not args.build_profile else ['unsigned', 'signed']
     artifacts = PHONE / 'outputs'
-    if args.native_passkeys:
+    if probe:
+        artifacts /= probe_name
+    elif args.experimental_phone_fork:
+        artifacts /= 'phone-fork'
+        if args.phone_renderer_limit is not None:
+            artifacts /= f'limit-{args.phone_renderer_limit}'
+        if args.phone_process_per_site:
+            artifacts /= 'per-site'
+    elif args.native_passkeys:
         artifacts /= 'native-passkeys'
     elif args.without_native_passkeys:
         artifacts /= 'compat'
@@ -263,6 +362,17 @@ def main():
         hap = output / f'chromium-default-{kind}.hap'
         with ZipFile(hap) as archive, TemporaryDirectory() as temp:
             metadata = json.loads(archive.read('module.json'))
+            if ('libs/arm64-v8a/libchildprobe.so' in archive.namelist()) != probe:
+                raise ValueError('Unexpected child process probe packaging')
+            abc = archive.read('ets/modules.abc')
+            if (b'--ohos-phone-fork' in abc) != args.experimental_phone_fork:
+                raise ValueError('Unexpected phone fork launch policy')
+            if args.experimental_phone_fork:
+                limits = [n for n in FORK_LIMITS if f'--renderer-process-limit={n}'.encode() in abc]
+                if limits != [args.phone_renderer_limit or 4]:
+                    raise ValueError('Unexpected renderer reuse threshold in phone HAP')
+                if (b'--process-per-site' in abc) != args.phone_process_per_site:
+                    raise ValueError('Unexpected process-per-site configuration in phone HAP')
             check_passkey_permission(metadata['module'], web_fido)
             assert metadata['app']['bundleName'] == identity['bundleName']
             assert metadata['module']['deviceTypes'] == ['phone']
