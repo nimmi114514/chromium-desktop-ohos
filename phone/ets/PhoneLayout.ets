@@ -314,8 +314,8 @@ export function homeSideInset(tablet: boolean, width: number, landscapeContentHe
   return Math.max(regular, (width - Math.max(240, landscapeContentHeight * 1.778)) / 2);
 }
 
-// The header and feed have separate width budgets. Apply the Android NTP
-// search margins once to the window, then constrain to the visible column.
+// Apply the Android search margins once to the window. All NTP modules,
+// including the two Discover lanes together, share this centered width.
 export function homeSearchWidth(tablet: boolean, width: number, sideInset: number): number {
   const column = width - 2 * sideInset;
   const wide = width >= WIDE_CONTENT_WIDTH;
@@ -342,6 +342,29 @@ export function omniboxBounds(tablet: boolean, width: number, left: number, anch
 // end margins. Overflow remains scrollable instead of compressing each tile.
 export function homeTileEdge(width: number, count: number): number {
   return Math.max(20, (width - count * 64 - Math.max(0, count - 1) * 16) / 2);
+}
+
+export interface HomeTileLayout {
+  width: number;
+  inset: number;
+  edge: number;
+  gap: number;
+  overflow: boolean;
+}
+
+// SuggestionsConfig.getTileStyle and MostVisitedTilesMediator. Portrait
+// phones hint at a fifth tile. Android allows at most 4 dp of overlap.
+// Reduce the hit boxes equally on both sides for a negative interval, so
+// adjacent ArkUI targets never overlap and their centers stay unchanged.
+export function homeTileLayout(tablet: boolean, landscape: boolean, windowWidth: number,
+  windowHeight: number, column: number, count: number): HomeTileLayout {
+  const tile = tablet || Math.min(windowWidth, windowHeight) <= 320 ? 64 : 80;
+  const edge = tablet ? homeTileEdge(column, count) : landscape ? 16 : 12;
+  const interval = tablet || landscape ? 16 : Math.max(-4, (column - edge - tile * 4.5) / 4);
+  const overlap = Math.max(0, -interval);
+  const extent = 2 * edge + count * tile + Math.max(0, count - 1) * interval;
+  return { width: tile - overlap, inset: 4 - overlap / 2, edge: edge + overlap / 2,
+    gap: Math.max(0, interval), overflow: extent > column + 0.5 };
 }
 
 // Android FeedSurfaceMediator uses the outer window width for the span count.

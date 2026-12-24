@@ -191,27 +191,76 @@ test('edge scrolling ramps symmetrically and stops away from the edges', () => {
   assert.equal(layout.stripEdgeVelocity(0, 0), 0);
 });
 
-test('NTP keeps the search and action row inside the centered feed', () => {
-  for (const [tablet, width, feed, search] of [
+test('NTP logo, search, actions, tiles, resume card and Discover share a centered column', () => {
+  const browser = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
+  const start = browser.indexOf('  homeContent() {');
+  const end = browser.indexOf("}.id('phoneNtpPrimary').width(this.ntpSearchWidth())", start);
+  assert.ok(start >= 0 && end > start);
+  const column = browser.slice(start, end);
+  for (const module of ['phoneNtpLogo', 'this.homeSearchBox()', 'phoneNtpActions', 'this.shortcutRow()',
+    'PhoneHomeCard()', 'PhoneDiscover(']) {
+    assert.ok(column.includes(module), module);
+  }
+  const discover = readFileSync(new URL('../ets/PhoneDiscover.ets', import.meta.url), 'utf8');
+  assert.match(discover, /\.id\('phoneDiscover'\)\.width\('100%'\)/);
+  for (const [tablet, width, outer, modules] of [
     [false, 360, 328, 328],
     [true, 411, 379, 379],
     [true, 599, 567, 567],
     [true, 600, 456, 400],
     [true, 707, 563, 507],
     [true, 773, 629, 573],
+    [true, 800, 656, 600],
     [true, 984, 840, 680],
+    [true, 1000, 840, 680],
     [true, 1200, 840, 680],
     [true, 1280, 880, 680],
     [true, 1600, 1200, 680],
     [true, 1920, 1200, 680],
   ]) {
     const side = layout.homeSideInset(tablet, width, 0);
-    assert.equal(width - 2 * side, feed);
-    assert.equal(layout.homeSearchWidth(tablet, width, side), search);
+    assert.equal(width - 2 * side, outer);
+    assert.equal(layout.homeSearchWidth(tablet, width, side), modules);
   }
   assert.equal(layout.twoColumnFeed(true, 699), false);
   assert.equal(layout.twoColumnFeed(true, 700), true);
   assert.equal(layout.twoColumnFeed(false, 900), false);
+});
+
+test('phone shortcuts keep the Android pitch, 48 dp disks and a hint of the next item', () => {
+  for (const width of [280, 320, 321, 360, 393, 412, 480, 598]) {
+    const column = width - 32;
+    const tile = width <= 320 ? 64 : 80;
+    const row = layout.homeTileLayout(false, false, width, 820, column, 8);
+    const pitch = row.width + row.gap;
+    assert.equal(row.edge + row.width / 2, 12 + tile / 2);
+    assert.equal(row.width - 2 * row.inset, tile - 8);
+    assert.equal(pitch, Math.max(tile - 4, (column - 12 - tile / 2) / 4));
+    assert.ok(row.overflow);
+    assert.ok(row.gap >= 0 && row.inset >= 2);
+  }
+  const flat = layout.homeTileLayout(false, true, 720, 320, 380, 6);
+  assert.deepEqual([flat.width, flat.edge, flat.gap], [64, 16, 16]);
+  const wide = layout.homeTileLayout(false, true, 780, 340, 520, 4);
+  assert.deepEqual([wide.width, wide.edge, wide.gap, wide.overflow], [80, 16, 16, false]);
+  for (const count of [1, 5, 6, 7, 12]) {
+    const row = layout.homeTileLayout(true, false, 707, 773, 507, count);
+    assert.equal(row.width, 64);
+    assert.equal(row.gap, 16);
+    assert.equal(row.overflow, count >= 7);
+    assert.equal(row.edge, layout.homeTileEdge(507, count));
+  }
+});
+
+test('Discover has an inset thumbnail on only the first story and rounded, inset large photos', () => {
+  const feed = readFileSync(new URL('../ets/PhoneDiscover.ets', import.meta.url), 'utf8');
+  assert.match(feed, /compact: index === 0 && lane === 0/);
+  assert.match(feed, /width\(104\).height\(72\)/);
+  assert.match(feed, /aspectRatio\(16 \/ 9\)/);
+  assert.equal((feed.match(/\.borderRadius\(16\)/g) || []).length, 2);
+  assert.match(feed, /padding\(\{ left: 16, right: 16, top: 16 \}\)/);
+  assert.match(feed, /if \(this.separator\) \{\s*Divider/);
+  assert.match(feed, /this.card.title \|\| this.card.displayUrl \|\| this.card.source/);
 });
 
 test('tiles center when they fit, then keep scrollable side padding', () => {

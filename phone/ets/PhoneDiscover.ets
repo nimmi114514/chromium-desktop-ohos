@@ -3,9 +3,11 @@ import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 
 export interface DiscoverCard {
   title: string;
+  displayUrl?: string;
   url: string;
   source: string;
   publisher?: string;
+  icon?: string;
   published?: string;
   photo?: string;
 }
@@ -14,9 +16,11 @@ export interface DiscoverCard {
 struct DiscoverStory {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop card: DiscoverCard;
+  @Prop positionIndex: number = 0;
   @Prop compact: boolean = false;
   @Prop separator: boolean = false;
   @State private failedPhoto: boolean = false;
+  @State private failedIcon: boolean = false;
   icons: SiteIcons = new SiteIcons();
   fetchIcon: (url: string) => void = () => {};
   open: (url: string, newTab: boolean) => void = () => {};
@@ -39,12 +43,18 @@ struct DiscoverStory {
   byline() {
     Row() {
       Row({ space: 8 }) {
-        PhoneSiteIcon({ url: this.card.url, diameter: 18, icons: this.icons, fetch: this.fetchIcon })
+        if (this.card.icon && !this.failedIcon) {
+          Image(this.card.icon).id('phoneDiscoverIcon' + this.positionIndex)
+            .width(16).height(16).objectFit(ImageFit.Contain).borderRadius(8)
+            .accessibilityLevel('no').onError(() => { this.failedIcon = true; })
+        } else {
+          PhoneSiteIcon({ url: this.card.url, diameter: 16, icons: this.icons, fetch: this.fetchIcon })
+        }
         Text(this.card.publisher || this.card.source.replace(/^www\./i, ''))
-          .fontSize(12).lineHeight(18).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(12).lineHeight(16).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontColor(this.colors.subtle).flexShrink(1)
         if (this.card.published) {
-          Text('· ' + this.card.published).fontSize(12).lineHeight(18).maxLines(1)
+          Text('· ' + this.card.published).fontSize(12).lineHeight(16).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '50%' })
             .fontColor(this.colors.subtle)
         }
@@ -52,36 +62,41 @@ struct DiscoverStory {
         .onClick(() => this.open(this.card.url, false))
       Button({ type: ButtonType.Circle }) {
         Image($r('app.media.phone_share')).width(18).height(18).fillColor(this.colors.subtle)
-      }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+      }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText($r('app.string.ntp_discover_share')).onClick(() => this.share(this.card))
       Button({ type: ButtonType.Circle }) {
         Image($r('app.media.phone_more')).width(18).height(18).fillColor(this.colors.subtle)
-      }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+      }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText($r('app.string.ntp_discover_more')).bindMenu(this.storyMenu())
-    }.width('100%').height(48).margin({ top: 10, bottom: 14 })
+    }.width('100%').height(48)
   }
 
   build() {
     Column() {
-      Column() {
-        if (this.separator && (!this.card.photo || this.failedPhoto)) {
-          Divider().width('100%').color(this.colors.field)
-        }
+      if (this.separator) {
+        Divider().width('100%').strokeWidth(1).color(this.colors.subtle).opacity(0.2)
+      }
+      Column({ space: 12 }) {
         if (!this.compact && this.card.photo && !this.failedPhoto) {
-          Image(this.card.photo).width('100%').aspectRatio(16 / 9).objectFit(ImageFit.Cover)
+          Image(this.card.photo).id('phoneDiscoverPhoto' + this.positionIndex)
+            .width('100%').aspectRatio(16 / 9).objectFit(ImageFit.Cover).borderRadius(16)
             .backgroundColor(this.colors.tile).accessibilityLevel('no')
             .onError(() => { this.failedPhoto = true; })
         }
         Row({ space: 16 }) {
-          Text(this.card.title).layoutWeight(1).fontSize(20).lineHeight(24).fontWeight(FontWeight.Normal)
+          Text(this.card.title || this.card.displayUrl || this.card.source)
+            .layoutWeight(1).fontSize(this.card.title ? 20 : 16).lineHeight(24).fontWeight(FontWeight.Normal)
             .fontColor(this.colors.ink).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.compact && this.card.photo && !this.failedPhoto) {
-            Image(this.card.photo).width(72).height(72).objectFit(ImageFit.Cover)
-              .borderRadius(12).backgroundColor(this.colors.tile).accessibilityLevel('no')
+            Image(this.card.photo).id('phoneDiscoverPhoto' + this.positionIndex)
+              .width(104).height(72).objectFit(ImageFit.Cover)
+              .borderRadius(16).backgroundColor(this.colors.tile).accessibilityLevel('no')
               .onError(() => { this.failedPhoto = true; })
           }
-        }.alignItems(VerticalAlign.Top).width('100%').padding({ left: 16, right: 16, top: this.compact ? 20 : 16 })
-      }.width('100%').accessibilityGroup(true).onClick(() => this.open(this.card.url, false))
+        }.alignItems(VerticalAlign.Top).width('100%')
+      }.id((this.card.title ? 'phoneDiscoverHeadline' : 'phoneDiscoverLink') + this.positionIndex)
+        .width('100%').padding({ left: 16, right: 16, top: 16 })
+        .accessibilityGroup(true).onClick(() => this.open(this.card.url, false))
         .bindContextMenu(this.storyMenu(), ResponseType.LongPress,
           { hapticFeedbackMode: HapticFeedbackMode.ENABLED })
       this.byline()
@@ -128,7 +143,10 @@ export struct PhoneDiscover {
   stories(lane: number, lanes: number) {
     ForEach(this.cards.filter((_card: DiscoverCard, i: number) => i % lanes === lane),
       (card: DiscoverCard, index: number) => {
-        DiscoverStory({ card: card, compact: index === 0 && lane === 0, separator: index > 0,
+        // The leading story uses a trailing thumbnail even in a two-column
+        // feed. The other lane starts with a full-width, inset photo.
+        DiscoverStory({ card: card, positionIndex: index * lanes + lane,
+          compact: index === 0 && lane === 0, separator: index > 0,
           icons: this.icons, fetchIcon: this.fetchIcon, open: this.open, share: this.share,
           refresh: this.refresh, manage: this.manage })
       }, (card: DiscoverCard, index: number) => index.toString() + JSON.stringify(card))

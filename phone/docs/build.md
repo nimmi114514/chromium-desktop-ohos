@@ -97,3 +97,10 @@ node --test phone/tests/*.mjs
 python3 -B -m unittest discover -s phone/tests -p 'test*.py'
 c++ -std=c++17 -fsyntax-only phone/tests/passkey_policy.cc
 ```
+
+安装了主机版 Protobuf 开发库并能通过 `pkg-config` 找到 `protobuf-lite` 时，还可以用合成卡片验证 Discover 展示字段与文章链接的匹配、缺图回退及损坏数据处理。
+
+```bash
+c++ -std=c++20 phone/tests/discover.cc $(pkg-config --cflags --libs protobuf-lite) -o /tmp/phone-discover-test
+/tmp/phone-discover-test
+```

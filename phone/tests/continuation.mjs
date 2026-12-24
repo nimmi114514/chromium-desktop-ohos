@@ -46,7 +46,7 @@ function device(kind, id = 1) {
   const timers = new Map();
   let nextTimer = 0;
   class WebAbility {
-    context = {setMissionContinueState: async state => states.push(state)};
+    context = {getApplicationContext: () => ({tempDir: "/tmp"}), setMissionContinueState: async state => states.push(state)};
     xcomponentId = 'browser' + id;
     nativeContext = {ExecuteCommand: (cmd, args) => opened.push([cmd, args.url, args.user_data])};
     onCreate(want) { this.initial = want; }
@@ -69,7 +69,7 @@ function device(kind, id = 1) {
         ContinueState:{ACTIVE:0, INACTIVE:1}, LastExitReason:{CPP_CRASH:3, JS_ERROR:4, APP_FREEZE:5}},
       wantConstant:{Params:{SUPPORT_CONTINUE_PAGE_STACK_KEY:'stack', SUPPORT_CONTINUE_SOURCE_EXIT_KEY:'exit'}},
       JsBindingUtils:{bindFunction:(name, callback) => bindings.set(name, callback)}, ConfigData:{WINDOW_PREFIX:'browser'}, CommandType:{kOpenURL:6},
-      consumeVaultRequest: () => '', AppStorage:{setOrCreate:(k,v)=>storage.set(k,v),get:k=>storage.get(k)}
+      expirePhoneFiles: async () => {}, consumeVaultRequest: () => '', AppStorage:{setOrCreate:(k,v)=>storage.set(k,v),get:k=>storage.get(k)}
     });
   const ability = new EntryAbility();
   const page = Object.assign(new Page(), {

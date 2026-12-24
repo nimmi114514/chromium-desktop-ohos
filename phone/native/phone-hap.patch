@@ -262,22 +262,25 @@ index 9eb6b3d..7cc1b06 100644
 diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
 --- a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
 +++ b/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets
-@@ -34,9 +34,8 @@
- import LogMethod from '../common/LogDecorator';
- import LaunchHelper from '../utils/LaunchHelper';
+@@ -34,9 +34,7 @@
+-import LogMethod from '../common/LogDecorator';
+-import LaunchHelper from '../utils/LaunchHelper';
++import { common } from '@kit.AbilityKit';
  import { ContextAdapter } from './ContextAdapter';
 -import LogUtil from '../utils/LogUtil';
 -
 -const TAG: string = 'ExternalProtocolAdapter';
-+import { externalTargetAction, externalTargetUrl } from '../utils/PhoneExternalLinks';
++import { externalTargetAction, externalTargetUrl, paymentBundle } from '../utils/PhoneExternalLinks';
 +import { showPhoneNotice } from '../utils/PhoneNotice';
  
  @injectable()
  export class ExternalProtocolAdapter extends BaseAdapter {
-@@ -49,50 +48,15 @@
+@@ -49,50 +47,21 @@
  
-   @LogMethod
+-  @LogMethod
    async openExternal(urlStr: string) {
++    const uri = externalTargetUrl(urlStr);
++    if (!uri) { return; }
 -    let cleanURL = urlStr;
 -    const hashIndex = urlStr.indexOf('#');
 -    if (hashIndex !== -1) {
@@ -322,12 +325,17 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
 -        // Failed to launch the target app, fallback to launching the app store
 -        LaunchHelper.Launch(this.ctxAdapter.getActiveContext(), jumpToStore);
 -      }
-+      uri: externalTargetUrl(urlStr),
++      uri: uri,
 +      action: externalTargetAction(urlStr)
 +    };
-+    const context = this.ctxAdapter.getActiveContext();
-+    if (!await LaunchHelper.AsyncLaunch(context, want)) {
-+      const message = context?.resourceManager.getStringByNameSync('phone_external_failed');
++    const bundle = paymentBundle(uri);
++    if (bundle) { want.bundleName = bundle; }
++    const context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
++    if (!context) { return; }
++    try {
++      await context.startAbility(want);
++    } catch {
++      const message = context.resourceManager.getStringByNameSync('phone_external_failed');
 +      if (message) { showPhoneNotice(context, message); }
      }
    }

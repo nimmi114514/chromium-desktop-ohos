@@ -32,6 +32,7 @@ unshare -Urnm bash -euc '
   cp "$phone/native/phone_pdf."{cc,h} chrome/browser/ui/ohos/
   cp "$phone/native/phone_site_policy.h" chrome/browser/
   cp "$phone/native/phone_webui_policy.h" chrome/browser/
+  cp "$phone/native/phone_discover.h" components/feed/core/v2/public/
   "$port/tools/ninja" -C out/OHOS -j3 chrome_main_web resources.pak
   cp out/OHOS/resources.pak out/OHOS/lib{adapter,chrome_main_web}.so "$phone/build/runtime/"
 ' bash "$src" "$scratch" "$port" "$phone" "$fido"

@@ -154,16 +154,28 @@ function edgeStretch(pull: number, extent: number): number {
   return 0.016 * (distance + 1 - Math.exp(-distance * Math.E / 0.33));
 }
 
-// Android's HomeModulesRecyclerView has no page to scroll to with a single
-// card. Anchor the pulled edge and stretch the content like PhoneEdgeStretch.
+// Stretch the whole home module, including its rounded background. The
+// shortcut strip scrolls normally until it reaches an edge. A single
+// resume card and a strip that fits have no scroll travel to subtract.
 @Component
 export struct PhoneHomeCard {
   @BuilderParam content: () => void = EmptyContent;
+  scroller?: Scroller;
+  @Prop overflow: boolean = false;
+  private startOffset: number = 0;
   @State private stretch: number = 0;
   @State private rightEdge: boolean = false;
   private widthVp: number = 0;
 
   private drag(distance: number): void {
+    if (this.overflow && this.scroller) {
+      const offset = this.scroller.offset()?.xOffset;
+      if (offset === undefined) { this.release(); return; }
+      // Finger travel and content offset have opposite signs. Count only
+      // the remaining pull, including a drag that started between edges.
+      distance += offset - this.startOffset;
+      if (distance > 0 ? offset > 0 : !this.scroller.isAtEnd()) { distance = 0; }
+    }
     if (distance !== 0) { this.rightEdge = distance < 0; }
     this.stretch = edgeStretch(distance, this.widthVp);
   }
@@ -179,8 +191,11 @@ export struct PhoneHomeCard {
         .scale({ x: 1 + this.stretch, y: 1, centerX: this.rightEdge ? '100%' : '0%' })
     }.width('100%')
       .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.widthVp = Number(size.width); })
-      .priorityGesture(PanGesture({ direction: PanDirection.Horizontal, fingers: 1, distance: 8 })
-        .onActionStart((event: GestureEvent) => this.drag(event.offsetX))
+      .parallelGesture(PanGesture({ direction: PanDirection.Horizontal, fingers: 1, distance: 8 })
+        .onActionStart((event: GestureEvent) => {
+          this.startOffset = this.scroller?.offset()?.xOffset ?? 0;
+          this.drag(event.offsetX);
+        })
         .onActionUpdate((event: GestureEvent) => this.drag(event.offsetX))
         .onActionEnd(() => this.release())
         .onActionCancel(() => this.release()))

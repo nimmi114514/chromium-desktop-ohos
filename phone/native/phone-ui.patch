@@ -122,14 +122,17 @@
   private:
 --- a/components/feed/core/v2/public/ntp_feed_content_fetcher.cc
 +++ b/components/feed/core/v2/public/ntp_feed_content_fetcher.cc
-@@ -5,6 +5,14 @@
+@@ -5,6 +5,17 @@
  #include "components/feed/core/v2/public/ntp_feed_content_fetcher.h"
 
  #include <memory>
 +#include <set>
++#include <string_view>
 +#include <utility>
 +
 +#include "base/functional/bind.h"
++#include "base/strings/string_util.h"
++#include "components/feed/core/v2/public/phone_discover.h"
 +#include "net/base/net_errors.h"
 +#include "components/feed/core/proto/v2/wire/request.pb.h"
 +#include "components/feed/core/proto/v2/wire/response.pb.h"
@@ -137,10 +140,29 @@
  #include "components/feed/core/proto/v2/wire/client_info.pb.h"
  #include "components/feed/core/proto/v2/wire/stream_structure.pb.h"
  #include "components/feed/core/v2/feed_network_impl.h"
-@@ -32,6 +40,88 @@
+@@ -15,6 +26,17 @@
+ #include "services/network/public/cpp/simple_url_loader.h"
+
+ namespace feed {
++namespace {
++
++std::string DisplayText(std::string_view text, size_t limit) {
++  if (text.size() > limit || !base::IsStringUTF8(text) ||
++      text.find_first_of("\r\n\0", 0, 3) != std::string_view::npos)
++    return {};
++  return std::string(text);
++}
++
++}  // namespace
++
+ NtpFeedContentFetcher::NtpFeedContentFetcher(
+     signin::IdentityManager* identity_manager,
+     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+@@ -31,6 +53,102 @@
+ NtpFeedContentFetcher::Article::Article() = default;
  NtpFeedContentFetcher::Article::Article(const Article&) = default;
  NtpFeedContentFetcher::Article::~Article() = default;
-
++
 +void NtpFeedContentFetcher::FetchForYou(RequestMetadata metadata,
 +                                        Callback callback) {
 +  const auto account = feed_network_delegate_.GetAccountInfo();
@@ -183,8 +205,7 @@
 +                !result.response_body->has_feed_response())
 +              return std::move(reply).Run(Status::kFormat, {});
 +
-+            // XSurface layout bytes are opaque. Use the same article metadata
-+            // as the upstream feed prefetcher, in server order.
++            // Only typed prefetch links are eligible, in server order.
 +            std::vector<Article> articles;
 +            std::set<std::string> seen;
 +            bool has_content = false;
@@ -199,9 +220,9 @@
 +                  !op.feature().has_content())
 +                continue;
 +              has_content = true;
-+              for (const auto& story : op.feature().content().prefetch_metadata()) {
-+                if (articles.size() >= 12 || story.title().empty() ||
-+                    story.title().size() > 960 || story.uri().size() > 2048)
++              const auto& content = op.feature().content();
++              for (const auto& story : content.prefetch_metadata()) {
++                if (articles.size() >= 12 || story.uri().size() > 2048)
 +                  continue;
 +                GURL url(story.uri());
 +                if (!url.is_valid() || !url.SchemeIs("https") ||
@@ -209,12 +230,27 @@
 +                    !seen.insert(url.spec()).second)
 +                  continue;
 +                Article& article = articles.emplace_back();
-+                article.title = story.title();
 +                article.url = std::move(url);
-+                if (story.publisher().size() <= 256)
-+                  article.publisher = story.publisher();
++                article.title = DisplayText(story.title(), 960);
++                article.publisher = DisplayText(story.publisher(), 256);
 +                if (story.image_url().size() <= 2048)
 +                  article.thumbnail_url = GURL(story.image_url());
++
++                if (story.favicon_url().size() <= 2048)
++                  article.favicon_url = GURL(story.favicon_url());
++                if (!article.title.empty() && !article.publisher.empty() &&
++                    article.thumbnail_url.is_valid() && article.favicon_url.is_valid())
++                  continue;
++                const auto view = phone_discover::ReadPresentation(
++                    content.xsurface_content().xsurface_output(), story.uri());
++                if (article.title.empty())
++                  article.title = DisplayText(view.title, 960);
++                if (article.publisher.empty())
++                  article.publisher = DisplayText(view.publisher, 256);
++                if (!article.thumbnail_url.is_valid() && view.image.size() <= 2048)
++                  article.thumbnail_url = GURL(view.image);
++                if (!article.favicon_url.is_valid() && view.icon.size() <= 2048)
++                  article.favicon_url = GURL(view.icon);
 +              }
 +            }
 +            const auto outcome = !articles.empty() ? Status::kOk :
@@ -222,10 +258,9 @@
 +            std::move(reply).Run(outcome, std::move(articles));
 +          }, account, std::move(callback)));
 +}
-+
+
  void NtpFeedContentFetcher::SetFeedNetworkForTesting(
      std::unique_ptr<FeedNetwork> feed_network) {
-   feed_network_ = std::move(feed_network);
 --- a/components/feed/core/v2/feed_network_impl.cc
 +++ b/components/feed/core/v2/feed_network_impl.cc
 @@ -280,6 +280,14 @@
@@ -255,7 +290,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,259 @@
+@@ -2,17 +2,260 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -448,6 +483,7 @@
 +#include "components/search_engines/template_url_service.h"
 +#include "components/search_engines/ai_mode_button_service.h"
 +#include "components/search_engines/util.h"
++#include "net/base/filename_util.h"
 +#include "net/base/mime_sniffer.h"
 +#include "net/base/schemeful_site.h"
 +#include "net/base/url_util.h"
@@ -515,7 +551,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +269,28 @@
+@@ -27,10 +270,28 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -544,7 +580,7 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +315,5212 @@
+@@ -55,6 +316,5282 @@
  }
  }
 
@@ -1781,6 +1817,14 @@
 +void SchedulePhoneNavigationSave(content::WebContents* contents);
 +void SendPhoneMessage(int widget, base::DictValue message);
 +
++// A payment landing document can request the app from script after the
++// click navigation commits. Scope the gesture to that document and tab.
++struct PhoneLinkClick : base::SupportsUserData::Data {
++  static inline const char kKey = 0;
++  explicit PhoneLinkClick(base::TimeTicks time) : start(time) {}
++  base::TimeTicks start;
++};
++
 +class PhonePageColors : public content::WebContentsObserver,
 +                        public content::OhosPhoneGestureClient {
 + public:
@@ -1820,7 +1864,7 @@
 +    const bool reload = released && tracking_ && pull_distance_ >= 64 &&
 +        web_contents()->GetVisibility() == content::Visibility::VISIBLE;
 +    tracking_ = false;
-+    SetPullDistance(0);
++    SetPullDistance(0, reload);
 +    if (reload) {
 +      OnHapticFeedback(Feedback::kRefresh);
 +      web_contents()->GetController().Reload(content::ReloadType::NORMAL, true);
@@ -1828,8 +1872,10 @@
 +  }
 +
 +  void OnVisibilityChanged(content::Visibility visibility) override {
-+    if (visibility != content::Visibility::VISIBLE)
++    if (visibility != content::Visibility::VISIBLE) {
++      web_contents()->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
 +      EndPull(false);
++    }
 +  }
 +
 +  void PrimaryPageChanged(content::Page&) override {
@@ -1841,7 +1887,19 @@
 +    SchedulePhoneNavigationSave(web_contents());
 +  }
 +  void DidFinishNavigation(content::NavigationHandle* handle) override {
-+    if (!handle->IsInPrimaryMainFrame() || snapshot_pending_)
++    if (!handle->IsInPrimaryMainFrame())
++      return;
++    if (handle->HasCommitted() && !handle->IsSameDocument()) {
++      auto& page = web_contents()->GetPrimaryPage();
++      page.RemoveUserData(&PhoneLinkClick::kKey);
++      if (handle->StartedWithTransientActivation() && !handle->IsHistory() &&
++          !handle->IsErrorPage() && handle->GetURL().SchemeIsHTTPOrHTTPS() &&
++          web_contents()->GetVisibility() == content::Visibility::VISIBLE) {
++        page.SetUserData(&PhoneLinkClick::kKey,
++                         std::make_unique<PhoneLinkClick>(handle->NavigationStart()));
++      }
++    }
++    if (snapshot_pending_)
 +      return;
 +    // Loading progress does not carry the sanitized visible URL or history
 +    // buttons. BFCache restores and same-document traversals can skip the
@@ -1902,13 +1960,15 @@
 +      ohos::adapter::PublishPhoneBrowserState(widget_, std::move(*json));
 +  }
 +
-+  void SetPullDistance(int distance) {
++  void SetPullDistance(int distance, bool reload = false) {
 +    if (pull_distance_ == distance)
 +      return;
 +    pull_distance_ = distance;
 +    base::DictValue state;
 +    state.Set("pullTab", tab_id_);
 +    state.Set("pullDistance", distance);
++    if (reload)
++      state.Set("pullReload", true);
 +    if (auto json = base::WriteJson(state))
 +      ohos::adapter::PublishPhoneBrowserState(widget_, std::move(*json));
 +  }
@@ -2454,7 +2514,10 @@
 +    auto* identity = IdentityManagerFactory::GetForProfile(profile);
 +    if (identity)
 +      account_ = identity->GetPrimaryAccountId(signin::ConsentLevel::kSignin);
-+    if (account_.empty() || !identity->HasAccountWithRefreshToken(account_) ||
++    // The primary account can be restored before its refresh tokens. Let
++    // FeedNetwork's kWaitUntilAvailable handle that cold-start window.
++    if (account_.empty() || (identity->AreRefreshTokensLoaded() &&
++                             !identity->HasAccountWithRefreshToken(account_)) ||
 +        identity->HasAccountWithRefreshTokenInPersistentErrorState(account_)) {
 +      return StartWeb(account_.empty() ? "unavailable" : "account");
 +    }
@@ -2514,10 +2577,19 @@
 +    for (const auto& article : articles) {
 +      base::DictValue card;
 +      card.Set("title", article.title);
++      if (article.title.empty()) {
++        GURL::Replacements omit;
++        omit.ClearQuery();
++        omit.ClearRef();
++        card.Set("displayUrl", base::UTF16ToUTF8(url_formatter::FormatUrl(
++                                  article.url.ReplaceComponents(omit))));
++      }
 +      card.Set("url", article.url.spec());
 +      card.Set("source", article.url.host());
 +      if (!article.publisher.empty())
 +        card.Set("publisher", article.publisher);
++      if (SafeImage(article.favicon_url))
++        card.Set("icon", article.favicon_url.spec());
 +      if (SafeImage(article.thumbnail_url))
 +        card.Set("photo", article.thumbnail_url.spec());
 +      cards.Append(std::move(card));
@@ -2528,6 +2600,8 @@
 +  void StartWeb(std::string reason) {
 +    web_status_ = std::move(reason);
 +    if (fetcher_) {
++      // A timed-out request can still reply before DeleteSoon runs.
++      weak_.InvalidateWeakPtrs();
 +      base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
 +          FROM_HERE, std::move(fetcher_));
 +    }
@@ -2561,13 +2635,15 @@
 +    if (url.SchemeIs("https") && (url.host() == "consent.google.com" ||
 +                                  url.host() == "accounts.google.com"))
 +      return Finish({}, "account");
-+    if (!url.SchemeIs("https") || url.host() != "www.google.com" ||
++    // Accept only the two Google mobile homepage hosts used by PhoneUserAgent.
++    if (!url.SchemeIs("https") || url.has_username() || url.has_password() ||
++        (url.host() != "www.google.com" && url.host() != "www.google.com.hk") ||
 +        url.EffectiveIntPort() != 443 || (url.path() != "/" && url.path() != "/webhp"))
 +      return Finish({}, web_status_);
 +    // Do not infer recommendations from search links, trends or the page
 +    // footer. A missing feed (including consent or sign-in) is a valid result.
 +    static constexpr char16_t kCollect[] = uR"JS((() => {
-+      if (location.origin !== 'https://www.google.com' ||
++      if (!['https://www.google.com', 'https://www.google.com.hk'].includes(location.origin) ||
 +          !['/', '/webhp'].includes(location.pathname) ||
 +          new URLSearchParams(location.search).has('q')) return [];
 +      // The mobile homepage may defer the feed until it approaches the viewport.
@@ -2602,7 +2678,7 @@
 +              url = new URL(url.searchParams.get('url') || url.searchParams.get('q'));
 +          } catch { continue; }
 +          if (url.protocol !== 'https:' || url.username || url.password || url.href.length > 2048 ||
-+              /(^|\.)(google\.com|googleadservices\.com|doubleclick\.net)$/.test(url.hostname) ||
++              /(^|\.)(google\.com(\.hk)?|googleadservices\.com|doubleclick\.net)$/.test(url.hostname) ||
 +              seen.has(url.href)) continue;
 +          const title = label(titleNode || link);
 +          if (title.length < 4 || title.length > 240) continue;
@@ -2677,7 +2753,12 @@
 +    Finish(std::move(cards), "ok");
 +  }
 +
-+  void Timeout() { Finish({}, "network"); }
++  void Timeout() {
++    // The shell allows 23s for both phases (12s native + 9s web).
++    if (fetcher_ && Current())
++      return StartWeb("network");
++    Finish({}, "network");
++  }
 +
 +  void Finish(base::ListValue cards, std::string status) {
 +    poll_.Stop();
@@ -5157,9 +5238,26 @@
 +      SendPhoneMessage(PhoneWidget(browser),
 +                       base::DictValue().Set("addressUnavailable", true));
 +    }
-+  } else if (action == "new") {
-+    GURL target(value);
-+    if (value.empty() || target.SchemeIsHTTPOrHTTPS() || ResolvePhoneNativePage(target)) {
++  } else if (action == "new" || action == "openFile") {
++    const bool file = action == "openFile";
++    GURL target;
++    if (file) {
++      // Only the FileOpen receiver submits a decoded, read-checked path.
++      // Never enable arbitrary file: URLs for ordinary new-tab requests.
++      const base::FilePath path(value);
++      base::FilePath temp;
++      if (browser->GetProfile()->IsOffTheRecord() || path.ReferencesParent() ||
++          (!base::FilePath("/storage/Users").IsParent(path) &&
++           !(base::GetTempDir(&temp) && !temp.empty() &&
++             path.DirName() == temp.AppendASCII("phone-open"))))
++        return;
++      target = net::FilePathToFileURL(path);
++      if (!target.is_valid())
++        return;
++    } else {
++      target = GURL(value);
++    }
++    if (file || value.empty() || target.SchemeIsHTTPOrHTTPS() || ResolvePhoneNativePage(target)) {
 +      const GURL url = value.empty() ? GURL("about:blank#newtab") : target;
 +      if (IsEmptyPhoneHubSlot(contents)) {
 +        // Snapshot the new tab's own navigation controller. The placeholder
@@ -5591,6 +5689,14 @@
 +      .Set(in_private ? "privateLink" : "shareUrl", url.ReplaceComponents(clean).spec()));
 +}
 +
++bool TakePhoneLinkClick(content::WebContents* contents) {
++  auto click = contents->GetPrimaryPage().TakeUserData(&PhoneLinkClick::kKey);
++  // Same bound as Android RedirectHandler.NAVIGATION_CHAIN_TIMEOUT_MILLIS.
++  return click && contents->GetVisibility() == content::Visibility::VISIBLE &&
++         base::TimeTicks::Now() - static_cast<PhoneLinkClick*>(click.get())->start <=
++             base::Seconds(15);
++}
++
 +int ShowPhoneSiteDialog(content::WebContents* contents, base::DictValue model,
 +                        base::OnceCallback<void(const std::string&)> answer) {
 +  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
@@ -5757,7 +5863,7 @@
  // static
  ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
    static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +5569,34 @@
+@@ -103,12 +5640,34 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -6641,7 +6747,7 @@
      if (navigation_handle->IsInPrimaryMainFrame()) {
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_browser.h
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +#ifndef CHROME_BROWSER_UI_OHOS_PHONE_BROWSER_H_
 +#define CHROME_BROWSER_UI_OHOS_PHONE_BROWSER_H_
 +
@@ -6654,6 +6760,7 @@
 +namespace download { class DownloadItem; }
 +namespace content { class WebContents; }
 +namespace chrome {
++bool TakePhoneLinkClick(content::WebContents* contents);
 +int ShowPhoneSiteDialog(content::WebContents* contents, base::DictValue model,
 +                        base::OnceCallback<void(const std::string&)> answer);
 +void NotifyPhoneBackgroundTabOpened(BrowserWindowInterface* browser,
@@ -7998,18 +8105,25 @@
  
  #include "base/strings/string_util.h"
  #include "base/types/optional_util.h"
-@@ -108,6 +110,31 @@
+@@ -108,6 +110,38 @@
      return;
    }
  
 +  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
 +    base::DictValue model;
-+    if (url.SchemeIs("intent") || url.SchemeIs("android-app") ||
-+        (!ignored_has_user_gesture &&
-+         !ui::PageTransitionCoreTypeIs(ignored_page_transition, ui::PAGE_TRANSITION_TYPED) &&
-+         !ui::PageTransitionCoreTypeIs(ignored_page_transition, ui::PAGE_TRANSITION_AUTO_BOOKMARK))) {
++    const bool clicked = chrome::TakePhoneLinkClick(web_contents);
++    const bool redirect = !ignored_has_user_gesture &&
++        !ui::PageTransitionCoreTypeIs(ignored_page_transition, ui::PAGE_TRANSITION_TYPED) &&
++        !ui::PageTransitionCoreTypeIs(ignored_page_transition, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
++    if (url.SchemeIs("android-app") ||
++        (redirect && (!clicked || ignored_is_in_fenced_frame_tree ||
++                      initiator_document.AsRenderFrameHostIfValid() !=
++                          web_contents->GetPrimaryMainFrame()))) {
 +      return;
 +    }
++    // ArkTS validates the exact payment route and any Android wrapper
++    // before showing the normal user confirmation.
++    model.Set("paymentRedirect", redirect);
 +    model.Set("kind", "external");
 +    model.Set("externalUrl", url.spec());
 +

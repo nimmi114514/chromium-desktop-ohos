@@ -92,6 +92,26 @@ function fixture(t) {
   return { progress, events, tick: ms => t.mock.timers.tick(ms) };
 }
 
+test('manual logo revalidation joins pending work and accepts fresh expiry without replacing the image', t => {
+  const page = home(t);
+  page.homeProvider.google = true;
+  page.receiveDoodle({request:page.doodleRequest, status:'fresh', light:'image', expires:1000});
+  page.requestProviderLogo(true);
+  const request = page.doodleRequest;
+  assert.ok(request > 0);
+  page.requestProviderLogo(true);
+  assert.equal(page.doodleRequest, request);
+  page.receiveDoodle({request, status:'unchanged', expires:9000000});
+  assert.equal(page.doodleValidUntil, 3600000);
+  assert.equal(page.doodle.light, 'image');
+  assert.equal(page.doodleRequest, 0);
+  page.requestProviderLogo(true);
+  page.receiveDoodle({request:page.doodleRequest, status:'empty'});
+  assert.equal(page.doodle.light, undefined);
+  assert.equal(page.doodleValidUntil, 0);
+  assert.equal(page.hasLogoArea(), true);
+});
+
 test('logo cache hit cancels the spinner even when a fresh reply comes later', t => {
   const { progress, events, tick } = fixture(t);
   progress.start();

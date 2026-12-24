@@ -71,16 +71,17 @@ test('only abnormal exits request a dormant tab restore, before the native brows
   const code = stripTypeScriptTypes(
       'export function launch(AbilityConstant, launchParam) {\n' +
       'const flags = new Map(); const AppStorage = {setOrCreate:(k,v) => flags.set(k,v)};\n' +
-      'const consumeVaultRequest = () => "";\n' +
+      'const consumeVaultRequest = () => ""; const expirePhoneFiles = async () => {};\n' +
       'let recovery;\n' +
-      'class Parent {context = {}; setWindowTitle() {} onCreate() {recovery = flags.get("phoneRecoverAfterCrash");}}\n' +
+      'class Parent {context = {getApplicationContext:()=>({})}; setWindowTitle() {} onCreate() {recovery = flags.get("phoneRecoverAfterCrash");}}\n' +
       'class Entry extends Parent {\n' + method + '\n}\n' +
       'new Entry().onCreate({}, launchParam); return recovery; }');
   const { launch } = await import('data:text/javascript,' + encodeURIComponent(code));
   const LastExitReason = {NORMAL: 0, CPP_CRASH: 3, JS_ERROR: 4, APP_FREEZE: 5, RESOURCE_CONTROL: 6};
+  const LaunchReason = {CONTINUATION: 3};
   for (const [key, reason] of Object.entries(LastExitReason)) {
-    assert.equal(launch({LastExitReason}, {lastExitReason: reason}),
+    assert.equal(launch({LastExitReason, LaunchReason}, {lastExitReason: reason}),
         ['CPP_CRASH', 'JS_ERROR', 'APP_FREEZE'].includes(key), key);
   }
-  assert.equal(launch({LastExitReason}, {}), false);
+  assert.equal(launch({LastExitReason, LaunchReason}, {}), false);
 });

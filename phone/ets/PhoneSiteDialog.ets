@@ -100,6 +100,7 @@ export interface SiteDialogModel {
   positive: string;
   negative?: string;
   externalUrl?: string;
+  paymentRedirect?: boolean;
   permission?: string;
   quiet?: boolean;
   upgrade?: boolean;
