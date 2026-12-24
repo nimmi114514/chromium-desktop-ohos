@@ -7,7 +7,7 @@ import { test } from 'node:test';
 // Exercise the actual decision handlers without loading ArkUI's native DSL.
 const source = readFileSync(new URL('../ets/PhoneSiteDialog.ets', import.meta.url), 'utf8');
 const methods = ['refreshDevices', 'pickDevice', 'canSubmitDevices', 'choose', 'filterPasswords',
-  'resizePinSheet', 'editPin', 'confirmPin'].map(name => {
+  'resizeSheet', 'editPin', 'confirmPin'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
@@ -132,14 +132,14 @@ test('an empty store and a password without a username can both be searched', ()
 
 test('passkey PIN controls clear the entire keyboard including the gesture area', () => {
   const sheet = dialog('passkey', {pinDigits: 6});
-  sheet.resizePinSheet(780, 382, 24);
+  sheet.resizeSheet(780, 382, 24);
   assert.equal(sheet.pinBottom, 382);
-  assert.equal(sheet.pinRoom, 390);
-  sheet.resizePinSheet(780, 0, 24);
+  assert.equal(sheet.sheetRoom, 390);
+  sheet.resizeSheet(780, 0, 24);
   assert.equal(sheet.pinBottom, 0);
-  assert.equal(sheet.pinRoom, 748);
-  sheet.resizePinSheet(256, 260, 0);
-  assert.equal(sheet.pinRoom, 0);
+  assert.equal(sheet.sheetRoom, 748);
+  sheet.resizeSheet(256, 260, 0);
+  assert.equal(sheet.sheetRoom, 0);
 });
 
 test('passkey PIN submission validates digits and handles Done plus a button tap once', () => {

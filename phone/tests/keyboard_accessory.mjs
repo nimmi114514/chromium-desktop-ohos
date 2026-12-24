@@ -6,7 +6,8 @@ import { test } from 'node:test';
 
 const source = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
 const methods = ['updateKeyboardHeight', 'canFillPrivate', 'schedulePrivateFill', 'canOfferAccessory', 'offerAccessory', 'acceptAccessory',
-  'autofillEvent', 'finishSiteDialog', 'removeSiteDialog', 'submitPasskeyPin', 'showPasskeyNotice'].map(name => {
+  'autofillEvent', 'finishSiteDialog', 'removeSiteDialog', 'submitPasskeyPin', 'showPasskeyNotice',
+  'observeSheetViewport', 'updateSheetViewport'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
@@ -149,7 +150,7 @@ test('a PIN reply goes only to its active native request, never to a URL or JSON
 });
 
 const sheet = readFileSync(new URL('../ets/PhoneSiteDialog.ets', import.meta.url), 'utf8');
-const pinMethods = ['resizePinSheet', 'editPin', 'confirmPin'].map(name => {
+const pinMethods = ['resizeSheet', 'editPin', 'confirmPin', 'compactPasswordHeader', 'filterPasswords'].map(name => {
   const start = sheet.indexOf('  private ' + name + '(');
   const end = sheet.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start);
@@ -159,15 +160,55 @@ const pinClass = stripTypeScriptTypes('export class Pin {\n' + pinMethods.join('
 const { Pin } = await import('data:text/javascript,' + encodeURIComponent(pinClass));
 
 test('PIN sheet clears the whole IME and counts gesture navigation only once', () => {
-  const sheet = new Pin();
+  const sheet = Object.assign(new Pin(), {model: {kind: 'passkeySheet', pinDigits: 6}});
   for (const [room, keyboard, navigation] of [[743, 383, 28], [540, 231, 12], [350, 172, 0]]) {
-    sheet.resizePinSheet(room, keyboard, navigation);
+    sheet.resizeSheet(room, keyboard, navigation);
     assert.equal(sheet.pinBottom, keyboard);
-    assert.equal(sheet.pinRoom + sheet.pinBottom, room - 8);
-    sheet.resizePinSheet(room, 0, navigation);
+    assert.equal(sheet.sheetRoom + sheet.pinBottom, room - 8);
+    sheet.resizeSheet(room, 0, navigation);
     assert.equal(sheet.pinBottom, 0);
-    assert.equal(sheet.pinRoom, room - navigation - 8);
+    assert.equal(sheet.sheetRoom, room - navigation - 8);
   }
+});
+
+test('password sheet covers the window while the keyboard moves independently above it', () => {
+  const density = 3.125;
+  const p = page({ windowHeight: Math.round(2444 / density), topInset: 122 / density,
+    bottomInset: 24, keyboardHeight: 982, getUIContext: () => ({px2vp: n => n / density}) });
+  const sheet = Object.assign(new Pin(), {model: {kind: 'allPasswords',
+    rows: [{title: 'https://example.test', subtitle: 'example'}]}});
+  const detachOld = p.observeSheetViewport(() => {});
+  const detach = p.observeSheetViewport((...args) => sheet.resizeSheet(...args));
+  detachOld();
+  assert.equal(2444 - sheet.passwordListInset * density, 1462);
+  assert.equal(sheet.compactPasswordHeader(), false);
+  const initialHeight = sheet.sheetRoom;
+  assert.equal(initialHeight, p.windowHeight - p.topInset - 8);
+  for (const query of ['example', 'not-in-list', '']) {
+    sheet.filterPasswords(query);
+    assert.equal(sheet.sheetRoom, initialHeight);
+    assert.equal(sheet.passwordListInset, 982 / density);
+  }
+  // The reported IME height can reach its target ahead of the visible keys.
+  // It may only add scroll range. It must never move the sheet itself.
+  for (const h of [0, 982, 1080, 520, 0]) {
+    p.keyboardHeight = h;
+    p.updateSheetViewport();
+    assert.equal(sheet.sheetRoom, initialHeight);
+    assert.equal(sheet.passwordListInset, Math.max(h / density, p.bottomInset));
+  }
+  p.windowHeight = 360;
+  p.keyboardHeight = 500;
+  p.updateSheetViewport();
+  assert.equal(sheet.compactPasswordHeader(), true);
+  assert.equal(sheet.passwordListInset, 160);
+  assert.equal(sheet.sheetRoom, p.windowHeight - p.topInset - 8);
+  p.keyboardHeight = 0;
+  p.updateSheetViewport();
+  assert.equal(sheet.passwordListInset, p.bottomInset);
+  assert.equal(sheet.sheetRoom, p.windowHeight - p.topInset - 8);
+  detach();
+  assert.equal(p.sheetViewport, undefined);
 });
 
 test('numeric and alphanumeric PIN fields submit only after confirmation and only once', () => {

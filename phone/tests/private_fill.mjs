@@ -10,7 +10,7 @@ const channel = read('PhonePrivateFill').replace(/^import .*;$/gm, '');
 const browser = read('PhoneBrowser');
 const methods = ['canFillPrivate', 'schedulePrivateFill', 'stopPrivateFill', 'receivePrivatePasswords',
   'openPrivateSheet', 'choosePrivatePassword', 'acceptAccessory', 'commitPrivateFill',
-  'updateKeyboardHeight', 'updatePinViewport', 'canOfferAccessory', 'systemFillResult', 'requestSystemFill']
+  'updateKeyboardHeight', 'observeSheetViewport', 'updateSheetViewport', 'canOfferAccessory', 'systemFillResult', 'requestSystemFill']
   .map(name => {
     const start = browser.indexOf('  private ' + name + '(');
     const end = browser.indexOf('\n  }', start);
@@ -38,9 +38,12 @@ function setup() {
     deviceInfo:{sdkApiVersion:26}, autoFillManager:manager,
     setTimeout(fn, ms) { timers.set(++serial, {fn,ms}); return serial; },
     clearTimeout(id) { timers.delete(id); },
-    DialogAlignment:{Bottom:1,Center:2}, PhoneSiteDialog: props=>props,
+    DialogAlignment:{Bottom:1,Center:2}, KeyboardAvoidMode:{NONE:'none',DEFAULT:'default'}, PhoneSiteDialog: props=>props,
     CustomDialogController:class {
-      constructor({builder}) { this.model=builder.model; this.answer=builder.answer; }
+      constructor({builder,keyboardAvoidMode}) {
+        this.model=builder.model; this.answer=builder.answer;
+        this.observeViewport=builder.observeViewport; this.avoid=keyboardAvoidMode;
+      }
       open() { sheets.push(this); }
       close() { this.closed=true; }
     }
@@ -143,12 +146,22 @@ test('all passwords and cross-site confirmation are separate one-use steps; canc
   const p=setup();p.offer();
   p.page.acceptAccessory(p.page.privateBar,'choose');
   assert.equal(p.sheets[0].model.kind,'passwordSources');
+  assert.equal(p.sheets[0].avoid,'default');
   p.sheets[0].answer('all');
   p.reply('allPasswords',2,{rows:[{title:'https://other.test',subtitle:'example'}]});
+  assert.equal(p.sheets[1].avoid,'none');
+  Object.assign(p.page,{windowHeight:780,topInset:40,bottomInset:20,keyboardHeight:600,
+    getUIContext:()=>({px2vp:n=>n/2})});
+  const sizes=[];
+  const detach=p.sheets[1].observeViewport((...args)=>sizes.push(args));
+  p.page.onKeyboardDidHide();
+  assert.deepEqual(sizes,[[740,300,20],[740,0,20]]);
+  detach();
   p.sheets[0].answer('0');
   assert.equal(p.requests.at(-1).choice,'all');
   p.sheets[1].answer('0');
   p.reply('confirmation',3,{body:'example'});
+  assert.equal(p.sheets[2].avoid,'default');
   p.sheets[2].answer('deny');
   assert.equal(p.requests.at(-1).action,'cancel');
   assert.ok(p.sheets.every(s=>s.closed));

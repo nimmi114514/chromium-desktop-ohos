@@ -59,7 +59,7 @@ import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { advancedSettings, basicSettings, toolbarActions, searchSettings, SettingsGroup } from './PhoneSettingsSearch';
 import { PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import { PhoneHelp } from './PhoneHelp';
-import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList } from './PhoneSiteDialog';
+import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
 import { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
 import { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSigninSheet } from './PhoneSignin';
 import { PhoneHistoryPage, HistoryNotice } from './PhoneHistory';
@@ -1826,23 +1826,31 @@ struct PhoneBrowser {
     }
   }
 
-  private updatePinViewport(): void {
-    if (!this.sitePromptId) { return; }
-    const prompt = this.siteDialogQueue.find((item: SiteDialogModel) => item.id === this.sitePromptId);
-    if (prompt?.pinDigits === undefined || !this.windowHeight) { return; }
+  // Private pickers do not enter the regular tab's site dialog queue.
+  private sheetViewport?: SheetViewport;
+  private observeSheetViewport(resize: SheetViewport): () => void {
+    this.sheetViewport = resize;
+    this.updateSheetViewport();
+    return () => {
+      if (this.sheetViewport === resize) { this.sheetViewport = undefined; }
+    };
+  }
+
+  private updateSheetViewport(): void {
+    if (!this.sheetViewport || !this.windowHeight) { return; }
     const keyboard = this.getUIContext().px2vp(this.keyboardHeight);
-    prompt.updatePinViewport?.(this.windowHeight - this.topInset, keyboard, this.bottomInset);
+    this.sheetViewport(this.windowHeight - this.topInset, keyboard, this.bottomInset);
   }
 
   private onKeyboardHeight = (height: number): void => {
     this.updateKeyboardHeight(height);
-    this.updatePinViewport();
+    this.updateSheetViewport();
   };
   private onKeyboardWillHide = (): void => { this.keyboardHiding = true; };
   private onKeyboardDidHide = (): void => {
     this.keyboardHeight = 0;
     this.keyboardHiding = false;
-    this.updatePinViewport();
+    this.updateSheetViewport();
     if (this.privateStage === 'probe' || this.privateStage === 'bar') { this.stopPrivateFill(); }
   };
   private onInsetsChanged = (_event: window.AvoidAreaOptions): void => { this.readInsets(); };
@@ -1973,7 +1981,7 @@ struct PhoneBrowser {
       const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT).topRect.height;
       this.topInset = ui.px2vp(Math.max(status, cutout));
       this.bottomInset = ui.px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
-      this.updatePinViewport();
+      this.updateSheetViewport();
       this.syncToolbarInset();
     } catch (e) {
       console.debug('Window changing displays: ' + (e as BusinessError).code);
@@ -3527,9 +3535,11 @@ struct PhoneBrowser {
       this.choosePrivatePassword(channel, model, choice);
     };
     this.privateSheet = new CustomDialogController({
-      builder: PhoneSiteDialog({colors: this.colors, model, mode: this.themeMode(), answer}),
+      builder: PhoneSiteDialog({colors: this.colors, model, mode: this.themeMode(), answer,
+        observeViewport: (resize: SheetViewport) => this.observeSheetViewport(resize)}),
       autoCancel: true, customStyle: true,
       alignment: model.kind === 'confirmation' ? DialogAlignment.Center : DialogAlignment.Bottom,
+      keyboardAvoidMode: model.kind === 'allPasswords' ? KeyboardAvoidMode.NONE : KeyboardAvoidMode.DEFAULT,
       cancel: () => answer('dismiss')
     });
     this.privateSheet.open();
@@ -3874,11 +3884,12 @@ struct PhoneBrowser {
             this.send('phoneCableAdvert', JSON.stringify({ id: model.id, decision: value }));
           }
         },
-        pinMounted: () => this.updatePinViewport(),
+        observeViewport: (resize: SheetViewport) => this.observeSheetViewport(resize),
         submitPin: (value: string) => this.submitPasskeyPin(model, value),
         answer: (choice: string) => this.answerSiteDialog(model, choice) }),
       autoCancel: true, alignment: credentials ? DialogAlignment.Bottom : DialogAlignment.Center,
-      keyboardAvoidMode: model.pinDigits !== undefined ? KeyboardAvoidMode.NONE : KeyboardAvoidMode.DEFAULT,
+      keyboardAvoidMode: model.pinDigits !== undefined || model.kind === 'allPasswords' ?
+        KeyboardAvoidMode.NONE : KeyboardAvoidMode.DEFAULT,
       customStyle: true,
       onDidDisappear: () => { model.clipboardDialogClosed?.(); },
       cancel: () => this.finishSiteDialog(model.id, 'dismiss')

@@ -42,6 +42,8 @@ export interface PhoneDeviceList {
   status: string;
 }
 
+export type SheetViewport = (room: number, keyboard: number, navigation: number) => void;
+
 export interface SiteDialogModel {
   clipboardDialogClosed?: () => void;
   devices?: PhoneDeviceList;
@@ -69,7 +71,6 @@ export interface SiteDialogModel {
   providerName?: string;
   passkeyDisplayName?: string;
   passkeyError?: string;
-  updatePinViewport?: (room: number, keyboard: number, navigation: number) => void;
   pinDigits?: number;
   pinHint?: string;
   pinForgot?: string;
@@ -121,7 +122,8 @@ export struct PhoneSiteDialog {
   mode: ThemeColorMode = ThemeColorMode.SYSTEM;
   answer: (choice: string) => void = () => {};
   submitPin: (value: string) => void = () => {};
-  pinMounted: () => void = () => {};
+  observeViewport?: (resize: SheetViewport) => () => void;
+  private stopObservingViewport?: () => void;
   cableAdvert: (advert: string) => void = () => {};
   private cable?: PhoneCable;
   @State private cableState: CableState = 'starting';
@@ -133,8 +135,9 @@ export struct PhoneSiteDialog {
       (state: CableState) => { this.cableState = state; }, this.cableAdvert);
   }
 
-  @State private pinRoom: number = 600;
+  @State private sheetRoom: number = 600;
   @State private pinBottom: number = 0;
+  @State private passwordListInset: number = 0;
   @State private pinFocused: boolean = false;
   @State private hasPin: boolean = false;
   private pinValue: string = '';
@@ -173,11 +176,9 @@ export struct PhoneSiteDialog {
       this.model.updateDevices = (devices: PhoneDeviceList) => this.refreshDevices(devices);
     }
     if (this.model.kind === 'allPasswords') { this.filterPasswords(''); }
-    if (this.model.pinDigits !== undefined) {
-      // Move the entire sheet above the IME. Only the description may shrink.
-      this.model.updatePinViewport = (room: number, keyboard: number, navigation: number) =>
-        this.resizePinSheet(room, keyboard, navigation);
-      this.pinMounted();
+    if (this.model.pinDigits !== undefined || this.model.kind === 'allPasswords') {
+      this.stopObservingViewport = this.observeViewport?.(
+        (room: number, keyboard: number, navigation: number) => this.resizeSheet(room, keyboard, navigation));
     }
     this.shown = Date.now();
   }
@@ -185,7 +186,8 @@ export struct PhoneSiteDialog {
   aboutToDisappear(): void {
     this.cable?.stop();
     this.cable = undefined;
-    this.model.updatePinViewport = undefined;
+    this.stopObservingViewport?.();
+    this.stopObservingViewport = undefined;
     this.pinValue = '';
     this.pinReady = false;
     this.matches = [];
@@ -585,11 +587,23 @@ export struct PhoneSiteDialog {
       .onClick(() => this.choose(String(index)))
   }
 
-  private resizePinSheet(room: number, keyboard: number, navigation: number): void {
+  private resizeSheet(room: number, keyboard: number, navigation: number): void {
+    if (this.model.kind === 'allPasswords') {
+      // Android's AllPasswordsBottomSheet uses a full sheet with a keyboard
+      // curtain. Keep the surface behind the IME even between animation frames.
+      // Extra scroll range lets the last result clear the keyboard.
+      this.sheetRoom = Math.max(0, room - 8);
+      this.passwordListInset = Math.max(0, keyboard, navigation);
+      return;
+    }
     // DialogAlignment.Bottom in the edge-to-edge window uses the physical
     // bottom. The IME height already spans the gesture area.
     this.pinBottom = Math.max(0, keyboard);
-    this.pinRoom = Math.max(0, room - Math.max(this.pinBottom, navigation) - 8);
+    this.sheetRoom = Math.max(0, room - Math.max(this.pinBottom, navigation) - 8);
+  }
+
+  private compactPasswordHeader(): boolean {
+    return this.model.kind === 'allPasswords' && this.sheetRoom - this.passwordListInset < 240;
   }
 
   private editPin(value: string): void {
@@ -639,15 +653,15 @@ export struct PhoneSiteDialog {
 
   @Builder
   passkeyHeading() {
-    if (this.model.providerName && this.pinRoom >= 280) {
+    if (this.model.providerName && this.sheetRoom >= 280) {
       Image($r('app.media.phone_gpm_key')).width(32).height(16).draggable(false)
       Text(this.model.providerName).fontSize(14).lineHeight(20).fontColor(this.colors.ink)
         .textAlign(TextAlign.Center).margin({top:8})
     }
-    Text(this.model.title).fontSize(this.pinRoom < 280 ? 18 : 24)
-      .lineHeight(this.pinRoom < 280 ? 24 : 32).fontWeight(FontWeight.Normal)
+    Text(this.model.title).fontSize(this.sheetRoom < 280 ? 18 : 24)
+      .lineHeight(this.sheetRoom < 280 ? 24 : 32).fontWeight(FontWeight.Normal)
       .textAlign(TextAlign.Center).width('100%').fontColor(this.colors.ink)
-      .margin({top:this.model.providerName && this.pinRoom >= 280 ? 16 : 0})
+      .margin({top:this.model.providerName && this.sheetRoom >= 280 ? 16 : 0})
     if (this.model.origin && !this.model.title.includes(this.model.origin) &&
         !this.model.body?.includes(this.model.origin)) {
       Text(this.model.origin).id('phonePasskeyOrigin').textAlign(TextAlign.Center).fontSize(15)
@@ -791,30 +805,34 @@ export struct PhoneSiteDialog {
           if (this.model.rows?.length) {
             this.passkeyChoices()
           }
-        }.width('100%').padding({left:24,right:24,top:this.pinRoom < 280 ? 10 : 28,bottom:12})
+        }.width('100%').padding({left:24,right:24,top:this.sheetRoom < 280 ? 10 : 28,bottom:12})
       }.width('100%').scrollBar(BarState.Auto).flexShrink(1)
       if (this.model.pinDigits !== undefined) {
         this.passkeyPinField()
       }
       this.passkeyActions()
     }.id('phonePasskeySheet').width('100%').height('auto')
-      .constraintSize({maxWidth:560,maxHeight:this.model.pinDigits === undefined ? '88%' : this.pinRoom})
+      .constraintSize({maxWidth:560,maxHeight:this.model.pinDigits === undefined ? '88%' : this.sheetRoom})
       .margin({bottom:this.pinBottom}).borderRadius({topLeft:28,topRight:28}).clip(true).backgroundColor(this.colors.module)
   }
 
   @Builder
   passwordSheet() {
     Flex({direction: FlexDirection.Column}) {
-      Column({space: 8}) {
+      Column({space: this.compactPasswordHeader() ? 2 : 8}) {
         Row() {
-          Text(this.model.title).layoutWeight(1).fontSize(22).fontColor(this.colors.ink)
+          Text(this.compactPasswordHeader() ? this.model.origin ?? '' : this.model.title)
+            .layoutWeight(1).fontSize(this.compactPasswordHeader() ? 14 : 22).fontColor(this.colors.ink)
+            .wordBreak(WordBreak.BREAK_WORD)
           Button({type: ButtonType.Circle}) {
             Image($r('app.media.phone_close')).width(22).height(22).fillColor(this.colors.subtle)
           }.id('phoneClosePasswords').width(44).height(44).backgroundColor(Color.Transparent)
             .accessibilityText('关闭').onClick(() => this.answer('dismiss'))
         }.width('100%')
-        Text(this.model.origin ?? '').width('100%').fontSize(14).fontColor(this.colors.subtle)
-          .wordBreak(WordBreak.BREAK_WORD)
+        if (!this.compactPasswordHeader()) {
+          Text(this.model.origin ?? '').width('100%').fontSize(14).fontColor(this.colors.subtle)
+            .wordBreak(WordBreak.BREAK_WORD)
+        }
         if (this.model.kind === 'allPasswords') {
           TextInput({ text: this.passwordQuery, placeholder: '搜索网站或用户名' })
             .id('phonePasswordSearch').width('100%').height(48).borderRadius(24)
@@ -824,7 +842,8 @@ export struct PhoneSiteDialog {
               this.passwordScroll.scrollEdge(Edge.Top);
             })
         }
-      }.width('100%').padding({ left: 20, right: 16, top: 12, bottom: 12 }).flexShrink(0)
+      }.width('100%').padding({ left: 20, right: 16, top: this.compactPasswordHeader() ? 0 : 12,
+        bottom: this.compactPasswordHeader() ? 4 : 12 }).flexShrink(0)
       Scroll(this.passwordScroll) {
         Column({space: 4}) {
           if (this.model.kind === 'passwordSources') {
@@ -846,9 +865,12 @@ export struct PhoneSiteDialog {
                 .width('100%').height(48).onClick(() => { this.pageSize += 32; })
             }
           }
-        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 24 })
-      }.width('100%').scrollBar(BarState.Auto).flexShrink(1)
-    }.id('phonePasswordSheet').width('100%').height('auto').constraintSize({maxWidth: 560, maxHeight: '88%'})
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: 12, right: 12, bottom: 24 + this.passwordListInset })
+      }.width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
+        .flexShrink(1).flexGrow(this.model.kind === 'allPasswords' ? 1 : 0)
+    }.id('phonePasswordSheet').width('100%').height(this.model.kind === 'allPasswords' ? this.sheetRoom : 'auto')
+      .constraintSize({maxWidth: 560, maxHeight: this.model.kind === 'allPasswords' ? this.sheetRoom : '88%'})
       .borderRadius({ topLeft: 28, topRight: 28 }).clip(true).backgroundColor(this.colors.module)
   }
 
