@@ -1,7 +1,7 @@
 import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll } from './PhoneMotion';
 import { PreferenceGroup, PreferenceHeading, PhoneActionButton, PhoneInlineSearch, PreferenceRadio, PreferenceRow, PreferenceSwitch } from './PhonePreference';
-import { accessGroupKey, accessGroups, SiteAccessGroup, SiteRule, SiteSetting, SiteZoom, promptNames, ruleValueLabel, siteChoice, siteDescriptions, siteLabels } from './PhoneSecurityModel';
+import { accessGroupKey, accessGroups, SiteAccessGroup, SiteRule, SiteSetting, SiteZoom, promptNames, ruleValueLabel, siteChoice, siteDescriptions, siteLabels, siteExceptionSummary, hasSystemPermissions } from './PhoneSecurityModel';
 
 @Builder
 function description(color: ResourceColor, label: string) {
@@ -125,24 +125,6 @@ export struct PhoneSiteCategory {
     this.change(JSON.stringify(update));
   }
 
-  private exceptionSummary(): string {
-    if (this.item.key === 'desktop') {
-      return this.item.enabled ? '始终请求访问移动版网站' : '始终请求访问桌面版网站';
-    }
-    const block = this.item.enabled;
-    switch (this.item.key) {
-      case 'siteData': return block ? '禁止某个网站将数据保存在您的设备上' : '允许某个网站将数据保存在您的设备上';
-      case 'javascript': return block ? '禁止特定网站运行 JavaScript。' : '允许特定网站运行 JavaScript。';
-      case 'sound': return block ? '将某个特定网站静音。' : '允许特定网站播放声音。';
-      case 'identity': return block ? '禁止使用第三方账号登录特定网站。' : '允许使用第三方账号登录特定网站。';
-      case 'optimizer': return block ? '禁止网站使用 V8 优化工具。' : '允许网站使用 V8 优化工具。';
-      case 'backgroundSync': return '允许特定网站进行后台同步。';
-      case 'automaticDownloads': return '允许网站自动下载多个文件。';
-      case 'darkWeb': return '不对特定网站应用深色主题';
-      default: return '';
-    }
-  }
-
   @Builder
   exception() {
     if (this.adding) {
@@ -167,7 +149,7 @@ export struct PhoneSiteCategory {
         }.width('100%').justifyContent(FlexAlign.End)
       }.width('100%').padding(16).backgroundColor(this.colors.module).borderRadius(4)
     } else {
-      PreferenceRow({label:'添加网站例外情况',summary:this.exceptionSummary(),
+      PreferenceRow({label:'添加网站例外情况',summary:siteExceptionSummary(this.item),
         open:() => { this.adding = true; this.domain = true; this.invalid = false; }})
     }
   }
@@ -234,7 +216,7 @@ export struct PhoneSiteCategory {
           }
           if (this.item.key === 'notifications') {
             PreferenceRow({label:'系统通知设置',open:() => this.notifications()})
-          } else if (['location','microphone','camera','bluetooth','scanning','clipboard'].includes(this.item.key)) {
+          } else if (hasSystemPermissions(this.item.key)) {
             PreferenceRow({label:'系统权限设置',open:() => this.permissions()})
           }
           if (this.item.canAdd) { this.exception() }

@@ -95,6 +95,36 @@ export interface SafetyState {
   revoked?: string[];
 }
 
+export function biometricDetail(available: boolean, configured: boolean): string {
+  if (configured) {
+    return available ? '创建或使用 Google 通行密钥时验证指纹或人脸。关闭后使用 Google PIN' : '生物验证不可用时使用 Google PIN';
+  }
+  return available ? '向 Google 验证一次身份，之后可用指纹或人脸创建和使用通行密钥' : '请先在系统设置中录入指纹或人脸';
+}
+
+export interface DataType { key: string; title: string }
+export const dataTypes: DataType[] = [
+  { key: 'history', title: '浏览记录' }, { key: 'cookies', title: 'Cookie 和网站数据' },
+  { key: 'cache', title: '缓存的图片和文件' }, { key: 'tabs', title: '打开的标签页' },
+  { key: 'passwords', title: '保存的密码' }, { key: 'forms', title: '自动填充表单数据' },
+  { key: 'sites', title: '网站设置' }
+];
+
+export const cookieChoices: string[] = ['允许使用第三方 Cookie', '屏蔽第三方 Cookie'];
+export const cookieDetails: string[] = [
+  '网站可以利用 Cookie 了解您在不同网站上的浏览活动。',
+  '网站无法利用第三方 Cookie 了解您在不同网站上的浏览活动。部分网站的功能可能无法正常使用。'
+];
+export const protectionDetails: string[] = [
+  '不会防范危险的网站、下载内容和扩展程序。',
+  '防范已知危险的网站、下载内容和扩展程序',
+  '实时防范危险的网站、下载内容和扩展程序'
+];
+export const preloadDetails: string[] = [
+  '不预加载网页',
+  '预加载您访问的部分网页。从 Google 网站或应用链接到的网页可能会通过 Google 服务器预加载。',
+  '预加载更多网页。被其他网站或应用请求的网页可能会通过 Google 服务器预加载。'
+];
 export const protectionNames: string[] = ['不保护（不建议）', '标准保护', '增强型保护'];
 export const preloadNames: string[] = ['无预加载', '标准预加载', '扩展型预加载'];
 export const privacyPages: string[] = ['隐私与安全', '隐私指南', '第三方 Cookie', '允许第三方 Cookie', '阻止第三方 Cookie', '发送“Do Not Track”请求',
@@ -114,6 +144,9 @@ export const siteLabels = new Map<string, string>([
   ['desktop', '桌面版网站'], ['darkWeb', '自动调暗网站'], ['optimizer', 'JavaScript 优化和安全性'],
   ['protectedMedia', '受保护的内容']
 ]);
+
+// IDS_SETTINGS_SECURE_DNS_DESCRIPTION in Android's zh-CN resources.
+export const secureDnsDescription = '确定如何通过安全连接来连接到网站';
 
 export function dnsSummary(info: PrivacyState): string {
   if (info.dnsMode === 0) { return '关闭'; }
@@ -157,6 +190,28 @@ export function guideSteps(improve: boolean, history: boolean, protection: numbe
   if (cookies) { steps.push('cookies'); }
   steps.push('done');
   return steps;
+}
+
+export function siteExceptionSummary(item: SiteSetting): string {
+  if (item.key === 'desktop') {
+    return item.enabled ? '始终请求访问移动版网站' : '始终请求访问桌面版网站';
+  }
+  const block = item.enabled;
+  switch (item.key) {
+    case 'siteData': return block ? '禁止某个网站将数据保存在您的设备上' : '允许某个网站将数据保存在您的设备上';
+    case 'javascript': return block ? '禁止特定网站运行 JavaScript。' : '允许特定网站运行 JavaScript。';
+    case 'sound': return block ? '将某个特定网站静音。' : '允许特定网站播放声音。';
+    case 'identity': return block ? '禁止使用第三方账号登录特定网站。' : '允许使用第三方账号登录特定网站。';
+    case 'optimizer': return block ? '禁止网站使用 V8 优化工具。' : '允许网站使用 V8 优化工具。';
+    case 'backgroundSync': return '允许特定网站进行后台同步。';
+    case 'automaticDownloads': return '允许网站自动下载多个文件。';
+    case 'darkWeb': return '不对特定网站应用深色主题';
+    default: return '';
+  }
+}
+
+export function hasSystemPermissions(key: string): boolean {
+  return ['location', 'microphone', 'camera', 'bluetooth', 'scanning', 'clipboard'].includes(key);
 }
 
 export function siteSummary(item: SiteSetting): string {

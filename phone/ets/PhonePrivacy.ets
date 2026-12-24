@@ -3,10 +3,10 @@ import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, PhoneSheetPages, settingsPageSpring } from './PhoneMotion';
 import { PreferenceGroup, PreferenceHeading, PhoneInlineSearch, PhoneActionButton, PreferenceRadio, PreferenceRow, PreferenceSwitch, PreferenceValue } from './PhonePreference';
 import { SiteData, filterSites, siteUsage, hasRiskCounts, DnsProvider, PrivacyState, SafetyState, SiteRule, SiteSetting, dnsSummary, guideSteps, httpsSummary,
-  passwordRisk, passwordSummary, preloadNames, protectionNames } from './PhoneSecurityModel';
+  passwordRisk, passwordSummary, preloadNames, protectionNames, cookieChoices, cookieDetails, protectionDetails, preloadDetails, secureDnsDescription } from './PhoneSecurityModel';
 
 const safetyHelp = 'https://support.google.com/chrome/answer/9890866?hl=zh-Hans';
-const cookieChoices: string[] = ['允许使用第三方 Cookie', '屏蔽第三方 Cookie'];
+
 const guideTitle = new Map<string, string>([
   ['welcome', '查看您的主要隐私和安全设置'], ['improve', '改善搜索和浏览体验'],
   ['history', '同步历史记录'], ['protection', '安全浏览'], ['cookies', '第三方 Cookie'], ['done', '您已完成隐私指南']
@@ -22,6 +22,10 @@ function note(color: ResourceColor, label: string) {
 export struct PhonePrivacy {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop page: string;
+  @Prop match: string = '';
+  @State private highlighted: string = '';
+  private scroller: Scroller = new Scroller();
+  private revealed: boolean = false;
   @Prop bottom: number;
   @Prop @Watch('dnsResult') info: PrivacyState;
   @Prop prefs: SiteSetting[];
@@ -55,6 +59,22 @@ export struct PhonePrivacy {
   aboutToAppear(): void {
     this.initSteps();
     this.endpoint = this.info.dnsTemplate || '';
+    this.highlighted = this.match;
+  }
+
+  // The link is near the bottom of Privacy. Wait for its actual layout rather
+  // than estimating an offset from the number of visible optional rows.
+  private revealDnsEntry(): void {
+    if (this.revealed || this.highlighted !== '使用安全 DNS' || this.page !== '隐私与安全') { return; }
+    const ui = this.getUIContext();
+    try {
+      const nodes = ui.getComponentUtils();
+      const list = nodes.getRectangleById('phonePrivacyOverview');
+      const row = nodes.getRectangleById('phonePrivacyDnsEntry');
+      if (!row.size.height || !list.size.height) { return; }
+      this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, ui.px2vp(row.windowOffset.y - list.windowOffset.y) - 16) });
+      this.revealed = true;
+    } catch (_) {}
   }
 
   private dnsResult(): void {
@@ -129,8 +149,9 @@ export struct PhonePrivacy {
           open:() => this.open('在使用不安全的连接前询问')})
       }
       if (this.info.dnsMode !== undefined) {
-        PreferenceRow({label:'使用安全 DNS',summary:dnsSummary(this.info),
-          open:() => this.open('使用安全 DNS')})
+        PreferenceRow({label:'使用安全 DNS',summary:dnsSummary(this.info),highlighted:this.highlighted === '使用安全 DNS',
+          open:() => this.open('使用安全 DNS')}).id('phonePrivacyDnsEntry')
+          .onAreaChange(() => this.revealDnsEntry())
       }
       this.nativeSwitch('canMakePayment','查询付款方式','允许网站检查您是否已保存付款方式')
     }
@@ -176,8 +197,7 @@ export struct PhonePrivacy {
       Row() {
         Column() {
           PreferenceRadio({label:cookieChoices[i],value:String(i),group:guide ? 'guideCookie' : 'cookies',
-            detail:i === 0 ? '网站可以利用 Cookie 了解您在不同网站上的浏览活动。' :
-              '网站无法利用第三方 Cookie 了解您在不同网站上的浏览活动。部分网站的功能可能无法正常使用。',
+            detail:cookieDetails[i],
             isSelected:this.info.blockThirdParty === (i === 1),available:!!this.info.cookiesEditable,
             choose:() => this.toggle('blockThirdParty', i === 1)})
         }.layoutWeight(1)
@@ -222,11 +242,7 @@ export struct PhonePrivacy {
             group:guide ? 'guideSafe' : (safe ? 'protection' : 'preload'),
             isSelected:option === (safe ? this.level : this.info.preload),
             available:safe ? this.editable : !!this.info.preloadEditable,
-            detail:safe ? (option === 2 ? '实时防范危险的网站、下载内容和扩展程序' :
-              option === 1 ? '防范已知危险的网站、下载内容和扩展程序' : '不会防范危险的网站、下载内容和扩展程序。') :
-              (option === 2 ? '预加载更多网页。被其他网站或应用请求的网页可能会通过 Google 服务器预加载。' :
-                option === 1 ? '预加载您访问的部分网页。从 Google 网站或应用链接到的网页可能会通过 Google 服务器预加载。' :
-                  '不预加载网页'),
+            detail:safe ? protectionDetails[option] : preloadDetails[option],
             choose:() => {
               if (safe) { this.protection(option); }
               else { this.change(JSON.stringify({preload:option})); }
@@ -281,12 +297,12 @@ export struct PhonePrivacy {
   @Builder
   dns() {
     PreferenceGroup() {
-      PreferenceSwitch({label:'使用安全 DNS',detail:'通过加密连接查找网站的 IP 地址。',
+      PreferenceSwitch({label:'使用安全 DNS',detail:secureDnsDescription,highlighted:this.highlighted === '使用安全 DNS',
         isOn:!!this.info.dnsMode,available:!!this.info.dnsEditable,
         change:(on:boolean) => { this.custom = false; this.change(JSON.stringify({dnsMode:on ? 1 : 0})); }})
     }
     if (this.info.dnsMode) {
-      PreferenceRadio({label:'使用当前的服务提供商',detail:'安全 DNS 未必一直可用',
+      PreferenceRadio({label:'使用您当前的服务提供商',detail:'安全 DNS 未必一直可用',
         value:'auto',group:'dns',isSelected:!this.custom && this.info.dnsMode === 1,available:!!this.info.dnsEditable,
         choose:() => { this.custom = false; this.change(JSON.stringify({dnsMode:1})); }})
       PreferenceRadio({label:'选择其他服务提供商',value:'secure',group:'dns',
@@ -416,7 +432,7 @@ export struct PhonePrivacy {
     if (this.page === '隐私指南') {
       this.guide()
     } else {
-      PhonePageScroll({endInset:this.bottom}) {
+      PhonePageScroll({scroller:this.scroller,endInset:this.bottom}) {
         Column() {
           if (this.page === '隐私与安全') {
             this.overview()
@@ -456,7 +472,9 @@ export struct PhonePrivacy {
           } else if (this.page === '使用安全 DNS') {
             this.dns()
           }
-        }.width('100%').padding({top:8,bottom:16})
+        }.id(this.page === '隐私与安全' ? 'phonePrivacyOverview' : 'phonePrivacyDetail-' + this.page)
+          .width('100%').padding({top:8,bottom:16})
+          .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.highlighted = ''; } })
       }
     }
   }

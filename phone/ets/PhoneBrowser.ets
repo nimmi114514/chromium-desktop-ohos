@@ -10,7 +10,7 @@ import { biometricAvailable, GoogleVerification, PhoneGpmVerification } from './
 import { cableAvailable } from './PhoneCable';
 import { restartForVault, validVaultRequest } from './PhoneVault';
 import { SyncIssue, passkeySyncSummary, syncIssue, syncMessageDue } from './PhoneSync';
-import { accessGroupKey, SiteAccessGroup, SiteData, SiteZoom, desktopForHost, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
+import { accessGroupKey, biometricDetail, SiteAccessGroup, SiteData, SiteZoom, desktopForHost, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
 import { picker } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
 import { pickPhoneUpload, uploadMediaTypes } from 'web_engine/src/main/ets/utils/PhoneUpload';
@@ -31,7 +31,7 @@ import { CLIPBOARD_BLOCKED_EVENT, requestClipboardRead, ClipboardSuggestion } fr
 import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
 import { display, ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
-import { PhoneForegroundTab, PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring } from './PhoneMotion';
+import { PhoneForegroundTab, PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring, settingsSearchTransition } from './PhoneMotion';
 import { image } from '@kit.ImageKit';
 import { systemShare } from '@kit.ShareKit';
 import defaultAppMgr from '@ohos.bundle.defaultAppManager';
@@ -56,7 +56,8 @@ import { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch, all
 import { ClearPreview, PhoneDeletion } from './PhoneDeletion';
 import { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
-import { PreferenceGroup, PreferenceHeading, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
+import { advancedSettings, basicSettings, toolbarActions, searchSettings, SettingsGroup } from './PhoneSettingsSearch';
+import { PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import { PhoneHelp } from './PhoneHelp';
 import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList } from './PhoneSiteDialog';
 import { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
@@ -110,15 +111,11 @@ interface PhoneLanguage {
   nativeName: string;
   editable: boolean;
 }
-const toolbarActions: string[] = ['打开新的标签页','分享此页','添加到书签','翻译'];
 const privacyModeTimeoutMs = 2500;
 const selectionButtonHeight = 28;
 const selectionMenuPadding = 6;
-const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
-const advancedSettings: string[] = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium'];
-const settingsIndex: string[] = ['账号', 'Google 服务'].concat(basicSettings, advancedSettings,
-  ['主题', '工具栏中的快捷方式', '所有网站', '已存储的数据', '缩放', '添加语言', 'Google 密码管理工具', '通行密钥', '删除浏览数据', '支付方式', '联系信息', '法律信息'],
-  privacyPages.filter((page:string) => !basicSettings.includes(page) && page !== '已移除的权限'));
+
+interface SettingsTarget { title: string }
 
 interface SyncResolution {
   biometricUpgrade?: boolean;
@@ -1742,9 +1739,10 @@ struct PhoneBrowser {
     return path[path.length - 1] || '';
   }
 
-  private pushSetting(name: string, animated: boolean = true): void {
+  private pushSetting(name: string, animated: boolean = true, match: string = ''): void {
     if (this.currentSettingsPage() === name) { return; }
-    this.settingsNav.pushPathByName(name, undefined, animated);
+    const target: SettingsTarget | undefined = match ? { title: match } : undefined;
+    this.settingsNav.pushPathByName(name, target, animated);
   }
 
   private homeOverlayChanged(): void {
@@ -1774,6 +1772,7 @@ struct PhoneBrowser {
   }
 
   private secondarySurface(scene: string): ResourceColor {
+    if (scene === 'settings' || scene === 'downloadSettings') { return this.colors.ntp; }
     if (scene === 'bookmarks' || scene === 'history' || scene === 'clearData') {
       return this.colors.bookmarkSurface;
     }
@@ -2951,7 +2950,7 @@ struct PhoneBrowser {
     if (this.library === 'settings') {
       if (this.consumeSettingsBack()) { return true; }
       if (this.settingsNav.size() > 0) { this.settingsNav.pop(); }
-      else if (this.searchingSettings) { this.searchingSettings = false; this.settingsQuery = ''; }
+      else if (this.searchingSettings) { this.closeSettingsSearch(); }
       else { this.exitSecondary(); }
     } else if (this.library) {
       this.libraryBack++;
@@ -7032,9 +7031,10 @@ struct PhoneBrowser {
 
   // Selecting a different category on the left replaces the detail path. Links
   // inside a detail page still push onto the same stack, including after a fold.
-  private selectSettingsCategory(): boolean {
+  private selectSettingsCategory(fromSearch: boolean = false): boolean {
     if (!splitSettings(this.windowWidth)) { return true; }
     if (this.currentSettingsPage() !== '隐私指南' && this.consumeSettingsBack()) { return false; }
+    if (this.searchingSettings && !fromSearch) { this.closeSettingsSearch(); }
     this.settingsNav.clear(false);
     return true;
   }
@@ -7080,7 +7080,13 @@ struct PhoneBrowser {
     return this.passkeyPlatform === 'ready' ? '保存到鸿蒙系统，使用设备身份验证登录' : '正在检查设备…';
   }
 
-  private openPreference(name: string): void {
+  private passkeyGoogleDetail(): string {
+    return this.passkeyGoogle ? '通过 Google 账号在设备间同步' :
+      (!this.passkeyProvider ? '正在检查账号…' : !this.account.email ? '请先登录 Google 账号' :
+        this.account.passkeySync === 'off' ? '请先开启“密码和通行密钥”同步' : '当前无法保存到 Google 账号');
+  }
+
+  private openPreference(name: string, match: string = ''): void {
     if (name === '通行密钥' || name === '自动填充和密码') {
       this.readPasskeySettings();
     }
@@ -7120,7 +7126,7 @@ struct PhoneBrowser {
       this.send('siteSettings', JSON.stringify({rulesFor:this.rulesFor}));
     }
     if (name === '搜索引擎') { this.send('engines'); }
-    this.pushSetting(name);
+    this.pushSetting(name, true, match);
   }
 
   private prefSummary(name: string): string {
@@ -7134,17 +7140,77 @@ struct PhoneBrowser {
     return '';
   }
 
-  private settingsMatches(): string[] {
-    const query = this.settingsQuery.trim().toLowerCase();
-    const names = settingsIndex.filter((name: string) => (!this.largeScreen || name !== '地址栏') &&
-      (name !== '使用安全 DNS' || this.privacy.dnsMode !== undefined) &&
-      (name !== '在使用不安全的连接前询问' || this.privacy.httpsMode !== undefined) &&
-      (name !== '第三方 Cookie' || this.privacy.blockThirdParty !== undefined) &&
-      (!name.includes('预加载') || this.privacy.preload !== undefined) &&
-      (name !== '通用退出机制' || this.preferences.some((value:SiteSetting) => value.key === 'optOut')) &&
-      name.toLowerCase().includes(query));
-    return names.concat(this.siteSettings.filter((item:SiteSetting) =>
-      (siteLabels.get(item.key) || '').toLowerCase().includes(query)).map((item:SiteSetting) => 'site/' + item.key));
+  private settingsMatches(): SettingsGroup[] {
+    if (!this.settingsQuery.trim()) { return []; }
+    return searchSettings(this.settingsQuery, {
+      largeScreen: this.largeScreen, showHome: this.showHome, signedIn: !!this.account.email,
+      canSignout: !!this.account.canSignout, canEncrypt: !!this.account.canEncrypt, syncAll: this.account.full,
+      syncTypes: this.orderedSyncTypes().map((item: SyncTypeRow) => syncNames.get(item.key) || item.key),
+      languageEditable: this.languageEditable, hasTranslateTarget: !!this.translateTarget,
+      passkeyCustom: this.passkeyCustom, googleVerification: this.passkeyGoogle ? this.googleUvState : '',
+      protectionLevel: this.protectionLevel, privacy: this.privacy, preferences: this.preferences,
+      systemPasskeyDetail: this.passkeySystemDetail(), googlePasskeyDetail: this.passkeyGoogleDetail(),
+      biometrics: this.googleBiometricAvailable,
+      sites: this.siteSettings, summary: (page: string) => this.prefSummary(page)
+    });
+  }
+
+  private openSettingsSearch(): void {
+    if (this.searchingSettings) { return; }
+    this.settingsQuery = '';
+    // Animate the same capsule and app bar bounds in both directions.
+    this.getUIContext().animateTo({ curve: settingsPageSpring }, () => { this.searchingSettings = true; });
+    // These conditional subpages otherwise only load after their first visit.
+    this.send('phoneLanguages');
+    this.readPasskeySettings();
+  }
+
+  private closeSettingsSearch(): void {
+    if (!this.searchingSettings) { return; }
+    this.getUIContext().getFocusController().clearFocus();
+    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
+      // Don't flash the empty state on the way out or erase a re-opened query.
+      if (!this.searchingSettings) { this.settingsQuery = ''; }
+    } }, () => { this.searchingSettings = false; });
+  }
+
+  private openSettingsResult(page: string, title: string = ''): void {
+    this.getUIContext().getFocusController().clearFocus();
+    if (!this.selectSettingsCategory(true)) { return; }
+    if (page === '帮助和反馈') { this.openExtra(page); return; }
+    this.openPreference(page, title);
+  }
+
+  @Builder
+  settingsSearchBox() {
+    Button({ type: ButtonType.Capsule }) {
+      Row({ space: 16 }) {
+        Image($r('app.media.phone_search')).width(24).height(24).fillColor(this.colors.ink)
+        Text('搜索设置').fontSize(16).fontColor(this.colors.ink).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      }.width('100%')
+    }.id('phoneSettingsSearchBox').height(48).width('100%').padding({ left: 16, right: 16 })
+      .backgroundColor(Color.Transparent).accessibilityText('搜索设置').transition(fadeSurface())
+      .onClick(() => this.openSettingsSearch())
+  }
+
+  @Builder
+  settingsSearchInput() {
+    Row() {
+      PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回', activate: () => this.closeSettingsSearch() })
+      TextInput({ text: this.settingsQuery, placeholder: '搜索设置' }).id('phoneSettingsSearch')
+        .height(48).layoutWeight(1).backgroundColor(Color.Transparent).padding({ left: 8, right: 8 })
+        .fontSize(16).fontColor(this.colors.ink).placeholderColor(this.colors.subtle)
+        .enterKeyType(EnterKeyType.Search).enableAutoFill(false)
+        .onChange((value: string) => { this.settingsQuery = value; })
+        .onAppear(() => { this.getUIContext().getFocusController().requestFocus('phoneSettingsSearch'); })
+      if (this.settingsQuery) {
+        PhoneActionButton({ source: $r('app.media.phone_close'), label: '清空搜索查询', activate: () => {
+          this.settingsQuery = '';
+          this.getUIContext().getFocusController().requestFocus('phoneSettingsSearch');
+        } })
+      }
+    }.height(48).width('100%').transition(fadeSurface())
   }
 
   @Builder
@@ -7586,9 +7652,7 @@ struct PhoneBrowser {
             available: !this.passkeyPending && this.passkeyPlatform === 'ready',
             choose: () => this.readPasskeySettings('system') })
           PreferenceRadio({ label: 'Google 密码管理工具', value: 'google', group: 'passkey',
-            detail: this.passkeyGoogle ? '通过 Google 账号在设备间同步' :
-              (!this.passkeyProvider ? '正在检查账号…' : !this.account.email ? '请先登录 Google 账号' :
-                this.account.passkeySync === 'off' ? '请先开启“密码和通行密钥”同步' : '当前无法保存到 Google 账号'),
+            detail: this.passkeyGoogleDetail(),
             isSelected: this.passkeyProvider === 'google', available: !this.passkeyPending && this.passkeyGoogle,
             choose: () => this.readPasskeySettings('google') })
           PreferenceRadio({ label: '每次询问', value: 'ask', group: 'passkey',
@@ -7606,15 +7670,13 @@ struct PhoneBrowser {
             if (this.googleUvState === 'pin') {
               PreferenceGroup() {
                 PreferenceRow({ label: '启用生物验证',
-                  summary: this.googleBiometricAvailable ? '向 Google 验证一次身份，之后可用指纹或人脸创建和使用通行密钥' :
-                    '请先在系统设置中录入指纹或人脸',
+                  summary: biometricDetail(this.googleBiometricAvailable, false),
                   open: () => this.enableGoogleBiometrics() }).id('phoneEnableGoogleBiometrics')
               }
             } else if (this.googleUvState === 'both') {
               PreferenceGroup() {
                 PreferenceSwitch({ label: '优先使用生物验证', isOn: this.googleBiometrics,
-                  detail: this.googleBiometricAvailable ? '创建或使用 Google 通行密钥时验证指纹或人脸。关闭后使用 Google PIN' :
-                    '生物验证不可用时使用 Google PIN',
+                  detail: biometricDetail(this.googleBiometricAvailable, true),
                   change: (on: boolean) => { this.googleBiometrics = on; } }).id('phoneGoogleBiometrics')
               }
             } else {
@@ -7744,7 +7806,7 @@ struct PhoneBrowser {
   }
 
   @Builder
-  settingsDestination(name: string) {
+  settingsDestination(name: string, param?: Object) {
     NavDestination() {
       if (name === '帮助和反馈' || name === '删除浏览数据') {
         Column() {
@@ -7753,7 +7815,7 @@ struct PhoneBrowser {
           } else { this.deletion(true) }
         }.width('100%').height('100%').padding({top:this.topInset})
           .backgroundColor(name === '帮助和反馈' ? this.colors.module : this.colors.bookmarkSurface)
-      } else { this.settingsPage(name) }
+      } else { this.settingsPage(name, (param as SettingsTarget)?.title || '') }
     }.hideTitleBar(true)
       .onBackPressed(() => {
         if (this.signinSheet || this.signinStage || this.library !== 'settings') { return this.onBackPress(); }
@@ -7771,68 +7833,120 @@ struct PhoneBrowser {
       if (splitSettings(this.windowWidth)) {
         Column() { this.settingsPage('') }.width(SETTINGS_HEADER_WIDTH).height('100%')
       }
-      // Keep Navigation mounted through folds. Its root is the settings list on
-      // small windows and the initial detail on wide ones.
+      // The search pane lives in the same Navigation root through folds. On
+      // wide windows this is the detail pane and the category rail stays put.
       Navigation(this.settingsNav) {
-        if (splitSettings(this.windowWidth)) { this.settingsPage('Google 服务', true) }
-        else { this.settingsPage('') }
+        this.settingsHome()
       }
         .mode(NavigationMode.Stack).hideTitleBar(true).hideToolBar(true)
         .navDestination(this.settingsDestination).layoutWeight(1).height('100%')
         .backgroundColor(this.colors.ntp)
-    }.width('100%').height('100%')
-  }
-
-  @Builder
-  settingsPage(name: string, initialDetail: boolean = false) {
-    Column() {
-      Row() {
-        if (!initialDetail) {
-          PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回', activate: () => {
-            if (!name && splitSettings(this.windowWidth)) {
-              if (this.searchingSettings) { this.searchingSettings = false; this.settingsQuery = ''; }
-              else if (!this.consumeSettingsBack()) { this.settingsNav.clear(false); this.exitSecondary(); }
-            } else { this.navigateBack(); }
-          } })
-        } else { Blank().width(16).flexGrow(0) }
-        if (this.isLanguagePicker(name) && this.searchingLanguage) {
-          TextInput({text: this.languageQuery, placeholder: '搜索语言'}).id('phoneLanguageSearch')
-            .height(48).layoutWeight(1).backgroundColor(Color.Transparent).fontSize(18)
-            .onChange((value: string) => { this.languageQuery = value; })
-            .onAppear(() => { this.getUIContext().getFocusController().requestFocus('phoneLanguageSearch'); })
-          if (this.languageQuery) {
-            PhoneActionButton({ source: $r('app.media.phone_close'), label: '清除搜索内容', activate: () => { this.languageQuery = ''; } })
-          }
-        } else if (this.searchingSettings && !name) {
-          TextInput({ text: this.settingsQuery, placeholder: '搜索设置' }).id('phoneSettingsSearch')
-            .height(48).layoutWeight(1).backgroundColor(Color.Transparent).fontSize(18)
-            .onChange((value: string) => { this.settingsQuery = value; this.settingsListScroller().scrollTo({xOffset:0,yOffset:0}); })
-            .onAppear(() => { this.getUIContext().getFocusController().requestFocus('phoneSettingsSearch'); })
-          if (this.settingsQuery) {
-            PhoneActionButton({ source: $r('app.media.phone_close'), label: '清除搜索内容', activate: () => {
-              this.settingsQuery = ''; this.getUIContext().getFocusController().requestFocus('phoneSettingsSearch');
-            } })
-          }
-
-        } else {
-          Text(this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : name === '网站访问权限' ? this.accessGroup.name : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
-            .fontColor(this.colors.ink).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.isLanguagePicker(name)) {
-            PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索语言', activate: () => { this.searchingLanguage = true; } })
-          }
-          if (!name) { PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索设置', activate: () => { this.settingsListScroller().scrollTo({xOffset:0,yOffset:0}); this.searchingSettings = true; } }) }
-        }
-        if (!this.isLanguagePicker(name) && (name || !splitSettings(this.windowWidth))) {
-          PhoneActionButton({ source: $r('app.media.phone_menu_help'), label: '帮助和反馈', activate: () => this.openExtra('帮助和反馈') })
-        }
-      }.width('100%').height(56 + this.topInset).padding({top:this.topInset}).backgroundColor(this.colors.toolbar)
-      Column() { this.settingsBody(name) }.layoutWeight(1).width('100%')
-        .constraintSize({maxWidth: WIDE_CONTENT_WIDTH}).clip(true)
     }.width('100%').height('100%').backgroundColor(this.colors.ntp)
   }
 
   @Builder
-  settingsBody(name: string) {
+  settingsToolbar(name: string, initialDetail: boolean = false) {
+    Row() {
+      if (!initialDetail) {
+        PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回', activate: () => {
+          if (!name && splitSettings(this.windowWidth)) {
+            if (this.searchingSettings) { this.navigateBack(); }
+            else if (!this.consumeSettingsBack()) { this.settingsNav.clear(false); this.exitSecondary(); }
+          } else { this.navigateBack(); }
+        } })
+      } else { Blank().width(16).flexGrow(0) }
+      if (this.isLanguagePicker(name) && this.searchingLanguage) {
+        TextInput({text: this.languageQuery, placeholder: '搜索语言'}).id('phoneLanguageSearch')
+          .height(48).layoutWeight(1).backgroundColor(Color.Transparent).fontSize(18)
+          .onChange((value: string) => { this.languageQuery = value; })
+          .onAppear(() => { this.getUIContext().getFocusController().requestFocus('phoneLanguageSearch'); })
+        if (this.languageQuery) {
+          PhoneActionButton({ source: $r('app.media.phone_close'), label: '清除搜索内容', activate: () => { this.languageQuery = ''; } })
+        }
+      } else {
+        Text(this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : name === '网站访问权限' ? this.accessGroup.name : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
+          .fontColor(this.colors.ink).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.isLanguagePicker(name)) {
+          PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索语言', activate: () => { this.searchingLanguage = true; } })
+        }
+      }
+      if (!this.isLanguagePicker(name) && !initialDetail && (name || !splitSettings(this.windowWidth))) {
+        PhoneActionButton({ source: $r('app.media.phone_menu_help'), label: '帮助和反馈', activate: () => this.openExtra('帮助和反馈') })
+      }
+    }.width('100%').height(56 + (initialDetail ? 0 : this.topInset))
+      .padding({ top: initialDetail ? 0 : this.topInset })
+  }
+
+  // SettingsActivity uses one surface behind the app bar and preferences.
+  // SettingsSearchCoordinator tints both forms of the pill like a preference
+  // container, below the single-column title or in the wide detail toolbar.
+  @Builder
+  settingsSearchHeader() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (!this.searchingSettings && !splitSettings(this.windowWidth)) {
+        Column() { this.settingsToolbar('') }.width('100%').transition(fadeSurface())
+      }
+      Row() {
+        Stack() {
+          if (this.searchingSettings) { this.settingsSearchInput() }
+          else { this.settingsSearchBox() }
+        }.layoutWeight(1).height(48).borderRadius(24).clip(true).backgroundColor(this.colors.module)
+        if (splitSettings(this.windowWidth)) {
+          PhoneActionButton({ source: $r('app.media.phone_menu_help'), label: '帮助和反馈',
+            activate: () => this.openSettingsResult('帮助和反馈') })
+        }
+      }.width('100%').height(48).constraintSize({ maxWidth: WIDE_CONTENT_WIDTH })
+        .padding({ left: 16, right: splitSettings(this.windowWidth) ? 0 : 16 })
+        .translate({ y: this.topInset + 4 + (this.searchingSettings || splitSettings(this.windowWidth) ? 0 : 56) })
+    }.width('100%').height(this.topInset + (this.searchingSettings || splitSettings(this.windowWidth) ? 56 : 120))
+  }
+
+  @Builder
+  settingsHome() {
+    Column() {
+      this.settingsSearchHeader()
+      Stack({ alignContent: Alignment.Top }) {
+        // Leave the main list and its scroller mounted behind the sliding pane,
+        // as SlidingPaneLayout does when opening a single-column search.
+        Column() {
+          if (splitSettings(this.windowWidth)) {
+            this.settingsToolbar('Google 服务', true)
+            this.settingsContent('Google 服务')
+          } else {
+            this.settingsContent('')
+          }
+        }.width('100%').height('100%')
+          .accessibilityLevel(this.searchingSettings ? 'no-hide-descendants' : 'auto')
+          .hitTestBehavior(this.searchingSettings ? HitTestMode.None : HitTestMode.Default)
+        if (this.searchingSettings) {
+          Column() {
+            PhoneSettingsResults({ groups: this.settingsMatches(), query: this.settingsQuery,
+              bottom: Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight)),
+              topSpacing: this.windowHeight / 6,
+              open: (page: string, title: string) => this.openSettingsResult(page, title), help: () => this.openSettingsResult('帮助和反馈') })
+          }.width('100%').height('100%').constraintSize({ maxWidth: WIDE_CONTENT_WIDTH })
+            .backgroundColor(this.colors.ntp).transition(settingsSearchTransition(splitSettings(this.windowWidth)))
+        }
+      }.width('100%').layoutWeight(1).clip(true)
+    }.width('100%').height('100%').backgroundColor(this.colors.ntp)
+  }
+
+  @Builder
+  settingsContent(name: string, match: string = '') {
+    Column() { this.settingsBody(name, match) }.layoutWeight(1).width('100%')
+      .constraintSize({ maxWidth: WIDE_CONTENT_WIDTH }).clip(true)
+  }
+
+  @Builder
+  settingsPage(name: string, match: string = '') {
+    Column() {
+      this.settingsToolbar(name)
+      this.settingsContent(name, match)
+    }.width('100%').height('100%').backgroundColor(this.colors.ntp)
+  }
+
+  @Builder
+  settingsBody(name: string, match: string = '') {
       if (name === '账号') {
         this.accountPage()
       } else if (name === 'Google 服务') {
@@ -7851,7 +7965,7 @@ struct PhoneBrowser {
           request:(command:string) => this.send('phoneSafety',command),open:(dest:string) => this.openPreference(dest),
           link:(url:string) => this.googleLink(url)})
       } else if (privacyPages.includes(name)) {
-        PhonePrivacy({page:name,step:$guideStep,bottom:this.bottomInset,info:this.privacy,prefs:this.preferences,
+        PhonePrivacy({page:name,match:match,step:$guideStep,bottom:this.bottomInset,info:this.privacy,prefs:this.preferences,
           level:this.protectionLevel,editable:this.protectionEditable,rules:this.rulesFor === 'cookies' ? this.siteRules : [],
           added:this.siteAdded,lockEnabled:this.privateLock,lockAvailable:this.screenLockAvailable,
           lock:(on:boolean) => this.authenticatePrivate(on),
@@ -7903,22 +8017,15 @@ struct PhoneBrowser {
       } else {
         PhonePageScroll({ scroller: this.settingsListScroller(), endInset: this.bottomInset }) {
           Column() {
-            if (this.searchingSettings) {
-              this.preferencesList(() => this.settingsMatches(), true)
-              if (!this.settingsMatches().length) {
-                Text('找不到相关设置').fontSize(16).padding(24).fontColor(this.colors.subtle)
-              }
-            } else {
-              PreferenceHeading({ label: '我与 Google' })
-              PreferenceGroup() {
-                this.googleSettingsEntry(false)
-                this.googleSettingsEntry(true)
-              }
-              PreferenceHeading({ label: '基本' })
-              this.preferencesList(() => this.largeScreen ? basicSettings.filter((name: string) => name !== '地址栏') : basicSettings, true)
-              PreferenceHeading({ label: '高级' })
-              this.preferencesList(() => advancedSettings, true)
+            PreferenceHeading({ label: '我与 Google' })
+            PreferenceGroup() {
+              this.googleSettingsEntry(false)
+              this.googleSettingsEntry(true)
             }
+            PreferenceHeading({ label: '基本' })
+            this.preferencesList(() => this.largeScreen ? basicSettings.filter((name: string) => name !== '地址栏') : basicSettings, true)
+            PreferenceHeading({ label: '高级' })
+            this.preferencesList(() => advancedSettings, true)
           }.width('100%').padding({ bottom: 16 })
         }
       }

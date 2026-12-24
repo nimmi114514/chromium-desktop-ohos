@@ -1,16 +1,10 @@
+import { DataType, dataTypes } from './PhoneSecurityModel';
 import { PhoneColors } from './PhoneThemeColors';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhonePageScroll, popupTransition } from './PhoneMotion';
 import { nextLibraryRequest } from './PhoneLibrary';
 
 export interface ClearPreview { request: number; sites: number; domain: string; tabs: number; historyAllowed: boolean }
-interface DataType { key: string; title: string }
-const dataTypes: DataType[] = [
-  { key: 'history', title: '浏览记录' }, { key: 'cookies', title: 'Cookie 和网站数据' },
-  { key: 'cache', title: '缓存的图片和文件' }, { key: 'tabs', title: '打开的标签页' },
-  { key: 'passwords', title: '保存的密码' }, { key: 'forms', title: '自动填充表单数据' },
-  { key: 'sites', title: '网站设置' }
-];
 const periods: string[] = ['过去 1 小时', '过去 24 小时', '过去 7 天', '过去 4 周', '所有时间', '', '过去 15 分钟'];
 const periodOrder: number[] = [6, 0, 1, 2, 3, 4];
 

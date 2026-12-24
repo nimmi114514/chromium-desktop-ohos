@@ -1,4 +1,6 @@
 import { curves } from '@kit.ArkUI';
+import { SettingsGroup, SettingsMatch } from './PhoneSettingsSearch';
+import { PhonePageScroll } from './PhoneMotion';
 import { PhoneColors } from './PhoneThemeColors';
 
 // Adapted from Chromium's toolbar_position_top_to_bottom.xml and its reverse.
@@ -66,12 +68,13 @@ function EmptyPreferences(): void {}
 // mixed switch/link lists can change the first or last row at any time.
 @Component
 export struct PreferenceGroup {
+  @Prop searchResult: boolean = false;
   @BuilderParam content: () => void = EmptyPreferences;
 
   build() {
     Column({ space: 2 }) {
       this.content()
-    }.width('calc(100% - 32vp)').margin({ top: 1, bottom: 1 })
+    }.width('calc(100% - 32vp)').margin({ top: 1, bottom: this.searchResult ? 9 : 1 })
       .borderRadius(16).clip(true)
   }
 }
@@ -80,10 +83,12 @@ export struct PreferenceGroup {
 export struct PreferenceHeading {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop label: string;
+  @Prop searchResult: boolean = false;
 
   build() {
     Text(this.label).width('100%').fontSize(14).fontWeight(FontWeight.Medium)
-      .padding({ left: 32, right: 32, top: 16, bottom: 8 }).fontColor(this.colors.subtle)
+      .lineHeight(this.searchResult ? '20fp' : undefined)
+      .padding({ left: 32, right: 32, top: 16, bottom: this.searchResult ? 16 : 8 }).fontColor(this.colors.subtle)
   }
 }
 
@@ -123,6 +128,7 @@ export struct PreferenceRadio {
 export struct PreferenceSwitch {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop label: string;
+  @Prop highlighted: boolean = false;
   @Prop detail: string = '';
   @Prop isOn: boolean;
   @Prop available: boolean = true;
@@ -131,16 +137,16 @@ export struct PreferenceSwitch {
   build() {
     Row({ space: 16 }) {
       Column({ space: 3 }) {
-        Text(this.label).fontSize(16).fontColor(this.colors.ink).width('100%')
+        Text(this.label).fontSize(16).fontColor(this.highlighted ? this.colors.folderInk : this.colors.ink).width('100%')
         if (this.detail) {
-          Text(this.detail).fontSize(14).fontColor(this.colors.subtle).width('100%')
+          Text(this.detail).fontSize(14).fontColor(this.highlighted ? this.colors.folderInk : this.colors.subtle).width('100%')
         }
       }.layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.isOn }).selectedColor(this.colors.accent)
         .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
     }.width('100%').constraintSize({ minHeight: this.detail ? 72 : 56 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .borderRadius(4).backgroundColor(this.colors.module).enabled(this.available)
+      .borderRadius(4).backgroundColor(this.highlighted ? this.colors.folderTile : this.colors.module).enabled(this.available)
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.SWITCH)
       .accessibilityText(this.detail ? this.label + '，' + this.detail : this.label)
       .accessibilityChecked(this.isOn).onClick(() => this.change(!this.isOn))
@@ -151,18 +157,25 @@ export struct PreferenceSwitch {
 export struct PreferenceRow {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop label: string;
+  @Prop highlighted: boolean = false;
   @Prop summary: string = '';
+  @Prop searchResult: boolean = false;
   open: () => void = () => {};
 
   build() {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
-        Text(this.label).fontSize(16).fontColor(this.colors.ink).width('100%')
-        if (this.summary) { Text(this.summary).fontSize(14).fontColor(this.colors.subtle).width('100%') }
+        Text(this.label).fontSize(16).fontColor(this.highlighted ? this.colors.folderInk : this.colors.ink).width('100%')
+          .lineHeight(this.searchResult ? '24fp' : undefined).maxLines(this.searchResult ? 2 : undefined).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.summary) {
+          Text(this.summary).fontSize(14).fontColor(this.highlighted ? this.colors.folderInk : this.colors.subtle).width('100%')
+            .lineHeight(this.searchResult ? '20fp' : undefined).maxLines(this.searchResult ? 2 : undefined).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: this.summary ? 72 : 56 })
-      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .borderRadius(4).backgroundColor(this.colors.module).onClick(() => this.open())
+      .padding({ left: 16, right: 16, top: this.searchResult && !this.summary ? 16 : 12,
+        bottom: this.searchResult && !this.summary ? 16 : 12 })
+      .borderRadius(4).backgroundColor(this.highlighted ? this.colors.folderTile : this.colors.module).onClick(() => this.open())
   }
 }
 
@@ -210,6 +223,53 @@ export struct PhoneActionButton {
       }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 }).enabled(this.available)
         .opacity(this.available ? 1 : 0.4).accessibilityText(this.label).onClick(() => this.activate())
+    }
+  }
+}
+
+@Component
+export struct PhoneSettingsResults {
+  @Consume('phoneColors') colors: PhoneColors;
+  @Prop groups: SettingsGroup[];
+  @Prop @Watch('queryChanged') query: string;
+  @Prop bottom: number;
+  private scroller: Scroller = new Scroller();
+
+  @Prop topSpacing: number;
+  open: (page: string, title: string) => void = () => {};
+  help: () => void = () => {};
+
+  private queryChanged(): void {
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
+
+  build() {
+    PhonePageScroll({ scroller: this.scroller, endInset: this.bottom }) {
+      Column() {
+        if (this.groups.length === 0) {
+          Image(this.query.trim() ? $r('app.media.phone_settings_no_match') : $r('app.media.phone_settings_zero_state'))
+            .width(100).height(100).margin({ top: this.topSpacing, bottom: 18 }).accessibilityLevel('no')
+          Text(this.query.trim() ? '找不到任何结果' : '搜索某项设置')
+            .fontSize(18).lineHeight(24).fontWeight(FontWeight.Medium).fontColor(this.colors.subtle)
+            .constraintSize({ maxWidth: 341 }).textAlign(TextAlign.Center)
+          if (this.query.trim()) {
+            Button('尝试搜索帮助中心').height(48).fontSize(14).backgroundColor(Color.Transparent)
+              .fontColor(this.colors.accent).onClick(() => this.help())
+          }
+        } else {
+          ForEach(this.groups, (group: SettingsGroup) => {
+            // ContainmentItemController gives categories 16dp below the
+            // heading and adds 8dp after the last row in each section.
+            PreferenceHeading({ label: group.heading, searchResult: true })
+            PreferenceGroup({ searchResult: true }) {
+              ForEach(group.items, (item: SettingsMatch) => {
+                PreferenceRow({ label: item.title, summary: item.summary, searchResult: true,
+                  open: () => this.open(item.page, item.title) })
+              }, (item: SettingsMatch) => item.page + '/' + item.title)
+            }
+          }, (group: SettingsGroup) => JSON.stringify(group))
+        }
+      }.width('100%').padding({ bottom: this.groups.length ? 16 : 56 })
     }
   }
 }

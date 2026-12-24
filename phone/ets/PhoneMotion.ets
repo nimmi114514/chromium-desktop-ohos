@@ -112,6 +112,14 @@ export function fadeSurface(): TransitionEffect {
   return TransitionEffect.OPACITY.animation({ curve: settingsPageSpring });
 }
 
+// Android's settings search fades in the detail fragment. Only the
+// single-column SlidingPaneLayout also slides the detail in from the end.
+export function settingsSearchTransition(wide: boolean): TransitionEffect {
+  if (wide) { return fadeSurface(); }
+  return TransitionEffect.translate({ x: '100%' }).combine(TransitionEffect.OPACITY)
+    .animation({ curve: settingsPageSpring });
+}
+
 export function menuTransition(bottom: boolean): TransitionEffect {
   const nearButton = bottom ? '98%' : '2%';
   return TransitionEffect.asymmetric(
