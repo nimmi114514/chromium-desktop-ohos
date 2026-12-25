@@ -35,6 +35,7 @@ unshare -Urnm bash -euc '
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/lifecycle.patch"
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/renderer.patch"
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/pressure.patch"
+    patch --batch --fuzz=0 -p1 < "$port/phone/fork/recovery.patch"
     cp "$port/phone/fork/"*.{cc,h} ohos/adapter/multiprocess/
   fi
   # Keep the SDK header and phone provider inside the disposable overlay.

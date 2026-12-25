@@ -37,12 +37,20 @@ def check_passkey_permission(module, enabled):
         raise ValueError(f'Expected {int(enabled)} declaration(s) of {FIDO_PERMISSION}')
 
 
-def stage_manifests(project, native_passkeys):
+def stage_manifests(project, native_passkeys, *, experimental=False):
+    dev_build = experimental and subprocess.check_output(
+        ['git', 'branch', '--show-current'], cwd=ROOT, text=True).strip() == 'dev'
     # DevEco reads these files independently of Hvigor during automatic signing.
     # Never expose an intermediate desktop manifest, or reuse its timestamp.
     for source, relative in PHONE_MANIFESTS.items():
         contents = (PHONE / source).read_bytes()
-        if relative == ENTRY_MANIFEST:
+        if source == 'app.json5':
+            data = json.loads(contents)
+            identity = data['app']
+            if dev_build:
+                identity['versionName'] += '_dev'
+                contents = (json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode()
+        elif relative == ENTRY_MANIFEST:
             data = json.loads(contents)
             module = data['module']
             check_passkey_permission(module, True)
@@ -58,6 +66,7 @@ def stage_manifests(project, native_passkeys):
                 staged = Path(temp) / path.name
                 staged.write_bytes(contents)
                 staged.replace(path)
+    return identity
 
 
 def stage_shared_sources(project):
@@ -236,7 +245,7 @@ def main():
         project = PHONE / 'build' / probe_name
     elif args.experimental_phone_fork:
         project = PHONE / 'build/fork-project'
-    stage_manifests(project, web_fido)
+    identity = stage_manifests(project, web_fido, experimental=probe or args.experimental_phone_fork)
     if web_fido:
         profile = args.build_profile or project / 'build-profile.json5'
         grant = profile_has_web_fido(profile, project)
@@ -343,7 +352,6 @@ def main():
                     '-File', win(PHONE / 'build.ps1'), '-Project', win(project),
                     '-Studio', win(args.studio)], check=True)
     output = project / 'chromium/build/default/outputs/default'
-    identity = json.loads((PHONE / 'app.json5').read_text())['app']
     kinds = ['unsigned'] if not args.build_profile else ['unsigned', 'signed']
     artifacts = PHONE / 'outputs'
     if probe:
@@ -374,10 +382,15 @@ def main():
                 if (b'--process-per-site' in abc) != args.phone_process_per_site:
                     raise ValueError('Unexpected process-per-site configuration in phone HAP')
             check_passkey_permission(metadata['module'], web_fido)
-            assert metadata['app']['bundleName'] == identity['bundleName']
+            summary = json.loads(archive.read('pack.info'))['summary']['app']
+            for key in ('bundleName', 'versionName', 'versionCode'):
+                if metadata['app'][key] != identity[key]:
+                    raise ValueError(f'Unexpected {key} in module.json')
+            if (summary['bundleName'] != identity['bundleName'] or
+                    summary['version']['name'] != identity['versionName'] or
+                    summary['version']['code'] != identity['versionCode']):
+                raise ValueError('Unexpected phone bundle or version in pack.info')
             assert metadata['module']['deviceTypes'] == ['phone']
-            assert metadata['app']['versionName'] == identity['versionName']
-            assert metadata['app']['versionCode'] == identity['versionCode']
             if [ability['name'] for ability in metadata['module']['abilities']] != ['EntryAbility']:
                 raise ValueError('The phone HAP must have one browser UIAbility')
             if any(Path(name).name in {'libphoneprivate.so', 'libphoneprivate158.so'} for name in archive.namelist()):
