@@ -48,14 +48,16 @@ class PhoneForkBuildTest(unittest.TestCase):
             regular = helper.read_text()
             self.assertNotIn('--renderer-process-limit', regular)
             self.assertNotIn('--ohos-phone-fork', regular)
-            for limit, per_site in product((2, 3, 4), (False, True)):
-                with self.subTest(limit=limit, per_site=per_site):
+            for limit, per_site, size_trial in product((2, 3, 4), (False, True), (False, True)):
+                with self.subTest(limit=limit, per_site=per_site, size_trial=size_trial):
                     helper.write_text(regular)
-                    stage_fork_policy(project, limit, per_site)
+                    stage_fork_policy(project, limit, per_site, size_trial)
                     staged = helper.read_text()
                     self.assertEqual(re.findall(r'--renderer-process-limit=(\d+)', staged),
                                      [str(limit)])
                     self.assertEqual('--process-per-site' in staged, per_site)
+                    self.assertEqual('--ohos-phone-v8-optimize-for-size' in staged, size_trial)
+                    self.assertEqual(staged.count('--enable-features'), regular.count('--enable-features'))
                     self.assertIn('--ohos-phone-fork', staged)
                     self.assertIn('--ohos-phone-renderer-fallback', staged)
             helper.write_text(regular)
@@ -65,7 +67,8 @@ class PhoneForkBuildTest(unittest.TestCase):
 
     def test_limit_requires_opt_in(self):
         modes = ([], ['--phone-fork-probe'], ['--child-process-probe'])
-        policies = (['--phone-renderer-limit', '2'], ['--phone-process-per-site'])
+        policies = (['--phone-renderer-limit', '2'], ['--phone-process-per-site'],
+                    ['--phone-v8-optimize-for-size'])
         for flags, policy in product(modes, policies):
             with self.subTest(flags=flags, policy=policy):
                 result = subprocess.run(

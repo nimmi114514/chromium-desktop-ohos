@@ -52,7 +52,15 @@ static void Execute(napi_env env, void *data)
     (void)env;
     (void)data;
     char result[256] = {0};
-    bool started = RunChildProbe(result, sizeof(result));
+    // Try the strict configuration first, before consuming a child slot.
+    bool accepted = RunChildProbe(result, sizeof(result), true);
+    OH_LOG_Print(LOG_APP, LOG_WARN, 0x0000, "CrChildProbe", "ark=%{public}d %{public}s",
+                 ark_result, result);
+    if (accepted) {
+        return;
+    }
+    // Independent ordinary control. Never count this as an isolated child.
+    bool started = RunChildProbe(result, sizeof(result), false);
     int legacy = started ? -1 : OH_Ability_CreateNativeChildProcess("libchildprobe.so", OnStarted);
     OH_LOG_Print(LOG_APP, LOG_WARN, 0x0000, "CrChildProbe", "ark=%{public}d %{public}s legacy=%{public}d",
                  ark_result, result, legacy);

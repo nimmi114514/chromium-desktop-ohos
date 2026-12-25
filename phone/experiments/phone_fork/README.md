@@ -20,10 +20,15 @@ python3 -B phone/build.py --port "$K" --studio "$STUDIO" --build-profile "$PROFI
   --experimental-phone-fork --reuse-phone-engine --phone-renderer-limit 3
 python3 -B phone/build.py --port "$K" --studio "$STUDIO" --build-profile "$PROFILE" \
   --experimental-phone-fork --reuse-phone-engine --phone-renderer-limit 3 --phone-process-per-site
+
+# 单独比较 V8 的内存策略，使用相同的渲染进程复用目标和站点策略。
+python3 -B phone/build.py --port "$K" --studio "$STUDIO" --build-profile "$PROFILE" \
+  --experimental-phone-fork --reuse-phone-engine --phone-v8-optimize-for-size
 ```
 
 - 探针和完整实验分别写入 `phone/outputs/phone-fork-probe/`、`phone/outputs/phone-fork/`。完整实验使用独立的 `phone/build/fork-runtime/` 和 `phone/build/fork-project/`，仅改壳后可加 `--reuse-phone-engine`。未传实验参数时仍使用原来的手机内核及工程。
 - 指定 `--phone-renderer-limit` 时可选 2、3 或 4，输出至实验目录下的 `limit-2/`、`limit-3/` 或 `limit-4/`。不指定时仍为 4。另加 `--phone-process-per-site` 时输出到对应目录下的 `per-site/`。两项均须显式开启完整实验，不能用于探针或正式包。
+- `--phone-v8-optimize-for-size` 仅用于完整实验，在所选目录下另建 `v8-size/`。适配层仅在同 UID 实验服务成功启动后追加 `V8Flag_optimize_for_size`，保留原有网络服务和 JIT 策略。默认不启用。切换已有测试内核前先确认编译了配套适配层。
 - 产物沿用同一包名和签名。覆盖安装会中断现有浏览，保留正式包以便覆盖恢复。禁止通过卸载、清数据或测试模块切换版本。
 - [系统接口探针](../child_process/README.md)与此处的两种模式互斥。系统接口可用时仍优先使用。仅在手机上明确返回不支持且正常启动时才请求实验服务。能力查询失败、上次异常退出恢复、凭据验证进程和启动前服务握手失败保留原来的回退路径。运行中不更换进程模型。
 - 标签 `CrForkTest` 报告探针结果，`CrForkRun` 报告完整浏览器。角色 1、2 对应 Renderer、Utility。服务启动、创建进程、接收 Mojo 邀请、通道连接、网页实际可用分别验收。阶段号见 K 的 `phone/fork/fork_server_ohos.h`。
@@ -101,3 +106,84 @@ python3 -B phone/build.py --port "$K" --studio "$STUDIO" --build-profile "$PROFI
 - 最终实验包覆盖安装后，跨站脚本三轮超过 50 ms 的帧回调间隔均为 0 次。同站双标签页八轮最大间隔均为 17 ms。没有开启按站点强制复用。
 
 仍保留在 dev。后续需验证真实低内存和长时间后台、服务异常断开、渲染进程无响应、多站点使用及系统隔离能力。
+
+### 共享加载与权限边界
+
+和 [Linux Chromium 的 zygote](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/zygote.md) 一样，实验服务可以在创建渲染进程前完成一部分公用工作。旧实现只提前加载了适配层，每次创建渲染进程或 Utility 时，动态链接器都要单独处理主库的重定位。新版在服务中预载主库，子进程通过写时复制共享这些页。浏览器仍单独加载主库。服务不创建 Profile、不启动 V8。系统库构造函数会运行，后续需复测启动时间、文件描述符和长期稳定性。子进程会继承相同的主库地址布局。
+
+Linux 的[命名空间隔离和系统调用过滤](https://chromium.googlesource.com/chromium/src/+/HEAD/sandbox/linux/README.md)分别承担不同职责。OHOS 上 `RendererMainPlatformDelegate::EnableSandbox` 调用了 Chromium 的 Linux 沙箱初始化。70 RS 上一次读取各进程主线程的状态，浏览器、服务、Utility 有 2 层 seccomp 过滤，7 个渲染进程均有 3 层且开启 NoNewPrivs。服务只有一个线程。全部 10 个进程仍使用同一应用 UID。计数不能说明某项文件、网络或系统服务权限已被拒绝，也未检查每一条线程的过滤规则。
+
+官方托管的[隔离子进程探针](../child_process/README.md)在此机上返回 16010004。[Lumie 的独立 UID 实现](https://github.com/miramira8295/chromium-hmos/blob/c535d47eb0bdc8b959f4d318b2efacd88fdf04d2/overlay/base/process/launch_ohos.cc#L255-L280)要求隔离模式和 UID 两项设置同时成功。这项验收必须和普通启动、同 UID 实验分开。未来只有在系统允许启动并能核验权限边界时，才接入隔离渲染进程。不能将普通启动的成功结果用于判断隔离能力。
+
+#### 70 RS 上的两轮对照
+
+2026-12-25，API 26、同签名 1.1.3_dev。以 HAP `e6f9f35`、内核 `adc4515` 为对照，旧版与共享加载版的非诊断 HAP 逐项核对，主库、resources.pak 和 ArkTS 字节码一致，原生差异在 libadapter.so。渲染进程复用目标均为 4，未启用按站点强制复用。用[本地页面和采样方法](bench/README.md)对照，各自使用独立测试目录和 6 个本地空监听扩展，不登录、不接入用户扩展。
+
+下表按旧版 → 新版列出整棵进程树的 PSS，单位 MiB。第一轮先旧后新，第二轮先新后旧。每次从 M0 依次打开 3 个各持有 48 MiB 的页面。每个负载样本均有 6 个扩展工作进程，关页一分钟后均已退出。每组进程集合在采样开始和结束时一致，逐个读取用时约 4.5～12.2 秒。采样中途有进程退出时丢弃该次读数。
+
+| 测试目录 | M0 稳定后 | 三页负载 | 负载时渲染进程数 | 关页 60 秒后 | 关页后渲染进程数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 各自新建 | 412.4 → 393.6 | 1059.6 → 970.4 | 10 → 10 | 440.2 → 451.0 | 1 → 1 |
+| 各自复用 | 520.9 → 494.8 | 1131.1 → 996.0 | 11 → 11 | 545.7 → 517.6 | 2 → 2 |
+
+负载时进程树分别少 89.2 和 135.1 MiB，约 8.4% 和 11.9%。渲染进程的 `.so` 私有脏页中位数两轮都从 11840 降至 308 KiB。全树 `.so` PSS 分别少 117.0 和 127.0 MiB。第一轮负载期浏览器主进程多占约 27 MiB，关页一分钟后仍多占约 16 MiB，整树多占约 11 MiB。第二轮关页后整树少约 28 MiB。两轮不支持空闲内存稳定下降的结论。不要从私有脏页直接推算整机收益，或与早期不同扩展配置的单进程数据相减。
+
+### 第五轮实验设计
+
+- [Lumie](https://github.com/miramira8295/chromium-hmos/blob/c535d47eb0bdc8b959f4d318b2efacd88fdf04d2/overlay/chrome/browser/performance_manager/policies/ohos_tab_discarding_policy.cc#L205-L337)与 [Orbira](https://github.com/ShixmSimon/orbira-browser/blob/51babecdbfd30b0ea2b4624d80605090cb693207/overlay/chrome/browser/performance_manager/policies/ohos_tab_discarding_policy.cc#L205-L337)的回收实现相同，可借鉴系统压力分级、事件去重、Chromium 的 CanDiscard 资格检查和按需恢复。先核对现有 OHOS 压力轮询与系统回调是否重复，再测长时间隐藏的标签，分别检查未提交表单、媒体播放和下载。仅靠回收旧标签无法降低活跃扩展工作进程的固定开销。
+- [Orbira 的手机默认策略](https://github.com/ShixmSimon/orbira-browser/blob/51babecdbfd30b0ea2b4624d80605090cb693207/overlay/chromium-ui/engine/src/main/ets/utils/DeviceType.ets#L313-L325)保留单进程，作者记录了复杂文章页加载和滚动退化。需用本地多图、持续更新的长页面在本项目单独比较，不直接套用其结论。
+- 独立对照 [V8 的低内存选项](https://github.com/chromium/chromium/blob/158.0.8116.0/content/renderer/render_process_impl.cc#L127-L131)。保留 [Blink 原有后台回收时机](https://github.com/chromium/chromium/blob/158.0.8116.0/third_party/blink/renderer/platform/scheduler/main_thread/memory_purge_manager.cc#L28-L41)、扩展生命周期和进程复用策略。后续单独测量 GC 停顿、切回重绘、输入延迟和耗电。
+
+### 第五轮实测，70 RS、API 26、1.1.3_dev
+
+使用[本地工作负载](bench/README.md)和独立测试配置，不登录。沿用共享加载，渲染进程复用目标为 4。按整棵进程树的 PSS 求和，逐进程读数存在时间差，只接收采样前后进程集合一致的数据。
+
+#### 后台网页
+
+仅在实验服务启动成功的浏览器中，超过 5 个已加载的普通 HTTP(S) 标签时，按隐藏和最近导航时间选择可回收页面。默认至少隐藏 30 分钟，每次最多一页，间隔至少 30 秒。沿用 Chromium 的主动回收资格检查，另保护 POST、待撤销关闭、登录、通行密钥恢复、下载、媒体及关联窗口等状态。已有内存节省模式正在管理标签时让其接管，系统严重内存压力路径照旧。被回收页面的 JS 内存状态会丢失，切回时可能需要重新联网。
+
+短测将隐藏时间改为 65 秒。依次打开带输入的表单、空 POST、持有 48 MiB 的普通 GET、两个占位页和前台页。总共 7 个标签，另一个是原主页。内核记录一次主动回收。选中原 GET 标签后恰好再请求一次，页面报告 `document.wasDiscarded=true`。前台标记、输入和 POST 页的内存标记保留，POST 只提交一次。
+
+这次回收前后各有 4 个渲染进程，整树 PSS 从 662.6 降至 631.2 MiB。浏览器主进程自身从 297.1 降至 261.7 MiB，其他进程合计从 365.5 增至 369.5 MiB。能确认页面已回收，不能把整树变化归因于这次回收。需在相同时长下做开关对照，区分独占和共享宿主，补测默认时长、播放、下载及真实内存压力。
+
+#### 新建标签事件
+
+两组各使用 6 个本地 MV3 扩展，均有安装和启动监听，启动事件结束后再开同样的 3 个 48 MiB 页面。对照组不监听标签事件，另一组注册 `tabs.onCreated` 空监听。每组一次。
+
+| 空监听 | 负载前 MiB | 三页负载 MiB | 其中浏览器 MiB | 渲染进程 / 扩展工作进程 | 关页 60 秒 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 仅安装和启动 | 411.5 | 749.9 | 283.4 | 4 / 0 | 454.5 |
+| 同时监听新建标签 | 412.8 | 965.3 | 283.3 | 10 / 6 | 454.9 |
+
+两组启动时都观察到 6 个扩展工作进程。打开三页时只有监听标签事件的一组再次出现 6 个工作进程，负载样本相差 215.4 MiB。各进程分摊的共享页也变化，不能简单相加估算节省量。第二组首次稳定的关页后采样始于第 14.2 秒，已只余一个渲染进程。两组 60 秒时均只余一个。没有发现需要合并的重复唤醒。保留扩展的事件投递、休眠规则和安全边界。以上样本无法代表长连接和有实际业务逻辑的扩展。
+
+#### 共享加载对冷启动的影响
+
+用同一个隔离测试目录，保留主页，关闭本地测试页后重启应用。先开预载，后关预载，每组 3 次。包内主库、资源及 ArkTS 字节码一致，仅替换适配库。使用手机端启动命令前的时间戳、网页的 `performance.timeOrigin` 与首个内容绘制时间，确认浏览器进程已更换且本地测试页在前台。目标页是本地 M0，结果包含系统启动和回环传输，不测恢复用户会话或设备重启。
+
+| 预载 | 到导航开始的中位数 | 导航到 FCP 的中位数 | 启动到 FCP 三次结果 | 总耗时中位数 |
+| --- | ---: | ---: | --- | ---: |
+| 开 | 886 ms | 708 ms | 1546、1612、1646 ms | 1612 ms |
+| 关 | 852 ms | 772 ms | 1624、1565、1701 ms | 1624 ms |
+
+预载组到导航开始稍慢，随后网页首绘稍快。各项分别取中位数。两组总耗时范围重叠，未证实稳定加速或退化。
+
+#### V8 低内存选项
+
+三组分别为默认、打开 `V8Flag_optimize_for_size`、再回到原默认包。三组的原生库相同，各取 3 个有效样本，每次均为 6 个进程，其中 3 个为渲染进程。排除内存采样失败及锁屏中断的轮次。表内按各指标分别取中位数，其他进程为每次测得的整树减去主进程，包含服务和 Utility。
+
+| 配置 | 整树 MiB | 主进程 MiB | 其他进程合计 MiB | 400 批累计脚本耗时 | 帧回调间隔 P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 默认 | 650.5 | 300.9 | 352.0 | 5294 ms | 33.3 ms |
+| 低内存 | 570.3 | 283.7 | 288.6 | 4245 ms | 16.7 ms |
+| 恢复默认 | 628.9 | 268.8 | 360.1 | 5212 ms | 33.3 ms |
+
+新策略和适配库编入后，用相同的隔离测试壳传入 `--ohos-phone-v8-optimize-for-size` 复测 3 次。整树、主进程、其余进程合计的中位数分别为 548.6、269.1、287.6 MiB，累计脚本耗时 5111 ms，帧回调间隔 P99 为 16.8 ms。这组还编入了后台回收策略，负载未达到触发门槛。前三组给出单变量比较，第四组仅验证新入口。两次开启时子进程合计均低约 63～72 MiB，脚本加速未稳定复现。设备温度和缓存没有固定，测试集中在短时间分配，不能推断实际网页的整体节省比例。
+
+377 × 714 CSS px、DPR 3.5 的本地动态长列表，预载关闭、预载开启、预载开启加低内存各跑 2 次。每次约 12 秒、718～719 个帧回调，间隔 P95 均约 16.7 ms，均未超过 50 ms。该结果只覆盖程序滚动。后续需在真实解码、触控、跨站和长时工作负载中复测。
+
+#### 本轮验包与回归
+
+默认实验包与低内存包均已签名，核对了包名、版本、签名证书、Profile、主库与适配库装载段、资源和启动参数。默认包不带 V8 实验标记。两包均不含临时数据目录、调试端口、测试扩展或短时回收参数。短时回收和 V8 分配测试使用独立配置的测试包，未将用户配置用于开发者工具调试。
+
+最终安装的是默认实验包。跨站 iframe 三轮均没有外层页面帧回调间隔超过 50 ms，同站双标签八轮最大间隔均为 17 ms。收到正常级别压力回执，未触发真实中度和严重压力。原有 3 个标签保留。系统隔离、设备范围、功耗和长期稳定性仍未满足默认合入条件。

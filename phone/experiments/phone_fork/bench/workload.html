@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Local workload</title>
+<link rel="icon" href="data:,">
+<style>
+* {box-sizing:border-box}
+html,body {margin:0; height:100%; background:#eef2f5; color:#152e41; font:16px sans-serif; overflow:hidden}
+body {display:flex; flex-direction:column}
+header {background:#162e43; color:white; padding:16px; display:flex; align-items:center; gap:12px}
+progress {flex:1; min-width:0; accent-color:#78d7c6}
+main {flex:1; overflow:auto; overflow-anchor:none; overscroll-behavior:none; scroll-behavior:auto}
+article {height:220px; max-width:740px; margin:auto; padding:8px 15px}
+section {background:white; border-radius:16px; overflow:hidden; box-shadow:0 3px 10px #162e4326}
+figure {position:relative; margin:0; height:116px; background:linear-gradient(115deg,hsl(var(--h) 65% 86%),#e3f2fa)}
+svg {display:block; width:100%; height:100%}
+output {position:absolute; right:12px; top:10px; background:#142e47dc; border-radius:20px;
+        padding:6px 10px; color:white; font:13px monospace}
+h2 {margin:0; padding:12px 16px 0; font-size:17px}
+p {margin:0; padding:5px 16px 10px; font-size:14px; line-height:1.4; color:#4b6371}
+#summary {position:fixed; inset:0; display:grid; justify-items:center; align-content:center;
+          background:#edf6f7; font-size:18px; line-height:2}
+#summary[hidden] {display:none}
+</style>
+<header><b></b><progress max="1" value="0"></progress></header>
+<main></main><div id="summary" hidden></div>
+<script>
+'use strict';
+const js = location.pathname === '/js';
+const name = js ? 'Local JS' : 'Local scroll';
+const main = document.querySelector('main');
+const meter = document.querySelector('progress');
+const heading = document.querySelector('b');
+const summary = document.querySelector('#summary');
+const frame = () => new Promise(requestAnimationFrame);
+const ms = value => Math.round(value * 100) / 100;
+const percentile = (sorted, q) => ms(sorted[Math.ceil(sorted.length * q) - 1]);
+history.scrollRestoration = 'manual';
+let invalid = document.hidden;
+document.addEventListener('visibilitychange', () => { invalid ||= document.hidden; });
+function show(stage) {
+  document.title = heading.textContent = name + ' ' + stage;
+}
+async function post(result) {
+  const response = await fetch('/save/__KEY__', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(result)
+  });
+  if (!response.ok) throw new Error();
+}
+
+// The 64 retained groups turn over in about 2.56 s. The temporary records
+// die in the same batch. All values are deterministic and fit small integers.
+const groups = new Array(64);
+let checksum = 0;
+function allocate(index) {
+  const temporary = new Array(8192);
+  for (let i = 0; i < temporary.length; i++) {
+    const id = index * 8192 + i;
+    temporary[i] = {id, score:(id * 37) % 997, rank:(i + index) % 101};
+  }
+  const group = new Array(4096);
+  for (let i = 0; i < group.length; i++) {
+    const a = temporary[i], b = temporary[i + group.length];
+    group[i] = {id:a.id, samples:[a.rank, b.rank, a.score, b.score], total:a.score + b.score};
+  }
+  const slot = index % groups.length;
+  if (groups[slot]) checksum += groups[slot][index % group.length].total;
+  groups[slot] = group;
+}
+
+// Fixed-height articles keep the scrolling distance independent of text wrap.
+// Each article has a separate vector landscape and a live chart overlay.
+const charts = [], labels = [];
+function path(seed) {
+  let points = 'M0 92';
+  for (let i = 1; i <= 100; i++) {
+    points += ' L' + (i * 4) + ' ' + (88 - i / 3 - (i * i + seed * i * 3) % 33);
+  }
+  return points;
+}
+function buildFeed() {
+  let html = '';
+  for (let i = 0; i < 96; i++) {
+    html += '<article><section><figure style="--h:' + (i * 29 % 360) + '">' +
+      '<svg viewBox="0 0 400 116" preserveAspectRatio="none">' +
+      '<circle cx="' + (60 + i * 37 % 270) + '" cy="35" r="22" fill="#fff8d4"/>' +
+      '<path fill="#657ca5" opacity=".55" d="' + path(i) + ' V116 H0Z"/>' +
+      '<path fill="#225273" opacity=".8" d="' + path(i + 12) + ' V116 H0Z"/>' +
+      '<path class="chart" fill="none" stroke="#f8f9ff" stroke-width="2" d="' + path(i + 5) + '"/>' +
+      '</svg><output>0000</output></figure><h2>沿途观察 · 第 ' + (i + 1) + ' 站</h2>' +
+      '<p>山脊线穿过薄雾，河谷的光影随云层移动。图中曲线持续更新。</p></section></article>';
+  }
+  main.innerHTML = html;
+  charts.push(...main.querySelectorAll('.chart'));
+  labels.push(...main.querySelectorAll('output'));
+  main.scrollTop = 0;
+}
+function updateFeed(y, tick) {
+  const first = Math.floor(y / 220);
+  for (let i = first; i <= Math.ceil((y + main.clientHeight) / 220) && i < charts.length; i++) {
+    charts[i].setAttribute('d', path(tick + i));
+    labels[i].textContent = String(1000 + (i * 53 + tick * 17) % 9000);
+  }
+}
+
+async function run() {
+  show('warmup');
+  if (js) {
+    for (let i = 0; i < groups.length; i++) {
+      allocate(i);
+      await frame();
+    }
+  } else {
+    buildFeed();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  const width = innerWidth, height = innerHeight, dpr = devicePixelRatio;
+  window.addEventListener('resize', () => { invalid ||= width !== innerWidth || height !== innerHeight; });
+  if (invalid) throw new Error();
+  show('ready');
+  await post({phase:'ready'});
+  const gaps = [], batches = [];
+  const duration = js ? 16000 : 12000;
+  let updates = 0, peak = 0;
+  const start = await frame();
+  let last = start;
+  for (;;) {
+    const elapsed = last - start;
+    if (invalid || dpr !== devicePixelRatio || elapsed > 60000) throw new Error();
+    if (elapsed >= duration && (!js || batches.length === 400)) break;
+    if (js) {
+      if (batches.length < 400 && elapsed >= batches.length * 40) {
+        const t = performance.now();
+        allocate(groups.length + batches.length);
+        batches.push(performance.now() - t);
+        meter.value = batches.length / 400;
+      }
+    } else {
+      const progress = elapsed / duration;
+      main.scrollTop = 18000 * (1 - Math.abs(2 * progress - 1));
+      const y = main.scrollTop;
+      peak = Math.max(peak, y);
+      if (elapsed >= updates * 50) updateFeed(y, updates++);
+      meter.value = progress;
+    }
+    const next = await frame();
+    if (next > last) gaps.push(next - last);
+    last = next;
+  }
+  if (!gaps.length || (!js && peak < 17000)) throw new Error();
+  gaps.sort((a,b) => a-b);
+  batches.sort((a,b) => a-b);
+  const result = {
+    phase:'done', width, height, dpr, elapsed_ms:ms(last - start), frames:gaps.length,
+    p50_ms:percentile(gaps, .50), p95_ms:percentile(gaps, .95), p99_ms:percentile(gaps, .99),
+    max_ms:ms(gaps.at(-1)), over25:gaps.filter(v => v > 25).length, over50:gaps.filter(v => v > 50).length
+  };
+  if (js) {
+    Object.assign(result, {batches:batches.length, alloc_ms:ms(batches.reduce((a,b) => a + b, 0)),
+      batch_p95_ms:percentile(batches, .95), batch_max_ms:ms(batches.at(-1)), checksum});
+  } else {
+    Object.assign(result, {updates, peak_px:Math.round(peak)});
+  }
+  await post(result);
+  show('OK');
+  summary.hidden = false;
+  summary.textContent = document.title + ' · P95 ' + result.p95_ms + ' ms';
+}
+run().catch(async () => {
+  show('invalid');
+  try { await post({phase:'invalid'}); } catch {}
+}).finally(() => groups.fill(null));
+</script>
+</html>

@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <AbilityKit/native_child_process.h>
+#include <accesstoken/ability_access_control.h>
 
 enum { IPC_TIMEOUT_MS = 3000 };
 
@@ -22,9 +23,15 @@ typedef struct {
     char pong[4];
     int32_t pid;
     uint32_t uid;
+    int32_t internet;
 } Reply;
 
-_Static_assert(sizeof(Reply) == 12, "Unexpected reply padding");
+_Static_assert(sizeof(Reply) == 16, "Unexpected reply padding");
+
+static int HasInternetPermission(void)
+{
+    return OH_AT_CheckSelfPermission("ohos.permission.INTERNET") ? 1 : 0;
+}
 
 static int64_t NowMs(void)
 {
@@ -73,7 +80,7 @@ __attribute__((visibility("default"))) void ProbeMain(NativeChildProcess_Args ar
         int64_t deadline = NowMs() + IPC_TIMEOUT_MS;
         char ping[4];
         if (Transfer(node->fd, POLLIN, ping, sizeof(ping), deadline) && memcmp(ping, "PING", 4) == 0) {
-            Reply reply = { { 'P', 'O', 'N', 'G' }, getpid(), getuid() };
+            Reply reply = { { 'P', 'O', 'N', 'G' }, getpid(), getuid(), HasInternetPermission() };
             Transfer(node->fd, POLLOUT, &reply, sizeof(reply), deadline);
         }
     }
@@ -84,7 +91,7 @@ __attribute__((visibility("default"))) void ProbeMain(NativeChildProcess_Args ar
     }
 }
 
-bool RunChildProbe(char *out, size_t capacity)
+bool RunChildProbe(char *out, size_t capacity, bool isolated)
 {
     if (!out || !capacity) {
         return false;
@@ -92,6 +99,7 @@ bool RunChildProbe(char *out, size_t capacity)
     int supported = OH_Ability_IsNativeChildProcessSupported();
     int socketError = 0, config = -1, start = -1, plain = -1;
     int pong = -1, distinct = -1, match = -1, sameUid = -1;
+    int uidConfig = -1, childInternet = -1;
     int32_t childPid = -1;
     int fds[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) {
@@ -102,15 +110,19 @@ bool RunChildProbe(char *out, size_t capacity)
     if (!configs) {
         config = -2;
     } else {
-        config = OH_Ability_ChildProcessConfigs_SetIsolationMode(configs, NCP_ISOLATION_MODE_NORMAL);
-        if (config == NCP_NO_ERROR) {
+        config = OH_Ability_ChildProcessConfigs_SetIsolationMode(
+            configs, isolated ? NCP_ISOLATION_MODE_ISOLATED : NCP_ISOLATION_MODE_NORMAL);
+        if (isolated && config == NCP_NO_ERROR) {
+            uidConfig = OH_Ability_ChildProcessConfigs_SetIsolationUid(configs, true);
+        }
+        if (config == NCP_NO_ERROR && (!isolated || uidConfig == NCP_NO_ERROR)) {
             NativeChildProcess_Fd node = { .fdName = "probe", .fd = fds[1] };
             NativeChildProcess_Args args = { .entryParams = "probe", .fdList = { .head = &node } };
             // Record the actual API decision even if the capability query returned false.
             start = OH_Ability_StartNativeChildProcessWithConfigs(
                 "libchildprobe.so:ProbeMain", args, configs, &childPid);
             // Compare with the adapter's other public entry only on refusal.
-            if (start == NCP_ERR_NOT_SUPPORTED || start == NCP_ERR_MULTI_PROCESS_DISABLED) {
+            if (!isolated && (start == NCP_ERR_NOT_SUPPORTED || start == NCP_ERR_MULTI_PROCESS_DISABLED)) {
                 NativeChildProcess_Options options = { .isolationMode = NCP_ISOLATION_MODE_NORMAL };
                 plain = OH_Ability_StartNativeChildProcess("libchildprobe.so:ProbeMain", args, options, &childPid);
             }
@@ -129,12 +141,15 @@ bool RunChildProbe(char *out, size_t capacity)
             distinct = reply.pid > 0 && reply.pid != getpid();
             match = reply.pid > 0 && reply.pid == childPid;
             sameUid = reply.uid == getuid();
+            childInternet = reply.internet;
         }
     }
     close(fds[0]);
 report:
     snprintf(out, capacity,
-             "supported=%d socket=%d config=%d start=%d plain=%d pong=%d pidDistinct=%d pidMatch=%d uidSame=%d",
-             supported, socketError, config, start, plain, pong, distinct, match, sameUid);
+             "isolated=%d supported=%d socket=%d config=%d uidConfig=%d start=%d plain=%d "
+             "pong=%d pidDistinct=%d pidMatch=%d uidSame=%d parentInternet=%d childInternet=%d",
+             isolated, supported, socketError, config, uidConfig, start, plain, pong, distinct, match,
+             sameUid, HasInternetPermission(), childInternet);
     return start == NCP_NO_ERROR || plain == NCP_NO_ERROR;
 }

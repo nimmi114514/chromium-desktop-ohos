@@ -142,7 +142,7 @@ def stage_child_probe(project, studio, fork_dir=None):
         '-std=c11', '-D__OHOS_API__=26', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC',
         '-fvisibility=hidden', '-shared', '-Wl,-z,defs,-z,relro,-z,now,-soname,libchildprobe.so',
         win(source / 'probe.c'), win(source / 'bridge.c'), '-lchild_process', '-lace_napi.z',
-        '-lhilog_ndk.z', '-lipc_capi', '-o', win(library),
+        '-lhilog_ndk.z', '-lipc_capi', '-lability_access_control', '-o', win(library),
     ], check=True)
 
 
@@ -193,7 +193,7 @@ def profile_has_web_fido(profile, project):
 FORK_LIMITS = (2, 3, 4)
 
 
-def stage_fork_policy(project, limit, per_site=False):
+def stage_fork_policy(project, limit, per_site=False, optimize_for_size=False):
     """Only the generated fork project gets the experimental launch policy."""
     if limit not in FORK_LIMITS:
         raise ValueError('Unknown experimental renderer reuse threshold')
@@ -204,6 +204,8 @@ def stage_fork_policy(project, limit, per_site=False):
     options = f"'--renderer-process-limit={limit}'"
     if per_site:
         options += ", '--process-per-site'"
+    if optimize_for_size:
+        options += ", '--ohos-phone-v8-optimize-for-size'"
     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1'],
                    input=policy.replace(default, options.encode()),
                    cwd=project, check=True)
@@ -222,6 +224,8 @@ def main():
                         help='Set the experimental soft process limit in a separate test artifact')
     parser.add_argument('--phone-process-per-site', action='store_true',
                         help='Try Chromium process-per-site in a separate fork experiment artifact')
+    parser.add_argument('--phone-v8-optimize-for-size', action='store_true',
+                        help='Try V8 optimize-for-size in a separate fork experiment artifact')
     mode.add_argument('--phone-fork-probe', action='store_true',
                       help='Test only the early fork service and FD round trips with the existing engine')
     mode.add_argument('--child-process-probe', action='store_true',
@@ -237,6 +241,8 @@ def main():
         parser.error('--phone-renderer-limit requires --experimental-phone-fork')
     if args.phone_process_per_site and not args.experimental_phone_fork:
         parser.error('--phone-process-per-site requires --experimental-phone-fork')
+    if args.phone_v8_optimize_for_size and not args.experimental_phone_fork:
+        parser.error('--phone-v8-optimize-for-size requires --experimental-phone-fork')
     web_fido = not args.without_native_passkeys
     project = PHONE / 'build' / ('project' if web_fido else 'compat-project')
     probe = args.child_process_probe or args.phone_fork_probe
@@ -265,12 +271,16 @@ def main():
     symbols = subprocess.check_output(['readelf', '--wide', '--dyn-syms', runtime / 'libadapter.so'])
     if (b'IsPhoneForkBrowser' in symbols) != args.experimental_phone_fork:
         parser.error('Unexpected phone engine process configuration')
+    if (args.phone_v8_optimize_for_size and
+            b'V8Flag_optimize_for_size' not in (runtime / 'libadapter.so').read_bytes()):
+        parser.error('Rebuild the experimental engine for the V8 size trial')
 
     # Materialize a separate DevEco project. The desktop signing profile and
     # desktop build outputs are never inputs to the phone build.
     stage_shared_sources(project)
     if args.experimental_phone_fork:
-        stage_fork_policy(project, args.phone_renderer_limit or 4, args.phone_process_per_site)
+        stage_fork_policy(project, args.phone_renderer_limit or 4,
+                          args.phone_process_per_site, args.phone_v8_optimize_for_size)
     # Both shells use the same HUKS session handling and BLE service filters.
     for name in ('PhoneCable.ets', 'PhoneGpmVerification.ets'):
         copy(ROOT / 'web_engine/src/main/ets/passkeys' / name,
@@ -362,6 +372,8 @@ def main():
             artifacts /= f'limit-{args.phone_renderer_limit}'
         if args.phone_process_per_site:
             artifacts /= 'per-site'
+        if args.phone_v8_optimize_for_size:
+            artifacts /= 'v8-size'
     elif args.native_passkeys:
         artifacts /= 'native-passkeys'
     elif args.without_native_passkeys:
@@ -375,6 +387,8 @@ def main():
             abc = archive.read('ets/modules.abc')
             if (b'--ohos-phone-fork' in abc) != args.experimental_phone_fork:
                 raise ValueError('Unexpected phone fork launch policy')
+            if (b'--ohos-phone-v8-optimize-for-size' in abc) != args.phone_v8_optimize_for_size:
+                raise ValueError('Unexpected V8 size trial in phone HAP')
             if args.experimental_phone_fork:
                 limits = [n for n in FORK_LIMITS if f'--renderer-process-limit={n}'.encode() in abc]
                 if limits != [args.phone_renderer_limit or 4]:
