@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local eviction test</title>
+<link rel="icon" href="data:,">
+<style>
+body {margin:1.5em; background:#f4f7ff; color:#203455; font:18px sans-serif}
+h1 {font-size:24px}
+</style>
+<h1>后台回收测试</h1>
+<p id="state">准备中</p>
+<script>
+'use strict';
+const name = location.pathname.slice(1);
+const state = document.querySelector('#state');
+document.title = 'Local eviction ' + name;
+function report(stage) {
+  const discarded = Number(document.wasDiscarded === true);
+  // Only the difference between two device timestamps is needed.
+  const ms = Math.round(performance.timeOrigin + performance.now()) % 86400000;
+  fetch('/event/' + name + '/' + stage + '/' + discarded + '/' + ms,
+        {method:'POST', keepalive:true});
+}
+function visible(stage) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!document.hidden) report(stage);
+  }));
+}
+function ready() {
+  state.textContent = name + (document.wasDiscarded ? ' · 回收后重新加载' : ' · 已加载');
+  visible('ready');
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) report('hidden');
+    else visible('shown');
+  });
+}
+if (name.startsWith('hold')) {
+  // A unique held lock makes each older control page ineligible for discard.
+  navigator.locks.request('eviction-' + name, () => {
+    ready();
+    return new Promise(() => {});
+  }).catch(() => report('error'));
+} else {
+  if (name === 'older' || name === 'heavy') {
+    window.payload = new Uint32Array(64 * 1024 * 1024 / 4);
+    for (let i = 0; i < window.payload.length; i += 1024) window.payload[i] = i + 1;
+  }
+  if (name === 'front' && navigator.wakeLock) {
+    navigator.wakeLock.request('screen').then(lock => {
+      window.testWakeLock = lock;
+    }).catch(() => {});
+  }
+  ready();
+}
+</script>
+</html>

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; img-src data:">
+<title>V8 功能检查</title>
+<link rel="icon" href="data:,">
+<h1>V8 功能检查</h1>
+<output>正在检查…</output>
+<script>
+'use strict';
+// wasm: 0 = API absent, 1 = ran successfully, 2 = exposed but failed.
+const result = window.v8Check = {
+  done:false, ok:false, timedOut:false, bytes:false, objects:false,
+  floats:false, worker:false, wasm:0, intl:false, canvas:false
+};
+function check(run) {
+  try { return run() === true; } catch { return false; }
+}
+result.bytes = check(() => {
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  bytes.subarray(1, 3).set([10, 20]);
+  return bytes.join(',') === '1,10,20,4';
+});
+result.objects = check(() => {
+  const item = {name:'sample', values:[3, 5]};
+  const copy = {...item, values:[...item.values, 7]};
+  return copy.name === item.name && copy.values[2] === 7 && item.values.length === 2;
+});
+result.floats = check(() => {
+  const data = new DataView(new ArrayBuffer(12));
+  data.setFloat64(0, Math.PI, true);
+  data.setFloat32(8, -1.25, false);
+  return data.getFloat64(0, true) === Math.PI && data.getFloat32(8, false) === -1.25;
+});
+if (typeof WebAssembly !== 'undefined') {
+  result.wasm = check(() => {
+    // (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+    const module = new WebAssembly.Module(Uint8Array.of(
+      0,97,115,109,1,0,0,0, 1,7,1,96,2,127,127,1,127, 3,2,1,0,
+      7,7,1,3,97,100,100,0,0, 10,9,1,7,0,32,0,32,1,106,11));
+    return new WebAssembly.Instance(module).exports.add(19, 23) === 42;
+  }) ? 1 : 2;
+}
+result.intl = check(() => {
+  const day = new Intl.DateTimeFormat('zh-CN', {weekday:'long', timeZone:'UTC'});
+  return day.format(0) === '星期四' && new Intl.NumberFormat('en-US').format(1234.5) === '1,234.5';
+});
+result.canvas = check(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 2;
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ff0000';
+  ctx.fillRect(0, 0, 1, 1);
+  return ctx.getImageData(0, 0, 2, 1).data.join(',') === '255,0,0,255,0,0,0,0';
+});
+
+let worker, url;
+const timer = setTimeout(() => finish(false, true), 5000);
+function finish(passed, timedOut = false) {
+  if (result.done) return;
+  clearTimeout(timer);
+  result.worker = passed;
+  result.timedOut = timedOut;
+  result.ok = result.bytes && result.objects && result.floats && result.worker &&
+      result.wasm !== 2 && result.intl && result.canvas;
+  result.done = true;
+  worker?.terminate();
+  if (url) URL.revokeObjectURL(url);
+  const status = timedOut ? '检查超时' : result.ok ? '检查通过' : '检查失败';
+  document.querySelector('output').textContent =
+      status + (result.wasm === 0 ? '（WebAssembly 不可用，已跳过）' : '');
+}
+try {
+  const source = `onmessage = ({data}) => {
+    const values = new Uint8Array(data);
+    values[2] += values[1];
+    postMessage(data, [data]);
+  };`;
+  url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
+  worker = new Worker(url);
+  worker.onerror = worker.onmessageerror = () => finish(false);
+  const buffer = Uint8Array.of(2, 3, 5, 7).buffer;
+  worker.onmessage = ({data}) => finish(check(() =>
+      buffer.byteLength === 0 && new Uint8Array(data).join(',') === '2,3,8,7'));
+  worker.postMessage(buffer, [buffer]);
+} catch {
+  finish(false);
+}
+</script>
+</html>

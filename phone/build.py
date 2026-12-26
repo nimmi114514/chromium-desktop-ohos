@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Assemble the phone-only HAP from shared sources using the Windows API 26 SDK."""
 import argparse
+from contextlib import ExitStack
+import fcntl
+import hashlib
 import sys
 from tempfile import TemporaryDirectory
 import json
@@ -191,6 +194,79 @@ def profile_has_web_fido(profile, project):
 
 
 FORK_LIMITS = (2, 3, 4)
+V8_RUNTIME_FILES = ('libadapter.so', 'libchrome_main_web.so', 'resources.pak', 'snapshot_blob.bin')
+V8_RUNTIME_RECORD = 'v8-39bit.sha256'
+
+
+def check_engine_process_mode(runtime, experimental):
+    # The adapter defines these functions and the experimental engine imports them.
+    fork_browser = b'_ZN4ohos10phone_fork18IsPhoneForkBrowserEv'
+    known_dead = b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi'
+    known_dead_support = []
+    for library, undefined in (('libadapter.so', False), ('libchrome_main_web.so', True)):
+        symbols = subprocess.check_output(['readelf', '--wide', '--dyn-syms', runtime / library])
+        roles = {fork_browser: set(), known_dead: set()}
+        for line in symbols.splitlines():
+            fields = line.split(maxsplit=8)
+            if len(fields) < 8 or fields[7] not in roles:
+                continue
+            kind, binding, visibility, section, name = fields[3:8]
+            roles[name].add((kind, binding, visibility, section == b'UND'))
+
+        expected_role = {(b'FUNC', b'GLOBAL', b'DEFAULT', undefined)}
+        if roles[fork_browser] != (expected_role if experimental else set()):
+            raise ValueError(f'Unexpected phone engine process configuration in {library}')
+        if roles[known_dead] and (not experimental or roles[known_dead] != expected_role):
+            raise ValueError(f'Unexpected phone fork ABI symbol in {library}')
+        known_dead_support.append(bool(roles[known_dead]))
+
+    if known_dead_support[0] != known_dead_support[1]:
+        raise ValueError('Mismatched phone fork ABI. Rebuild libadapter.so and libchrome_main_web.so together')
+
+
+def check_v8_runtime(runtime):
+    """Require the complete set recorded by the 39-bit engine build, even on reuse."""
+    message = 'Rebuild the 39-bit phone runtime with its matching V8 snapshot'
+    try:
+        record = (runtime / V8_RUNTIME_RECORD).read_bytes()
+        # Compare canonical sha256sum output. Never trust filenames or a subset
+        # of members supplied by the record itself.
+        expected = []
+        for name in V8_RUNTIME_FILES:
+            path = runtime / name
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError(f'{message} (missing or empty {name})')
+            with path.open('rb') as source:
+                digest = hashlib.file_digest(source, 'sha256').hexdigest()
+            expected.append(f'{digest}  {name}\n')
+    except OSError as error:
+        raise ValueError(f'{message} (missing or unreadable build outputs)') from error
+    if record != ''.join(expected).encode('ascii'):
+        raise ValueError(f'{message} (inconsistent v8-39bit.sha256)')
+
+
+def stage_v8_runtime(runtime, staged):
+    # Freeze the inputs before validation so a rebuild cannot replace an
+    # already validated file while this process stages or checks the HAP.
+    try:
+        for name in (V8_RUNTIME_RECORD, *V8_RUNTIME_FILES):
+            copy(runtime / name, staged / name)
+    except OSError as error:
+        raise ValueError('Rebuild the 39-bit phone runtime with its matching V8 snapshot '
+                         '(missing or unreadable build outputs)') from error
+    check_v8_runtime(staged)
+
+
+def check_v8_hap_resources(archive, runtime):
+    if any(Path(name).name == 'v8_context_snapshot.bin' for name in archive.namelist()):
+        raise ValueError('Unexpected V8 context snapshot in the 39-bit phone experiment')
+    for name in ('snapshot_blob.bin', 'resources.pak'):
+        member = 'resources/resfile/' + name
+        if archive.namelist().count(member) != 1:
+            raise ValueError(f'Expected one {name} in the 39-bit phone HAP')
+        with archive.open(member) as packed, (runtime / name).open('rb') as expected:
+            if hashlib.file_digest(packed, 'sha256').digest() != hashlib.file_digest(expected, 'sha256').digest():
+                raise ValueError(f'Packaged {name} differs from the 39-bit phone runtime')
 
 
 def stage_fork_policy(project, limit, per_site=False, optimize_for_size=False):
@@ -226,6 +302,8 @@ def main():
                         help='Try Chromium process-per-site in a separate fork experiment artifact')
     parser.add_argument('--phone-v8-optimize-for-size', action='store_true',
                         help='Try V8 optimize-for-size in a separate fork experiment artifact')
+    parser.add_argument('--phone-v8-39bit', action='store_true',
+                        help='Build the ARM64 phone fork experiment with a 128 GiB V8 sandbox')
     mode.add_argument('--phone-fork-probe', action='store_true',
                       help='Test only the early fork service and FD round trips with the existing engine')
     mode.add_argument('--child-process-probe', action='store_true',
@@ -243,12 +321,27 @@ def main():
         parser.error('--phone-process-per-site requires --experimental-phone-fork')
     if args.phone_v8_optimize_for_size and not args.experimental_phone_fork:
         parser.error('--phone-v8-optimize-for-size requires --experimental-phone-fork')
+    if args.phone_v8_39bit and not args.experimental_phone_fork:
+        parser.error('--phone-v8-39bit requires --experimental-phone-fork')
+    with ExitStack() as stack:
+        if args.phone_v8_39bit:
+            # Hvigor and the release paths are shared by 39-bit builds.
+            lock_path = PHONE / 'build/fork-v8-39bit.lock'
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock = stack.enter_context(lock_path.open('a'))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        build_phone(args, parser, stack)
+
+
+def build_phone(args, parser, stack):
     web_fido = not args.without_native_passkeys
     project = PHONE / 'build' / ('project' if web_fido else 'compat-project')
     probe = args.child_process_probe or args.phone_fork_probe
     probe_name = 'phone-fork-probe' if args.phone_fork_probe else 'child-process-probe'
     if probe:
         project = PHONE / 'build' / probe_name
+    elif args.phone_v8_39bit:
+        project = PHONE / 'build/fork-v8-39bit-project'
     elif args.experimental_phone_fork:
         project = PHONE / 'build/fork-project'
     identity = stage_manifests(project, web_fido, experimental=probe or args.experimental_phone_fork)
@@ -265,12 +358,21 @@ def main():
             print('Could not verify the web FIDO2 grant. Keeping the declaration.', file=sys.stderr)
     port = args.port.resolve()
     runtime = PHONE / 'build' / ('fork-runtime' if args.experimental_phone_fork else 'runtime')
+    if args.phone_v8_39bit:
+        runtime = PHONE / 'build/fork-v8-39bit-runtime'
     if not args.reuse_phone_engine:
         options = ['--experimental-phone-fork'] if args.experimental_phone_fork else []
+        if args.phone_v8_39bit:
+            options.append('--phone-v8-39bit')
         subprocess.run(['bash', PHONE / 'build-engine.sh', port, args.studio, *options], check=True)
-    symbols = subprocess.check_output(['readelf', '--wide', '--dyn-syms', runtime / 'libadapter.so'])
-    if (b'IsPhoneForkBrowser' in symbols) != args.experimental_phone_fork:
-        parser.error('Unexpected phone engine process configuration')
+    try:
+        if args.phone_v8_39bit:
+            staged = Path(stack.enter_context(TemporaryDirectory()))
+            stage_v8_runtime(runtime, staged)
+            runtime = staged
+        check_engine_process_mode(runtime, args.experimental_phone_fork)
+    except ValueError as error:
+        parser.error(str(error))
     if (args.phone_v8_optimize_for_size and
             b'V8Flag_optimize_for_size' not in (runtime / 'libadapter.so').read_bytes()):
         parser.error('Rebuild the experimental engine for the V8 size trial')
@@ -349,6 +451,10 @@ def main():
     from verify_hap_contents import allocated_sections
 
     copy(runtime / 'resources.pak', project / 'web_engine/src/main/resources/resfile/resources.pak')
+    if args.phone_v8_39bit:
+        # prepare_chromium_runtime staged the desktop snapshot. The engine and
+        # its startup snapshot must use the same sandboxed pointer layout.
+        copy(runtime / 'snapshot_blob.bin', project / 'web_engine/src/main/resources/resfile/snapshot_blob.bin')
     native = project / 'chromium/libs/arm64-v8a'
     libs = ['libadapter.so', 'libchrome_main_web.so']
     for lib in libs:
@@ -368,6 +474,8 @@ def main():
         artifacts /= probe_name
     elif args.experimental_phone_fork:
         artifacts /= 'phone-fork'
+        if args.phone_v8_39bit:
+            artifacts /= 'v8-39bit'
         if args.phone_renderer_limit is not None:
             artifacts /= f'limit-{args.phone_renderer_limit}'
         if args.phone_process_per_site:
@@ -378,10 +486,24 @@ def main():
         artifacts /= 'native-passkeys'
     elif args.without_native_passkeys:
         artifacts /= 'compat'
+    if args.phone_v8_39bit:
+        artifacts.mkdir(parents=True, exist_ok=True)
+        publication = Path(stack.enter_context(TemporaryDirectory(dir=artifacts)))
+        expected_libraries = {lib: allocated_sections(runtime / lib) for lib in libs}
+        for lib, sections in expected_libraries.items():
+            if allocated_sections(native / lib) != sections:
+                raise ValueError(f'Staged native code differs from the 39-bit phone runtime: {lib}')
     for kind in kinds:
         hap = output / f'chromium-default-{kind}.hap'
+        if args.phone_v8_39bit:
+            # Verify the private file that will actually replace the output.
+            dest = publication / f'Chromium_phone_{kind}.hap'
+            copy(hap, dest)
+            hap = dest
         with ZipFile(hap) as archive, TemporaryDirectory() as temp:
             metadata = json.loads(archive.read('module.json'))
+            if args.phone_v8_39bit:
+                check_v8_hap_resources(archive, runtime)
             if ('libs/arm64-v8a/libchildprobe.so' in archive.namelist()) != probe:
                 raise ValueError('Unexpected child process probe packaging')
             abc = archive.read('ets/modules.abc')
@@ -411,9 +533,15 @@ def main():
                 raise ValueError('The phone HAP contains a second incognito runtime')
             assert archive.testzip() is None
             for lib in libs:
-                packed = archive.extract('libs/arm64-v8a/' + lib, temp)
-                if allocated_sections(Path(packed)) != allocated_sections(native / lib):
+                member = 'libs/arm64-v8a/' + lib
+                if args.phone_v8_39bit and archive.namelist().count(member) != 1:
+                    raise ValueError(f'Expected one {lib} in the 39-bit phone HAP')
+                packed = archive.extract(member, temp)
+                sections = expected_libraries[lib] if args.phone_v8_39bit else allocated_sections(native / lib)
+                if allocated_sections(Path(packed)) != sections:
                     raise ValueError(f'Packaged native code differs from phone build: {lib}')
+        if args.phone_v8_39bit:
+            continue
         dest = artifacts / f'Chromium_phone_{kind}.hap'
         dest.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=dest.parent) as stage:
@@ -421,6 +549,12 @@ def main():
             shutil.copy2(hap, staged)
             staged.replace(dest)
         print(dest, flush=True)
+    if args.phone_v8_39bit:
+        for kind in kinds:
+            name = f'Chromium_phone_{kind}.hap'
+            dest = artifacts / name
+            (publication / name).replace(dest)
+            print(dest, flush=True)
     if not args.build_profile:
         (artifacts / 'Chromium_phone_signed.hap').unlink(missing_ok=True)
 

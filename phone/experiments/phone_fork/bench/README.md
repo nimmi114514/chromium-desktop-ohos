@@ -17,6 +17,14 @@ curl -fsS -X POST http://127.0.0.1:18782/mark/single
 - long_tasks_ms 为测试期内观察到的主线程长任务，不支持长任务 API 时 long_task_supported 为 false。
 - 服务只保存合成测试数据，不记录请求地址、UA、IP 或设备标识。Ctrl+C 停止。
 
+## 备用进程与首绘
+
+用[备用进程采样说明](spare.md)区分已就绪的备用 Renderer 和超时后为页面新建的 Renderer。直方图证据不足的样本单列。功能对照另见 [V8 预留与计算](v8-check.md)和 [WebGPU 缓冲区回读](webgpu-check.md)。
+
+## 进程保护状态
+
+在专用手机的普通窗口稳定后，按[安全隔离与发布评估](../sandbox.md)运行 `sandbox_status.py`。只汇总应用进程树的角色、身份是否相同和主线程过滤状态。样本不能用于判定实际文件、网络或系统服务权限。
+
 ## 跨站脚本对照
 
 单独运行 `python3 -B isolation.py` 并将设备的 18783 端口反向映射到主机的同一端口。在普通测试标签中打开 `http://127.0.0.1:18783/isolation`。内嵌页面使用 `localhost`，两个站点都从同一个回环服务读取合成数据，不需要外部网络。只有一个测试标签可以同时向这个服务提交数据。
@@ -31,15 +39,33 @@ curl -fsS -X POST http://127.0.0.1:18782/mark/single
 - 先定位浏览器主进程，枚举全部后代，对各进程运行 `hidumper --mem`，取 Total 行的 PSS 列，按 KiB 求和再除以 1024。前后进程集合有变化或某进程缺少有效样本时重新采样。保留退出和新增数，避免把进程替换误判为没有退出。串行采样有耗时，不代表精确瞬间或全程峰值。
 - 普通页、站点锁和扩展会影响结果。每次对照都保留原标签、扩展和配置。回环地址在 Chromium 有特殊的进程复用规则，不能据此推断公网网站一定相同。单次测试不能测出系统杀进程的阈值。
 
-在本目录运行 `python3 -B memory.py --hdc hdc.exe` 可对已连接的唯一一台 API 26 测试手机做一次只读采样。Linux 版 HDC 在 PATH 时可省略参数。脚本不会启动、安装或关闭应用。待页面稳定后执行，进程集合变化或输出缺失时本轮无结果。耗时以秒计，内存以 KiB 计。只输出聚合值，不输出进程号和页面信息。
+在本目录运行 `python3 -B memory.py --hdc hdc.exe` 可对已连接的唯一一台 API 26 测试手机做一次只读采样。Linux 版 HDC 在 PATH 时可省略参数。脚本不会启动、安装或关闭应用。待页面稳定后执行，进程或父进程关系变化、子进程还在分配角色、内存行缺列或动态库 PSS 超出总 PSS 时，本轮无结果。两次扫描之间同时复用相同 PID 和父 PID 无法识别。耗时以秒计，内存以 KiB 计。只输出聚合值，不输出进程号和页面信息。
 
 | 字段 | 读法 |
 | --- | --- |
 | `tree_pss`、`browser_pss` | 全部进程与主进程的 PSS，前者已经包含后者 |
+| `renderer_pss`、`largest_renderer_pss` | 所有 CrForkRenderer 的 PSS 之和与其中最大值，未识别到时均为 0。最大值不能直接归到某个标签 |
 | `so_pss`、`so_private_dirty` | 全树 `.so` 行的 PSS、私有脏页。多个子进程共享同一页后私有脏页会减少，实际内存收益要看 PSS |
 | `renderers`、`median_renderer_so_private_dirty` | 名称为 CrForkRenderer 的数量与这些进程的动态库私有脏页中位数。仅用于本实验，单进程时中位数为空 |
 
 对照共享加载时，用两版相同的主库、资源、扩展与渲染进程目标。按旧版、新版、新版、旧版顺序各跑一次，前两次为各自的新测试目录，后两次分别复用原来的测试目录。保留每个阶段的进程数，确认负载相同时再比较。
+
+### 按进程角色拆分
+
+运行 `python3 -B memory.py --hdc hdc.exe --by-role` 另按浏览器、启动服务、渲染进程、Utility 及其他进程汇总。角色内 `pss`、`native_heap_pss`、`anon_other_pss`、`so_pss` 对应系统的 Total、native heap、AnonPage other、.so 行，单位 KiB。后面三项只覆盖部分分类。`private_clean`、`private_dirty`、`swap_pss` 是 Total 行的其他列，不与 PSS 相加。数据不能分辨网页与扩展，匿名页也不能直接归给 V8。读取首尾进程树不一致、行缺失或格式错误时放弃该轮。
+
+2026-12-26 在 70 RS 上覆盖恢复无诊断参数的默认 fork 版，沿用原普通配置、扩展和 4 个标签。以首次确认前台为计时起点，取样结束时刻和 MiB 如下。启动初期进程变化时重新取样。
+
+| 秒 | Renderer 数 | 整树 PSS | 浏览器 PSS | Renderer 合计 PSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 23.3 | 6 | 1000.1 | 356.0 | 614.2 |
+| 43.6 | 3 | 838.6 | 354.0 | 445.7 |
+| 81.3 | 3 | 836.0 | 355.3 | 441.4 |
+| 104.7 | 2 | 791.4 | 357.4 | 389.1 |
+
+另两次内部角色计数分别有 6、3 个活跃渲染宿主，其中 5、2 个运行扩展 Service Worker，备用均为 0。角色计数与 PSS 在不同时刻收集，不能逐个对应。随后也观察到渲染进程数短暂回升。自然变化没有开关对照，不代表优化节省了 209 MiB。
+
+稍后一次独立分项样本的整树 PSS 为 795.7 MiB。浏览器 361.5、启动服务 21.6、Utility 23.4、两个 Renderer 合计 389.1 MiB。Renderer 的 AnonPage other 211.8、native heap 107.5、.so 50.2 MiB。后续先对照扩展唤醒和后台宿主退出，再核对页面回收前后的匿名页和堆变化。
 
 ## 同站后台脚本
 
@@ -71,7 +97,71 @@ curl -fsS -X POST http://127.0.0.1:18782/mark/single
 3. 核对回收前后的整树内存、浏览器进程和标签数量。回收后检查前台页、输入框、POST 页的标记和请求次数。通过标签切换选中原来的 `/plain`，预期仅新增一次 GET，且 `document.wasDiscarded` 为真。再检查输入和 POST 保留，不能自动重发。
 4. 可在打开 `/front` 之前增加 `/hold3` 至 `/hold5` 观察多轮回收。将音视频、正在下载和其他临时保护条件分开验证。关页时仅操作按网址和标题确认的测试标签。
 
+### 独占和共享进程的回收代价
+
+关闭上面的服务，改用 `python3 -B eviction.py`，沿用 18788 回环映射。在独立、未登录的测试配置里对照默认 1800 秒和短测 65 秒。两组都保留新标签页和 `chrome://process-internals`。短测会调整最近可见时间保护窗口，不能代替默认 30 分钟验证。
+
+1. 每个地址各开一个普通标签，依次访问 `http://127.0.0.1:18788` 下的 `/hold1` 至 `/hold4`、`/heavy`、`/front`。每页等到 ready 再开下一页。四个控制页持有各自的 Web Lock，重页面持有按 4 KiB 间隔写入的 64 MiB 数组。前台页尝试申请亮屏，锁屏或应用切走则暂停。
+2. 另一组仅把重页面的主机改成 `localhost`。在进程诊断页刷新 Frame Trees，核对六个测试主框架实际使用的进程，记录哪些页面和重页面共享进程。通过已连接的诊断页在后台刷新，不切走前台页。切勿按域名或进程数猜测是否共享。等待时不要连接重页面的调试会话。
+3. 从前台页就绪算起，约 12 秒和 106 秒各用 `memory.py` 取样，记录采样时刻、持续时间、进程数、整树和渲染进程 PSS。检查 `CrForkDiscard` 的短测回执。按同组前后差比较，默认组在这个时间内尚未触发回收。保留各组原始数据，注意 Blink 也可能在后台自行清理内存。
+4. 激活原来的重页面。以 `front hidden` 到 `heavy shown 0` 或 `heavy ready 1` 两行末尾的设备毫秒数之差计时，跨日按 86400000 取模。终点是连续两次帧回调后页面仍可见。仅后者应多一次 `get heavy` 且 `document.wasDiscarded` 为真。服务固定延迟重页面响应 650 ms，不缓存。时间包含重载、脚本分配和帧调度，不能当作触摸至上屏延迟。
+5. 复核浏览器进程、原标签、各控制页的请求次数。任一页面出现 error、计数不符、时间戳缺失或进程归属不明时单独排查。只关闭自己创建的测试标签，交换两种进程组合的顺序复测。
+
+每次单独保存一轮本地服务的标准输出，可用 `python3 -B eviction.py --summary < trial.log` 检查六页首载、回收标志、重载次数和切回时间。脚本按设备时间戳计算，允许两个进程的报告乱序。用 `front_visible_ms` 核实等待时长，排除在进程归属检查时就提前结束的尝试。切回耗时超过一分钟或日志缺失时保留样本，单独排查。程序不自动判断进程归属。
+
+要判断分配释放与系统内存读数之间的延迟，参考[渲染进程内存延时取样](renderer-memory.md)。优先补充从实际回收成功算起约 40 秒的读数，同时记录原进程是否退出。
+
+### 第七轮双候选回收顺序
+
+比较原先按闲置时长排序的策略和优先独占主渲染进程的策略。两组都在独立测试配置中使用 `PhoneBackgroundTabDiscard:minimum_hidden_seconds/65`，保持其他开关一致。沿用 18788 回环映射、主页和进程诊断页。在本目录用 `python3 -B eviction.py > trial.log` 启动服务，每轮单独保存日志。
+
+1. 在 `http://127.0.0.1:18788` 下依次新开 `/hold1`、`/hold2`、`/hold3`，每页等到 `ready 0`。这三页各持有一把 Web Lock。第三页就绪后停约 8 秒，让两候选页有机会在同一次扫描时都达到回收门槛。
+2. 依次新开 `http://127.0.0.1:18788/older`、`http://localhost:18788/heavy`、`http://127.0.0.1:18788/front`。每页就绪后立即开下一页，保持最后一页可见。两个候选页都不持锁，各持有 64 MiB 数组，每次请求均延迟 650 ms。确认 `older` 先隐藏，两页隐藏时刻相差不超过 30 秒。
+3. 从后台刷新 `chrome://process-internals` 的 Frame Trees。核对六个测试页的主框架，确认 `older` 与其他页共享渲染进程，`heavy` 的主渲染进程没有其他页的框架。分配不符或无法确认时记录为未命中，单独留档。统计所有标签中的 Frame 与 OOPIF，包含主页、诊断页、历史缓存和预渲染的子树。Frame Trees 不能排除 Worker 共享，需结合新策略的 `CrForkDiscard` 中 `exclusive` 和 `preferred` 判断是否因独占而改变选择。
+4. 从 `front ready 0` 算起，约 12 秒和 106 秒各用 `memory.py` 采样一次，比较整树及渲染进程 PSS 的组内变化。核对本轮扫描和回收回执。等待期间不连接候选页调试会话，不模拟内存压力。若两页分次满足资格，不能据此推断排序效果。
+5. 先切回原 `older`，等到 `older shown 0` 或 `older ready 1`，再切回原 `heavy` 并等待对应事件。不要重新输入地址。运行 `python3 -B eviction.py --summary < trial.log`，核对 `discarded`（`older`、`heavy` 或 `null`）、`requests`（逐页 GET 次数）、`front_visible_ms` 和 `return_ms`（分别从上一页隐藏计时）。仅被回收的候选页应多一次 GET。无回收时单独排查，不能计作任一策略胜出。
+
+保留每页首次隐藏的事件，建议在清理前截取本轮日志。清理时先关三个控制页、`front` 和 `older`，最后关 `heavy`，避免误激活其他测试页。日志末尾允许多一条关闭 `heavy` 的隐藏事件，回收标志必须与切回时一致。不要截掉异常事件来通过校验。
+
+脚本只核对请求和页面事件，无法确定进程归属及同次扫描资格。切回时间包含固定响应等待和页面初始化，不能直接推算公网体验。两组交换顺序复测，保留未命中次数及原因。短测仍需另用默认 30 分钟门槛复核。
+
+单独验证独占偏好时，用 `python3 -B eviction.py --isolated-heavy > isolated.log` 另跑一轮。仅 `http://localhost:18788/heavy` 的成功文档响应增加 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。在 `heavy` 前台确认 `window.crossOriginIsolated === true`，立即断开调试会话再打开 `front`。按第 3 步统计各进程的实际 Frame 数，核对 `CrForkDiscard` 的 `exclusive=1 preferred=1` 及后续 `discarded=1`。隔离会改变进程分配，不能用这轮与默认组的 PSS 差估算排序带来的内存收益。
+
+#### 先后达到门槛
+
+保留独占测试页及 65 秒短测参数。三个持锁页就绪后直接打开 `older`，在该页等约 44 秒，让先前的定时器到期。再打开 `heavy`，核对跨源隔离和前台可见，断开它的调试会话。以 `older` 首次隐藏为零点，约 16 秒时打开 `front`。按上述步骤核对所有框架，收到成功回执后再依次激活两候选页。
+
+对齐同一浏览器进程的匿名扫描日志和页面日内毫秒时间，注意时区与跨日。预期第一次出现候选时只有共享页满 65 秒，独占页还差 10～20 秒。这次只记录 `wait_ms`，目标复查时间为 `older` 首次隐藏后约 95 秒。第二次扫描要重新核对资格，检查 `exclusive=1 preferred=1`、`discarded=1`、仅 `heavy` 多一次 GET 且原页返回时 `document.wasDiscarded` 为真。若首次扫描已有两个合格页，本轮只能用于核对选择顺序。
+
+### Web Lock 和紧急回收
+
+[三类 Worker 存活观察](worker_activity.md)可区分空闲、进行中的固定任务和重建实例。Shared Worker 增设另一个前台客户端作对照。Service Worker 需要分别核对页面控制、任务完成和正常空闲退出。
+
+- [后台释放 Web Lock](locks.md)使用四个持锁控制页，比较保持锁和释放最后一把锁后是否重新检查，记录回收前后实际请求和标签状态。
+- [专用 Worker 持锁](worker-locks.md)对照同一后台页由专用 Worker 持锁和 Worker 空闲两种状态，检查任务存活、解锁和切回。
+- [紧急回收](urgent.md)使用独立测试页，分别验证普通 GET、空 POST 和未提交输入。在隔离的测试配置中通过 `chrome://chrome-urls` 临时启用内部调试页，完成后恢复原值。默认配置保持原有开关。
+
+### 内存压力通知
+
+仅在隔离测试配置使用临时本机调试端口。打开控制页、跨站重页面和前台页，记录渲染进程集合。用浏览器调试会话启动 `Tracing.start`，类别为 `-*,memory_pressure`。在同一个诊断页会话临时设 `Memory.setPressureNotificationsSuppressed` 为 true，再通过 `Memory.simulatePressureNotification` 依次发送 moderate 和 critical，间隔至少两秒。务必在 finally 里解除抑制，等原级别恢复后停止跟踪。
+
+按渲染进程和时间核对 `MemoryPressureListenerRegistry::SetMemoryPressureLevel` 的 `args.chrome_memory_pressure_notification.level`，只汇总级别和数量，不保存原始跟踪。核对进程是否保留、前台脚本能否执行。这个测试从 Chromium 内部开始，不能验证系统低内存判断或系统回收行为。结束后撤销映射并恢复无调试端口的实验包。
+
+要观察共享进程里的内存何时释放，可以在六页对照的第二次采样后执行上述模拟。恢复正常后再采一次，然后才切回重页面。另跑一组保留重页面的对照。在独立测试页 `/heavy` 就绪后、打开 `/front` 之前，通过该页的调试会话执行以下脚本，等脚本返回 `true` 后立即断开调试会话。这个锁只保护测试页免于实验策略的主动回收。
+
+```js
+await new Promise(resolve => navigator.locks.request('eviction-heavy', () => {
+  window.controlHeld = true;
+  resolve(true);
+  return new Promise(() => {});
+}));
+```
+
+对照组切回时确认 `window.controlHeld === true`、`window.payload[1024] === 1025`，且重页面仅请求过一次。比较两次取样间的渲染进程 PSS，记录整个进程集合是否因开启跟踪而变化。压力通知会影响多个进程，不能把整树的变化都归到测试数组。
+
 ### V8 分配与长列表滚动
+
+V8 沙箱布局与基础功能的对照见 [V8 取数和离线判读](v8-check.md)。仅在独立临时诊断包中使用本机双站点及回环调试。先刷新子进程直方图，再按同一轮的两条 CDP 响应判读累计样本，勿跨轮加总或访问私人页面。
 
 运行 `python3 -B workload.py`，将 18787 端口映射到同一回环端口。一次只开一个负载。每轮加新的 `?i=数字`，核对 `ready` 和 `done` 配对。屏幕锁定、前后台变化、尺寸变化或服务返回 `invalid` 时重测。不同配置采用相同的窗口大小、密度、页面内容、进程数和采样时机。
 

@@ -11,6 +11,13 @@ case "${3:-}" in
   --experimental-phone-fork) runtime="$phone/build/fork-runtime" ;;
   *) echo "Unknown phone engine configuration" >&2; exit 2 ;;
 esac
+case "${4:-}" in
+  '') ;;
+  --phone-v8-39bit)
+    [[ "${3:-}" == "--experimental-phone-fork" ]] || exit 2
+    runtime="$phone/build/fork-v8-39bit-runtime" ;;
+  *) echo "Unknown V8 configuration" >&2; exit 2 ;;
+esac
 fido="$studio/sdk/default/hms/native/sysroot/usr/include/OnlineAuthenticationKit/fido2_api.h"
 if [[ ! -f "$fido" ]]; then
   echo "Missing Online Authentication Kit headers in $studio (requires HarmonyOS SDK 20+)" >&2
@@ -37,6 +44,9 @@ unshare -Urnm bash -euc '
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/pressure.patch"
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/recovery.patch"
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/discard.patch"
+    if [[ "$8" == "--phone-v8-39bit" ]]; then
+      patch --batch --fuzz=0 -p1 < "$port/phone/fork/v8-sandbox.patch"
+    fi
     cp "$port/phone/fork/discard/"*.h chrome/browser/performance_manager/policies/
     cp "$port/phone/fork/"*.{cc,h} ohos/adapter/multiprocess/
   fi
@@ -50,5 +60,21 @@ unshare -Urnm bash -euc '
   cp "$phone/native/phone_webui_policy.h" chrome/browser/
   cp "$phone/native/phone_discover.h" components/feed/core/v2/public/
   "$port/tools/ninja" -C out/OHOS -j3 chrome_main_web resources.pak
-  cp out/OHOS/resources.pak out/OHOS/lib{adapter,chrome_main_web}.so "$7/"
-' bash "$src" "$scratch" "$port" "$phone" "$fido" "${3:-}" "$runtime"
+  if [[ "$8" == "--phone-v8-39bit" ]]; then
+    # The cross snapshot tool and all target consumers must use one layout.
+    for target in obj/v8/v8_base_without_compiler clang_x64_v8_arm64/obj/v8/mksnapshot; do
+      grep -Fqw -- "-DV8_OHOS_ARM64_39_BIT_VA" "out/OHOS/$target.ninja"
+    done
+    grep -Fq "BUILDFLAG_INTERNAL_USE_V8_CONTEXT_SNAPSHOT() (0)" \
+      out/OHOS/gen/tools/v8_context_snapshot/buildflags.h
+    # Capture a single Ninja output set, never a possibly mixed reuse directory.
+    files=(libadapter.so libchrome_main_web.so resources.pak snapshot_blob.bin)
+    cd out/OHOS
+    sha256sum "${files[@]}" > "$scratch/v8-39bit.sha256"
+    rm -f "$7/v8-39bit.sha256"
+    cp "${files[@]}" "$7/"
+    cp "$scratch/v8-39bit.sha256" "$7/"
+  else
+    cp out/OHOS/resources.pak out/OHOS/lib{adapter,chrome_main_web}.so "$7/"
+  fi
+' bash "$src" "$scratch" "$port" "$phone" "$fido" "${3:-}" "$runtime" "${4:-}"

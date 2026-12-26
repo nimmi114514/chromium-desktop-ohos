@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local IndexedDB test</title>
+<link rel="icon" href="data:,">
+<h1>IndexedDB 版本升级测试</h1>
+<p>准备中</p>
+<script>
+'use strict';
+const page = location.pathname.slice(1);
+const database = 'phone-idb-test-__RUN__';
+const discarded = document.wasDiscarded === true;
+document.title = 'Local IndexedDB ' + page;
+
+function report(stage) {
+  const ms = Math.round(performance.timeOrigin + performance.now()) % 86400000;
+  const fields = [page, stage, Number(discarded), Number(!document.hidden), ms];
+  document.querySelector('p').textContent = fields.join(' ');
+  fetch('/event/' + fields.join('/'), {method:'POST', keepalive:true, credentials:'omit'});
+}
+function fail() {
+  report('error');
+}
+document.addEventListener('visibilitychange', () => report(document.hidden ? 'hidden' : 'shown'));
+
+function openOwner() {
+  // Leave both connections idle. A transaction finishing while the upgrade
+  // is blocked can independently release Chromium's keep-active handles.
+  const connections = [];
+  const state = window.ownerState = {changes:0, closed:0};
+  const channel = new BroadcastChannel(database);
+  channel.onmessage = event => {
+    const n = event.data;
+    if (!document.hidden || state.changes !== 2 || n !== state.closed + 1 || n > 2) {
+      return fail();
+    }
+    connections[n - 1].close();
+    state.closed = n;
+    report('closed' + n);
+    if (n === 2) channel.close();
+  };
+  function connect() {
+    const request = indexedDB.open(database, 1);
+    request.onblocked = request.onerror = fail;
+    request.onsuccess = () => {
+      const connection = request.result;
+      connection.onclose = fail;
+      connection.onversionchange = event => {
+        if (event.newVersion !== 2 || ++state.changes > 2) return fail();
+        report('change' + state.changes);
+      };
+      connections.push(connection);
+      if (connections.length === 1) connect();
+      else report('ready');
+    };
+  }
+  connect();
+}
+
+function upgrade() {
+  let blocked = false;
+  const request = indexedDB.open(database, 2);
+  request.onerror = fail;
+  request.onblocked = () => {
+    if (blocked) return fail();
+    blocked = true;
+    report('blocked');
+    report('ready');
+  };
+  request.onsuccess = () => {
+    request.result.close();
+    report(blocked ? 'upgraded' : 'error');
+  };
+}
+
+function front() {
+  const channel = new BroadcastChannel(database);
+  let next = 1;
+  window.releaseOwner = n => {
+    if (document.hidden || n !== next || n > 2) return false;
+    channel.postMessage(n);
+    next++;
+    return true;
+  };
+  if (navigator.wakeLock) {
+    navigator.wakeLock.request('screen').then(lock => {
+      window.testWakeLock = lock;
+    }).catch(() => {});
+  }
+  report('ready');
+}
+
+if (discarded) {
+  // Observe reload without reopening the database or repeating the upgrade.
+  report('ready');
+} else if (page === 'owner') {
+  openOwner();
+} else if (page === 'front') {
+  front();
+} else {
+  navigator.locks.request('phone-idb-control-' + page, () => {
+    if (page === 'blocker') upgrade();
+    else report('ready');
+    return new Promise(() => {});
+  }).catch(fail);
+}
+</script>
+</html>

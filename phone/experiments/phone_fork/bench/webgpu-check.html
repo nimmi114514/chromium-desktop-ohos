@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bU65mrFy8K6evAuuDHmetIDZHEzHi9p7XNuEfreCYns='; img-src data:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>WebGPU 回读检查</title>
+<h1>WebGPU 回读检查</h1>
+<output aria-live="polite">正在检查…</output>
+<script>
+'use strict';
+
+const rounds = 3;
+const result = window.webgpuCheck = {
+  done: false,
+  status: 'running',
+  roundsPassed: 0
+};
+const messages = {
+  insecure_context: '当前页面不是安全上下文',
+  api_unavailable: 'WebGPU API 不可用',
+  adapter_unavailable: '没有可用的 WebGPU 适配器',
+  adapter_failed: '获取 WebGPU 适配器失败',
+  device_failed: '创建 WebGPU 设备失败',
+  operation_failed: '提交或映射 GPU 缓冲区失败',
+  readback_mismatch: '回读数据不符',
+  passed: '三轮回读均通过',
+  timeout: '检查超时'
+};
+let device;
+let source;
+let readback;
+let mapped = false;
+
+function release() {
+  if (mapped) readback.unmap();
+  mapped = false;
+  readback?.destroy();
+  readback = undefined;
+  source?.destroy();
+  source = undefined;
+  device?.destroy();
+  device = undefined;
+}
+
+function finish(status) {
+  if (result.done) return;
+  clearTimeout(deadline);
+  result.status = status;
+  result.done = true;
+  release();
+  document.querySelector('output').textContent = messages[status];
+}
+
+const deadline = setTimeout(() => finish('timeout'), 8000);
+async function check() {
+  if (!window.isSecureContext) {
+    finish('insecure_context');
+    return;
+  }
+  if (!navigator.gpu) {
+    finish('api_unavailable');
+    return;
+  }
+  let phase = 'adapter_failed';
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    if (result.done) return;
+    if (!adapter) {
+      finish('adapter_unavailable');
+      return;
+    }
+    phase = 'device_failed';
+    const acquiredDevice = await adapter.requestDevice();
+    if (result.done) {
+      acquiredDevice.destroy();
+      return;
+    }
+    device = acquiredDevice;
+    phase = 'operation_failed';
+
+    const pattern = Uint8Array.of(0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef);
+    source = device.createBuffer({
+      size: pattern.byteLength,
+      usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+    });
+    readback = device.createBuffer({
+      size: pattern.byteLength,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+    });
+    for (let round = 0; round < rounds; ++round) {
+      pattern[0] = round + 1;
+      device.queue.writeBuffer(source, 0, pattern);
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(source, 0, readback, 0, pattern.byteLength);
+      device.queue.submit([encoder.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      if (result.done) return;
+
+      mapped = true;
+      const bytes = new Uint8Array(readback.getMappedRange());
+      if (bytes.length !== pattern.length ||
+          !bytes.every((byte, index) => byte === pattern[index])) {
+        finish('readback_mismatch');
+        return;
+      }
+      readback.unmap();
+      mapped = false;
+      ++result.roundsPassed;
+    }
+    finish('passed');
+  } catch {
+    finish(phase);
+  }
+}
+
+void check();
+</script>
+</html>

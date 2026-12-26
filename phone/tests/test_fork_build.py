@@ -1,4 +1,5 @@
 """Check that renderer reuse experiments cannot affect regular phone packages."""
+from io import StringIO
 from itertools import product
 import json
 from pathlib import Path
@@ -8,11 +9,146 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from phone.build import PHONE, ROOT, stage_fork_policy, stage_manifests
+from phone.build import (PHONE, ROOT, check_engine_process_mode, check_v8_runtime,
+                         check_v8_hap_resources, main, stage_fork_policy, stage_manifests,
+                         stage_v8_runtime)
 
 
 class PhoneForkBuildTest(unittest.TestCase):
+    def test_39bit_runtime_requires_the_same_four_build_outputs(self):
+        files = ('libadapter.so', 'libchrome_main_web.so', 'resources.pak', 'snapshot_blob.bin')
+        with TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            for name in files:
+                (runtime / name).write_bytes(name.encode())
+            record = runtime / 'v8-39bit.sha256'
+            built = subprocess.check_output(['sha256sum', *files], cwd=runtime)
+            record.write_bytes(built)
+            check_v8_runtime(runtime)
+            for name, change in product(files, ('remove', 'empty', 'replace')):
+                path = runtime / name
+                original = path.read_bytes()
+                with self.subTest(name=name, change=change):
+                    if change == 'remove':
+                        path.unlink()
+                    else:
+                        path.write_bytes(b'' if change == 'empty' else original[::-1])
+                    with self.assertRaisesRegex(ValueError, 'Rebuild the 39-bit'):
+                        check_v8_runtime(runtime)
+                    path.write_bytes(original)
+            lines = built.splitlines(keepends=True)
+            for malformed in (b'', b''.join(lines[:-1]), built + lines[0],
+                              built.replace(b'snapshot_blob.bin', b'other.bin')):
+                with self.subTest(record=malformed):
+                    record.write_bytes(malformed)
+                    with self.assertRaisesRegex(ValueError, 'Rebuild the 39-bit'):
+                        check_v8_runtime(runtime)
+
+    def test_39bit_reuse_never_adopts_an_unrecorded_snapshot(self):
+        with TemporaryDirectory() as directory:
+            phone = Path(directory)
+            runtime = phone / 'build/fork-v8-39bit-runtime'
+            runtime.mkdir(parents=True)
+            (runtime / 'snapshot_blob.bin').write_bytes(b'old')
+            argv = ['build.py', '--experimental-phone-fork', '--phone-v8-39bit', '--reuse-phone-engine']
+            with (patch('phone.build.PHONE', phone), patch('sys.argv', argv),
+                  patch('phone.build.stage_manifests'), patch('phone.build.profile_has_web_fido'),
+                  patch('phone.build.subprocess.run') as run, patch('sys.stderr', new_callable=StringIO) as err,
+                  self.assertRaises(SystemExit) as exit_code):
+                main()
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn('Rebuild the 39-bit', err.getvalue())
+            run.assert_not_called()
+            self.assertFalse((runtime / 'v8-39bit.sha256').exists())
+
+    def test_39bit_runtime_stays_fixed_if_the_build_outputs_are_replaced(self):
+        with TemporaryDirectory() as directory:
+            runtime = Path(directory) / 'runtime'
+            staged = Path(directory) / 'staged'
+            runtime.mkdir()
+            files = ('libadapter.so', 'libchrome_main_web.so', 'resources.pak', 'snapshot_blob.bin')
+            for name in files:
+                (runtime / name).write_bytes(b'first')
+            (runtime / 'v8-39bit.sha256').write_bytes(
+                subprocess.check_output(['sha256sum', *files], cwd=runtime))
+            stage_v8_runtime(runtime, staged)
+            for name in files:
+                (runtime / name).write_bytes(b'second')
+                self.assertEqual((staged / name).read_bytes(), b'first')
+            check_v8_runtime(staged)
+            with self.assertRaisesRegex(ValueError, 'inconsistent'):
+                stage_v8_runtime(runtime, staged)
+
+    def test_39bit_hap_requires_the_recorded_snapshot_and_resource_pak(self):
+        with TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            contents = {'snapshot_blob.bin': b'phone snapshot', 'resources.pak': b'phone resources'}
+            for name, payload in contents.items():
+                (runtime / name).write_bytes(payload)
+            hap = runtime / 'test.hap'
+            for name, change in product(contents, ('match', 'remove', 'empty', 'replace', 'context')):
+                with self.subTest(name=name, change=change):
+                    with ZipFile(hap, 'w') as archive:
+                        for member, payload in contents.items():
+                            if member == name:
+                                if change == 'remove':
+                                    continue
+                                if change == 'empty':
+                                    payload = b''
+                                if change == 'replace':
+                                    payload = b'desktop'
+                            archive.writestr('resources/resfile/' + member, payload)
+                        if change == 'context':
+                            archive.writestr('resources/resfile/v8_context_snapshot.bin', b'extra')
+                    with ZipFile(hap) as archive:
+                        if change == 'match':
+                            check_v8_hap_resources(archive, runtime)
+                        else:
+                            message = 'context snapshot' if change == 'context' else re.escape(name)
+                            with self.assertRaisesRegex(ValueError, message):
+                                check_v8_hap_resources(archive, runtime)
+
+    def test_matching_adapter_and_engine_required_for_either_process_mode(self):
+        fork_browser = b'_ZN4ohos10phone_fork18IsPhoneForkBrowserEv'
+        known_dead = b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi'
+
+        def symbol_row(section, name):
+            return b'  81: 0000000000000000  0 FUNC GLOBAL DEFAULT %s %s\n' % (section, name)
+
+        for experimental, adapter, engine in product((False, True), range(3), range(3)):
+            with self.subTest(experimental=experimental, adapter=adapter, engine=engine):
+                # Mode 0 has only similarly named functions, 1 has the old ABI,
+                # and 2 adds the KnownDead function to the same fork ABI.
+                with patch('phone.build.subprocess.check_output', side_effect=[
+                        symbol_row(section, fork_browser + b'_other')
+                        + symbol_row(section, known_dead + b'_other')
+                        + (symbol_row(section, fork_browser) if mode else b'')
+                        + (symbol_row(section, known_dead) if mode == 2 else b'')
+                        for section, mode in ((b'15', adapter), (b'UND', engine))
+                ]):
+                    if adapter == engine and bool(adapter) == experimental:
+                        check_engine_process_mode(Path('runtime'), experimental)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'process configuration|Mismatched phone fork ABI'):
+                            check_engine_process_mode(Path('runtime'), experimental)
+
+        adapter = symbol_row(b'15', fork_browser) + symbol_row(b'15', known_dead)
+        engine = symbol_row(b'UND', fork_browser) + symbol_row(b'UND', known_dead)
+        for adapter_symbols, engine_symbols, message in (
+                (engine, engine, 'process configuration in libadapter'),
+                (adapter, adapter, 'process configuration in libchrome_main_web'),
+                (adapter.replace(symbol_row(b'15', known_dead), symbol_row(b'UND', known_dead)),
+                 engine, 'ABI symbol in libadapter'),
+                (adapter, engine.replace(symbol_row(b'UND', known_dead), symbol_row(b'15', known_dead)),
+                 'ABI symbol in libchrome_main_web'),
+        ):
+            with self.subTest(message=message), patch(
+                    'phone.build.subprocess.check_output', side_effect=[adapter_symbols, engine_symbols]):
+                with self.assertRaisesRegex(ValueError, message):
+                    check_engine_process_mode(Path('runtime'), experimental=True)
+
     def test_only_dev_experiments_change_the_display_version(self):
         source = (PHONE / 'app.json5').read_bytes()
         original = json.loads(source)['app']
@@ -68,7 +204,7 @@ class PhoneForkBuildTest(unittest.TestCase):
     def test_limit_requires_opt_in(self):
         modes = ([], ['--phone-fork-probe'], ['--child-process-probe'])
         policies = (['--phone-renderer-limit', '2'], ['--phone-process-per-site'],
-                    ['--phone-v8-optimize-for-size'])
+                    ['--phone-v8-optimize-for-size'], ['--phone-v8-39bit'])
         for flags, policy in product(modes, policies):
             with self.subTest(flags=flags, policy=policy):
                 result = subprocess.run(

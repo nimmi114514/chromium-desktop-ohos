@@ -69,6 +69,27 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
   }
 
   if (name === 'experiment') {
+    test('a stale fork argument cannot override the phone capability decision', () => {
+      const fork = '--ohos-phone-fork';
+      const native = { GetDevCommandLines: () => [fork, fork] };
+      const forkArgs = args => args.filter(arg => arg === fork || arg.startsWith('--renderer-process-limit='));
+      for (const supported of [true, null, new Error('query failed')]) {
+        const args = launchArgs(native, 'phone', 26, supported);
+        assert.deepEqual(forkArgs(args), []);
+        assert.equal(args.includes('--ohos-phone-renderer-fallback'), supported !== true);
+        assert.equal(args.includes('--single-process'), supported !== true);
+      }
+      for (const args of [
+        launchArgs(native, 'phone', 26, false, true),
+        launchArgs(native, 'phone', 26, false, false, true),
+        launchArgs({ GetDevCommandLines: () => [fork, '--single-process'] }),
+      ]) {
+        assert.deepEqual(forkArgs(args), []);
+        assert.ok(args.includes('--single-process') && args.includes('--ohos-phone-renderer-fallback'));
+      }
+      assert.deepEqual(forkArgs(launchArgs(native)), [fork, '--renderer-process-limit=4']);
+    });
+
     test('fork experiment preserves the regular fallback on errors, recovery and verification', () => {
       for (const args of [
         launchArgs({}, 'phone', 26, new Error('no capability')),
