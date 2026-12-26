@@ -14,6 +14,76 @@ const methods = ['updateNavigation', 'updateRestorePreview', 'restoreImage', 'ca
 const code = stripTypeScriptTypes('export class Browser {\n' + methods.join('\n') + '\n}');
 const { Browser } = await import('data:text/javascript,' + encodeURIComponent(code));
 
+// Exercise the regular model branch of the real widget callback, including
+// the ordering of native commands and the queued actions it releases.
+const begin = source.indexOf('      if (!state.tabs) { return; }');
+const end = source.indexOf('\n    });', begin);
+assert.ok(begin >= 0 && end > begin);
+const replyCode = stripTypeScriptTypes(`
+  export function reply(state, AppStorage, cableAvailable) {
+    ${source.slice(begin, end)}
+  }
+`);
+const { reply } = await import('data:text/javascript,' + encodeURIComponent(replyCode));
+
+function session(recover = false) {
+  const events = [];
+  const page = {
+    awaitingRestore: true, regularTabs: [], previews: new Map(), homePreviews: [],
+    dismissedTranslations: new Map(), earlyCommand: 'open', earlyNavigation: 'external',
+    send(action, value) { events.push([action, value]); },
+    action(action, value) { events.push([action, value]); },
+    stopTimer() { this.stopped = true; },
+    presentRegular() { events.push(['present']); },
+    ensureThemeColors() {}, maybeOfferNotifications() {}, flushHomeAction() {},
+    openDownloadNotification() {}, receiveContinuation() {}, receiveFiles() {},
+    receive(state) {
+      reply.call(this, state, { get: key => key === 'phoneRecoverAfterCrash' && recover }, () => false);
+    }
+  };
+  return {page, events};
+}
+
+test('restore waits for widget registration, precedes startup queries and runs once', () => {
+  for (const recover of [true, false]) {
+    const {page, events} = session(recover);
+    page.receive({});
+    page.receive({tabs: [], privateProfile: true});
+    assert.equal(page.stopped, undefined);
+    assert.deepEqual(events, []);
+    const tabs = [{id: 1, url: 'about:blank'}];
+    page.receive({tabs});
+    page.receive({tabs});
+    assert.equal(page.stopped, true);
+    assert.deepEqual(events[0], ['resumeRegular', recover ? 'recover' : '-1']);
+    assert.equal(events.filter(([name]) => name === 'resumeRegular').length, 1);
+    assert.ok(events.some(([name]) => name === 'siteSettings'));
+    assert.equal(events.some(([name]) => name === 'open'), false);
+    page.receive({tabs, regularModelReady: true});
+    assert.deepEqual(events.slice(-2), [['present'], ['open', 'external']]);
+    page.receive({tabs, regularModelReady: true});
+    assert.equal(events.filter(([name]) => name === 'open').length, 1);
+  }
+});
+
+test('an existing model skips restore and only keeps previews for unchanged tab URLs', () => {
+  const {page, events} = session();
+  const tabs = [1, 2, 3].map(id => ({id, url: 'https://example.test/' + id}));
+  page.receive({tabs, regularModelReady: true});
+  for (const tab of tabs) {
+    page.previews.set(tab.id, 'cached');
+    page.homePreviews.push({id: tab.id});
+    page.dismissedTranslations.set(tab.id, tab.url);
+  }
+  page.receive({tabs: [{...tabs[2], url: tabs[0].url}, tabs[0]], regularModelReady: true});
+  assert.deepEqual([...page.previews.keys()], [1]);
+  assert.deepEqual(page.homePreviews, [{id: 1}]);
+  assert.deepEqual([...page.dismissedTranslations.keys()], [1]);
+  page.receive({tabs: []});
+  assert.equal(events.some(([name]) => name === 'resumeRegular'), false);
+  assert.equal(page.previews.size, 0);
+});
+
 function browser() {
   const tab = {id: 8, url: 'https://example.test/path', previewKey: 'current'};
   return Object.assign(new Browser(), {

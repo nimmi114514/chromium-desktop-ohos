@@ -580,7 +580,7 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +316,5282 @@
+@@ -55,6 +316,5275 @@
  }
  }
 
@@ -3568,7 +3568,7 @@
 +    }
 +    if (!tab) return false;
 +    if (auto token = base::Token::FromString(entry->preview_id); token && !token->is_zero()) {
-+      auto* restored_tab = tabs->GetTabAtIndex(tabs->GetIndexOfWebContents(tab));
++      auto* restored_tab = tabs::TabInterface::GetFromContents(tab);
 +      auto* id = PhonePreviewId::Get(restored_tab);
 +      id->token = *token;
 +      id->restore_key = PhonePreviewKey(restored_tab);
@@ -3603,13 +3603,6 @@
 +    visual.SetTitle(titles[key]);
 +    group->SetVisualData(std::move(visual), false);
 +  }
-+  base::ListValue handles;
-+  for (size_t i = 0; i < restored.size(); ++i) {
-+    auto* tab = tabs->GetTabAtIndex(tabs->GetIndexOfWebContents(restored[i]));
-+    handles.Append(base::DictValue().Set("oldId", entries[i]->previous_handle)
-+                                    .Set("id", static_cast<int>(tab->GetHandle().raw_value())));
-+  }
-+  SendPhoneMessage(PhoneWidget(window.get()), base::DictValue().Set("restoredHandles", std::move(handles)));
 +  return true;
 +}
 +
@@ -5863,7 +5856,7 @@
  // static
  ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
    static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +5640,34 @@
+@@ -103,12 +5633,37 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -5886,7 +5879,10 @@
 +            return true;
 +          const auto action = param.user_data.substr(split + 1);
 +          RunPhoneAction(item, action, param.url);
-+          if (action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
++          // Restore publishes the completed model. Startup queries have their own replies.
++          if (action != "resumeRegular" && action != "themeInitColorScheme" &&
++              !(action == "siteSettings" && param.url.empty()) &&
++              action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
 +              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
 +              action != "keyboardShown" && action != "phoneGpmReply" &&
 +              action != "phoneCable" && action != "phoneCableAdvert" &&

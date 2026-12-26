@@ -981,8 +981,10 @@ struct PhoneBrowser {
       this.previewCache = new PhoneTabPreviews(context.cacheDir, (key: string, preview?: SavedTabPreview) => {
         if (preview) {
           this.savedPreviews.set(key, preview);
-          const tab = this.regularTabs.find((t: PhoneTab) => t.previewKey === key);
-          if (tab) { this.previews.delete(tab.id); }
+          if (this.previews.size) {
+            const tab = this.regularTabs.find((t: PhoneTab) => t.previewKey === key);
+            if (tab) { this.previews.delete(tab.id); }
+          }
         }
         else { this.savedPreviews.delete(key); }
       });
@@ -1508,26 +1510,36 @@ struct PhoneBrowser {
       }
       if (!state.tabs) { return; }
       if (state.privateProfile) { return; }
-      // The first state poll can precede native Browser registration. Only
-      // advertise the scanner after this widget has replied.
+      // A poll can precede Browser registration. The first regular reply
+      // confirms the widget exists. Start the session read before other queries.
+      this.stopTimer();
+      if (!this.requestedRegular) {
+        this.requestedRegular = true;
+        if (!state.regularModelReady) {
+          this.send('resumeRegular', AppStorage.get<boolean>('phoneRecoverAfterCrash') ? 'recover' : '-1');
+        }
+      }
       if (!this.cableAnnounced) {
         this.cableAnnounced = true;
         this.send('phoneCable', cableAvailable() ? 'available' : 'unavailable');
       }
-      this.stopTimer();
       if (state.tabs.length && !this.regularTabs.length) {
         if (this.surfaceBounds) { this.resizeWebSurface(this.surfaceBounds); }
         const oldTheme = AppStorage.get<string>('phoneUiTheme');
         this.send('themeInitColorScheme', oldTheme === '深色' ? 'dark' : oldTheme === '浅色' ? 'light' : '');
         this.send('engines'); this.send('account'); this.send('siteSettings');
       }
-      for (const old of this.regularTabs) {
-        if (!state.tabs.some((t: PhoneTab) => t.id === old.id && t.url === old.url)) {
-          this.previews.delete(old.id);
-          if (this.homePreviews.some((p: HomeTabPreview) => p.id === old.id)) {
-            this.homePreviews = this.homePreviews.filter((p: HomeTabPreview) => p.id !== old.id);
+      if (this.previews.size || this.homePreviews.length || this.dismissedTranslations.size) {
+        const liveUrls = new Map<number, string>();
+        state.tabs.forEach((tab: PhoneTab) => { liveUrls.set(tab.id, tab.url); });
+        for (const old of this.regularTabs) {
+          if (liveUrls.get(old.id) !== old.url) {
+            this.previews.delete(old.id);
+            if (this.homePreviews.some((p: HomeTabPreview) => p.id === old.id)) {
+              this.homePreviews = this.homePreviews.filter((p: HomeTabPreview) => p.id !== old.id);
+            }
+            this.dismissedTranslations.delete(old.id);
           }
-          this.dismissedTranslations.delete(old.id);
         }
       }
       this.regularState = state;
@@ -1556,10 +1568,6 @@ struct PhoneBrowser {
       this.openDownloadNotification();
       this.receiveContinuation();
       this.receiveFiles();
-      if (!this.requestedRegular && !state.regularModelReady) {
-        this.requestedRegular = true;
-        this.send('resumeRegular', AppStorage.get<boolean>('phoneRecoverAfterCrash') ? 'recover' : '-1');
-      }
     });
     // Paint the ArkUI home or welcome screen before attaching the native browser surface.
     this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
