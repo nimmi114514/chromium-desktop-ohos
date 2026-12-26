@@ -5,6 +5,28 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 
 const source = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
+const native = readFileSync(new URL('../native/phone-ui.patch', import.meta.url), 'utf8');
+
+function phoneHunks(file) {
+  const section = native.split('+++ b/' + file + '\n')[1]?.split('\n--- a/')[0];
+  assert.ok(section, file);
+  return section.split('\n').filter(line => !line.startsWith('-') && !line.startsWith('@@'))
+    .map(line => line.slice(1)).join('\n');
+}
+
+test('the first bulk cookie batch yields to already queued site loads on the same sequence', () => {
+  const store = phoneHunks('net/extras/sqlite/sqlite_persistent_cookie_store.cc');
+  assert.match(store, /if \(InitializeDatabase\(\)\) \{\s+if \(!key\.has_value\(\)\) \{/);
+  assert.match(store, /PostBackgroundTask\(\s*FROM_HERE, base::BindOnce\(&Backend::ChainLoadCookies, this,\s*std::move\(loaded_callback\)\)\);/);
+  assert.doesNotMatch(store, /\bChainLoadCookies\(|PostDelayedTask/);
+});
+
+test('both HUKS operations reserve a turn and release it once the original lock is held', () => {
+  const crypto = phoneHunks('components/os_crypt/sync/os_crypt_ohos.cc');
+  const enter = /base::ReleasableAutoLock admission\(&HuksAdmissionLock\(\)\);\s*base::AutoLock auto_lock\(OSCryptImpl::GetLock\(\)\);\s*admission\.Release\(\);\s*CHECK\((\w+)\);/g;
+  assert.deepEqual([...crypto.matchAll(enter)].map(m => m[1]), ['ciphertext', 'plaintext']);
+});
+
 const methods = ['updateNavigation', 'updateRestorePreview', 'restoreImage', 'cardPreview'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
@@ -14,13 +36,15 @@ const methods = ['updateNavigation', 'updateRestorePreview', 'restoreImage', 'ca
 const code = stripTypeScriptTypes('export class Browser {\n' + methods.join('\n') + '\n}');
 const { Browser } = await import('data:text/javascript,' + encodeURIComponent(code));
 
-// Exercise the regular model branch of the real widget callback, including
-// the ordering of native commands and the queued actions it releases.
+// Exercise both incremental navigation replies and full tab snapshots.
+const navigation = source.indexOf('      if (state.navigationTab !== undefined) {');
+const navigationEnd = source.indexOf('\n      }', navigation);
 const begin = source.indexOf('      if (!state.tabs) { return; }');
 const end = source.indexOf('\n    });', begin);
-assert.ok(begin >= 0 && end > begin);
+assert.ok(navigation >= 0 && navigationEnd > navigation && begin > navigationEnd && end > begin);
 const replyCode = stripTypeScriptTypes(`
   export function reply(state, AppStorage, cableAvailable) {
+    ${source.slice(navigation, navigationEnd + 8)}
     ${source.slice(begin, end)}
   }
 `);
@@ -105,6 +129,54 @@ test('only matching restore requests show the tab image, until paint or completi
   assert.equal(page.restoreImage(), undefined);
 });
 
+test('first content or a redirect releases the preview while resources are still loading', () => {
+  const pending = {loading: true, loadProgress: 0.1, restorePreviewKey: 'current',
+    startupContentReady: false, previewReady: false};
+  // An HTTP error response with a body can paint like any other document.
+  // A redirect invalidates the key before the destination has painted.
+  for (const release of [{startupContentReady: true}, {restorePreviewKey: ''}]) {
+    const page = browser();
+    page.scheduleTabPreview = () => assert.fail('no new thumbnail until previewReady');
+    page.updateNavigation(pending);
+    assert.equal(page.restoreImage().source, 'saved');
+    reply.call(page, {...pending, navigationTab: 8, loadProgress: 0.4, ...release});
+    assert.equal(page.restoringWebPage, false);
+    assert.equal(page.restoreImage(), undefined);
+    assert.equal(page.loading, true);
+    assert.equal(page.loadProgress, 0.4);
+    reply.call(page, {...pending, navigationTab: 8, loadProgress: 0.7, ...release});
+    assert.equal(page.restoringWebPage, false);
+    assert.equal(page.loadProgress, 0.7);
+  }
+});
+
+test('a late preview index and progress from a previous tab cannot cover the active document', () => {
+  const page = browser();
+  page.savedPreviews.clear();
+  const pending = {loading: true, loadProgress: 0.1, restorePreviewKey: 'current'};
+  page.updateNavigation(pending);
+  assert.equal(page.restoringWebPage, true);
+  assert.equal(page.restoreImage(), undefined);
+  reply.call(page, {...pending, navigationTab: 8, startupContentReady: true, restorePreviewKey: ''});
+  page.savedPreviews.set('current', {source: 'late', aspect: 0.75});
+  assert.equal(page.restoreImage(), undefined);
+
+  const next = {id: 9, url: page.currentUrl, previewKey: 'next'};
+  page.regularTabs.push(next);
+  page.activeId = next.id;
+  page.regularState = {tabs: page.regularTabs, active: 1, restorePreviewKey: 'next'};
+  page.savedPreviews.set('next', {source: 'other', aspect: 0.75});
+  page.updateNavigation({...pending, restorePreviewKey: 'next'});
+  reply.call(page, {...pending, navigationTab: 8, loadProgress: 0.8});
+  assert.equal(page.regularState.restorePreviewKey, 'next');
+  assert.equal(page.restoreImage().source, 'other');
+  assert.equal(page.loadProgress, 0.1);
+  reply.call(page, {navigationTab: 9, loading: false, startupContentReady: true, restorePreviewKey: ''});
+  assert.equal(page.regularState.restorePreviewKey, '');
+  assert.equal(page.restoringWebPage, false);
+  assert.equal(page.loadProgress, -1);
+});
+
 test('a stale memory image, redirect, private tab or sign-in cannot expose an old preview', () => {
   const page = browser();
   page.previews.set(8, {key: 'previous', url: page.currentUrl, source: 'wrong'});
@@ -135,23 +207,74 @@ test('a late progress event cannot extend the preview or undo dismissal', t => {
   assert.equal(page.restoringWebPage, false);
 });
 
+test('decoding a phone checkpoint does not allocate session IDs for temporary tabs', () => {
+  const code = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
+  const restore = code.slice(code.indexOf('struct PhoneRestoredTab {'), code.indexOf('const char kPhoneRegularModelReady'));
+  // Constructing a tab_restore::Tab also updates the session ID in Local State.
+  assert.doesNotMatch(restore, /sessions::tab_restore::Tab\b|SessionID::NewUnique\(/);
+  const decoded = restore.indexOf('ReadFromPickle(&nav)');
+  const tabStrip = restore.indexOf('window->GetTabStripModel()');
+  assert.ok(decoded > 0 && decoded < tabStrip);
+  assert.match(restore, /if \(entry\.navigations\.empty\(\)\)[\s\S]*?else \{\s*const int current = std::clamp\(entry\.current_navigation_index, 0,\s*static_cast<int>\(entry\.navigations\.size\(\)\) - 1\);\s*tab = AddRestoredTab\(window\.get\(\), entry\.navigations, index, current,/);
+  assert.match(code, /RestorePhoneTabs\(window, bytes, preferred, recover\)[\s\S]*?if \(!window \|\| window->IsDeleteScheduled\(\)\) return;\s*window->GetProfile\(\)->SetUserData\(&kPhoneRegularModelReady/);
+});
+
+test('leaving a regular tab consumes the temporary preview, not its persistent thumbnail or discard state', () => {
+  const code = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
+  const session = code.slice(code.indexOf('class PhoneRegularSession :'));
+  assert.match(session, /if \(selection\.old_contents && selection\.old_tab != selection\.new_tab\)\s+PhoneRestorePreviewKey\(selection\.old_contents, true\);\s+ScheduleSave\(\);/);
+  assert.match(code, /if \(finished \|\| !tab [^{}]*\{\s+id->restore_key\.clear\(\);\s+\}/);
+  assert.match(code, /id->restore_key = PhonePreviewKey\(tab\);\s+replacement->SetUserData/);
+});
+
+test('a queued selection skips tabs pending undo and the empty grid slot, then returns the current model', () => {
+  const code = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
+  const select = code.slice(code.indexOf('if (action == "select" || action == "close")'));
+  const beforeActivation = select.slice(0, select.indexOf('tabs->ActivateTabAt('));
+  assert.match(beforeActivation, /if \(tab->GetHandle\(\)\.raw_value\(\) == id\) \{[^}]*if \(action == "select" && \(PendingPhoneClose\(tab->GetContents\(\)\) \|\|\s*IsEmptyPhoneHubSlot\(tab->GetContents\(\)\)\)\)\s*return;/);
+  assert.match(beforeActivation, /if \(!tabs->ContainsIndex\(index\)\)\s*return;/);
+  const dispatch = code.slice(code.indexOf('if (action == "select" && !item->GetProfile()'));
+  assert.match(dispatch, /AutoReset<int> defer\(&g_deferred_phone_widget, widget\);\s*RunPhoneAction\(item, action, param.url\);\s*\}/);
+  assert.match(dispatch, /if \(window && !window->IsDeleteScheduled\(\) && PhoneWidget\(window.get\(\)\) == widget\)\s*PublishPhoneTabs\(window.get\(\)\);/);
+});
+
 test('only abnormal exits request a dormant tab restore, before the native browser starts', async () => {
   const entry = readFileSync(new URL('../ets/EntryAbility.ets', import.meta.url), 'utf8');
   const method = entry.slice(entry.indexOf('  onCreate('), entry.indexOf('\n  }') + 4);
   const code = stripTypeScriptTypes(
-      'export function launch(AbilityConstant, launchParam) {\n' +
+      'export function launch(AbilityConstant, launchParam, want = {}, vault = "") {\n' +
       'const flags = new Map(); const AppStorage = {setOrCreate:(k,v) => flags.set(k,v)};\n' +
-      'const consumeVaultRequest = () => ""; const expirePhoneFiles = async () => {};\n' +
-      'let recovery;\n' +
-      'class Parent {context = {getApplicationContext:()=>({})}; setWindowTitle() {} onCreate() {recovery = flags.get("phoneRecoverAfterCrash");}}\n' +
+      'const consumeVaultRequest = () => vault; const expirePhoneFiles = async () => {};\n' +
+      'let recovery, early;\n' +
+      'class Parent {context = {getApplicationContext:()=>({})}; setWindowTitle() {} onNewWant() {} onCreate() {early = this.allowEarlyPhoneRestore; recovery = flags.get("phoneRecoverAfterCrash");}}\n' +
       'class Entry extends Parent {\n' + method + '\n}\n' +
-      'new Entry().onCreate({}, launchParam); return recovery; }');
+      'new Entry().onCreate(want, launchParam); return {recovery, early}; }');
   const { launch } = await import('data:text/javascript,' + encodeURIComponent(code));
   const LastExitReason = {NORMAL: 0, CPP_CRASH: 3, JS_ERROR: 4, APP_FREEZE: 5, RESOURCE_CONTROL: 6};
   const LaunchReason = {CONTINUATION: 3};
+  const constants = {LastExitReason, LaunchReason};
   for (const [key, reason] of Object.entries(LastExitReason)) {
-    assert.equal(launch({LastExitReason, LaunchReason}, {lastExitReason: reason}),
-        ['CPP_CRASH', 'JS_ERROR', 'APP_FREEZE'].includes(key), key);
+    const recovery = ['CPP_CRASH', 'JS_ERROR', 'APP_FREEZE'].includes(key);
+    assert.deepEqual(launch(constants, {lastExitReason: reason}), {recovery, early: !recovery}, key);
   }
-  assert.equal(launch({LastExitReason, LaunchReason}, {}), false);
+  assert.deepEqual(launch(constants, {}), {recovery:false, early:true});
+  for (const want of [{uri:'file:///example.html'}, {uri:'https://example.test/'},
+    {parameters:{phoneDownloads:true}}]) {
+    assert.deepEqual(launch(constants, {}, want), {recovery:false, early:false});
+  }
+  assert.equal(launch(constants, {}, {}, 'pending').early, false);
+  assert.equal(launch(constants, {launchReason:LaunchReason.CONTINUATION}).early, false);
+});
+
+test('a background reply cannot replay an obsolete loading bar when returning to a regular tab', () => {
+  const page = browser();
+  page.privateMode = true;
+  page.regularState = {tabs:page.regularTabs, active:0, loading:true, loadProgress:0.1, restorePreviewKey:'current'};
+  reply.call(page, {navigationTab:8, loading:false, loadProgress:-1, startupContentReady:true,
+    restorePreviewKey:'', previewReady:true});
+  page.privateMode = false;
+  page.updateNavigation(page.regularState);
+  assert.equal(page.restoringWebPage, false);
+  assert.equal(page.loading, false);
+  assert.equal(page.loadProgress, -1);
 });

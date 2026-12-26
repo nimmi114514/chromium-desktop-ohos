@@ -22,6 +22,36 @@ export interface PhoneTab {
   url: string;
 }
 
+// Scroll mounts every strip cell. Defer the profile lookup until selection
+// or first exposure, then keep the real icon and drop the area observer.
+@Component
+struct StripSiteIcon {
+  @Consume('phoneColors') colors: PhoneColors;
+  @Prop url: string;
+  @Prop @Watch('selectIcon') active: boolean;
+  icons: SiteIcons = new SiteIcons();
+  fetch: (url: string) => void = () => {};
+  @State private ready: boolean = false;
+
+  aboutToAppear(): void { this.selectIcon(); }
+
+  private selectIcon(): void {
+    if (this.active) { this.ready = true; }
+  }
+
+  build() {
+    if (this.active || this.ready || !/^https?:\/\//i.test(this.url)) {
+      PhoneSiteIcon({ url: this.url, diameter: 16, strip: true, icons: this.icons, fetch: this.fetch })
+    } else {
+      Text(this.url.replace(/^https?:\/\/(www\.)?/i, '').charAt(0).toUpperCase())
+        .fontSize(16 * 0.43).fontColor(this.colors.ink)
+        .textAlign(TextAlign.Center).width(16).height(16)
+        .borderRadius(8).backgroundColor(Color.Transparent).accessibilityLevel('no')
+        .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.ready = true; } })
+    }
+  }
+}
+
 // Retain closing cells only for drawing. All commands target live model ids.
 @Component
 export struct PhoneTabStrip {
@@ -382,7 +412,7 @@ export struct PhoneTabStrip {
                 .width(16).height(16).objectFit(ImageFit.Contain)
                 .fillColor(this.incognito ? this.colors.ink : undefined)
             } else {
-              PhoneSiteIcon({ url: this.model(id).url, diameter: 16, strip: true, icons: this.icons, fetch: this.fetchIcon })
+              StripSiteIcon({ url: this.model(id).url, active: this.selected === id, icons: this.icons, fetch: this.fetchIcon })
             }
             Text(this.title(this.model(id))).layoutWeight(1).maxLines(1).fontSize(13)
               .fontColor(this.colors.ink).textOverflow({overflow:TextOverflow.Ellipsis})

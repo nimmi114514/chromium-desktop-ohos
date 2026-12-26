@@ -16,8 +16,11 @@ export default class EntryAbility extends ContinuationAbility {
     // A swipe away, upgrade or memory reclamation still restores the active
     // tab normally. After a crash keep the saved tabs dormant for this launch.
     const exit = launchParam.lastExitReason;
-    AppStorage.setOrCreate('phoneRecoverAfterCrash', exit === AbilityConstant.LastExitReason.CPP_CRASH ||
-      exit === AbilityConstant.LastExitReason.JS_ERROR || exit === AbilityConstant.LastExitReason.APP_FREEZE);
+    const recover = exit === AbilityConstant.LastExitReason.CPP_CRASH ||
+      exit === AbilityConstant.LastExitReason.JS_ERROR || exit === AbilityConstant.LastExitReason.APP_FREEZE;
+    AppStorage.setOrCreate('phoneRecoverAfterCrash', recover);
+    this.allowEarlyPhoneRestore = !recover && !request && !want.uri && want.parameters?.phoneDownloads !== true &&
+      launchParam.launchReason !== AbilityConstant.LaunchReason.CONTINUATION;
     // Never pass an external file URI through the shared shell's command
     // line. Queue it just like a warm launch, after the window is ready.
     const file = launchParam.launchReason !== AbilityConstant.LaunchReason.CONTINUATION &&

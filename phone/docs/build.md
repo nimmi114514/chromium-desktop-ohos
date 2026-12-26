@@ -98,6 +98,13 @@ python3 -B -m unittest discover -s phone/tests -p 'test*.py'
 c++ -std=c++17 -fsyntax-only phone/tests/passkey_policy.cc
 ```
 
+要复测启动时的 Cookie 查询，可在用于测试的临时源码树中依次应用 `phone-ui.patch`、`phone-media.patch` 和 `phone/tests/startup_cookies.patch`。最后一份只添加测试，不参与 HAP 发布构建。`net_unittests` 覆盖按域读取、公共后缀回退、分区、过期清理、恢复时的数据库读取顺序和关闭后重新打开数据库时的持久化结果。`extensions_unittests` 验证查询分流、连接中断和扩展的网站访问权限。下面以已编译上述两个测试目标的主机目录 `out/Default` 为例。
+
+```bash
+out/Default/net_unittests --gtest_filter='RegistryControlledDomainTest.StrictSubdomainRegistryRules:DeferredCookieTaskTest.DomainRead*:SQLitePersistentCookieStoreTest.StartupHintPreservesSameSiteOrder:SQLitePersistentCookieStoreTest.UnmatchedStartupHintKeepsLoadOrder:SQLitePersistentCookieStoreTest.StartupDomainReadSurvivesReopen'
+out/Default/extensions_unittests --gtest_filter='CookiesHelperUnittest.OnlyNonEmptyDomainUsesCandidates:CookiesHelperUnittest.DisconnectedDomainRequestRepliesOnce:ExtensionCookiesTest.DomainCandidatesRequireMatchAndHostPermission'
+```
+
 安装了主机版 Protobuf 开发库并能通过 `pkg-config` 找到 `protobuf-lite` 时，还可以用合成卡片验证 Discover 展示字段与文章链接的匹配、缺图回退及损坏数据处理。
 
 ```bash

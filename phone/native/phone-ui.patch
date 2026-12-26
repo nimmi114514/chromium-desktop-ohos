@@ -1,17 +1,27 @@
 --- a/ohos/adapter/browser/browser_adapter.cc
 +++ b/ohos/adapter/browser/browser_adapter.cc
-@@ -29,6 +29,8 @@
+@@ -29,6 +29,9 @@
 
  #include "ohos/adapter/browser/browser_adapter.h"
++#include <atomic>
  #include <chrono>
 +#include <functional>
 +#include <unordered_map>
  #include <memory>
  #include <mutex>
  #include <string>
-@@ -43,6 +45,47 @@
+@@ -43,6 +46,56 @@
 
  namespace ohos::adapter {
++namespace {
++// Only a cold, normal phone launch arms the window allocated by kGetWidget.
++// The UI thread consumes the matching ID once. No session data lives here.
++std::atomic<int> g_phone_restore_widget{0};
++}  // namespace
++
++ADAPTER_EXPORT_API bool TakePhoneRestoreRequest(int widget) {
++  return widget > 0 && g_phone_restore_widget.compare_exchange_strong(widget, 0);
++}
 
 +// PINs never go through ExecuteCommand, its URL field, or the JSON UI state.
 +// The request owns the endpoint. Taking it is atomic with respect to cancel.
@@ -57,7 +67,7 @@
  BrowserAdapter& BrowserAdapter::GetInstance() {
    static BrowserAdapter helper;
    return helper;
-@@ -61,14 +104,15 @@
+@@ -61,20 +114,23 @@
    static std::mutex command_mutex;
    std::lock_guard<std::mutex> lock(command_mutex);
 
@@ -76,7 +86,15 @@
 
    auto result = std::make_shared<CommandResult>();
    if (param.type == CommandType::kGetWidget) {
-@@ -164,6 +208,7 @@
+     result->ret_code = 0;
+     result->widget_Id =
+         xcomponent::WindowAdapter::GetInstance().NextWindowWidgetId();
++    if (param.user_data == "resumeRegular")
++      g_phone_restore_widget.store(result->widget_Id);
+     LOGI("[ohoswindow] BrowserAdapter::ExecuteCommand GetWidget %{public}d return.", result->widget_Id);
+     return *result;
+   }
+@@ -164,6 +220,7 @@
 
  JSBIND_GLOBAL() {
    JSBIND_FUNCTION(ExecuteCommand);
@@ -290,7 +308,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,260 @@
+@@ -2,17 +2,261 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -299,6 +317,7 @@
 +#include "device/fido/cable/phone_cable.h"
  #include "chrome/browser/ui/ohos/execute_command_singleton.h"
 
++#include "base/auto_reset.h"
  #include "base/command_line.h"
 +#include "base/version_info/version_info.h"
 +#include "components/feed/core/v2/public/ntp_feed_content_fetcher.h"
@@ -551,16 +570,18 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +270,28 @@
+@@ -27,10 +271,30 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
++#include "ui/aura/window_occlusion_tracker.h"
 +#include "ui/base/ime/ohos/input_method_ohos.h"
  #include "ui/base/window_open_disposition.h"
  #include "url/gurl.h"
 
 +namespace ohos::adapter {
 +ADAPTER_EXPORT_API void PublishPhoneBrowserState(int widget, std::string state);
++ADAPTER_EXPORT_API bool TakePhoneRestoreRequest(int widget);
 +ADAPTER_EXPORT_API void SetPhonePinHandler(int id, std::function<void(std::string)> handler);
 +}
 +
@@ -580,7 +601,7 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +316,5275 @@
+@@ -55,6 +319,5353 @@
  }
  }
 
@@ -1778,6 +1799,7 @@
 +}
 +
 +std::string PhoneRestorePreviewKey(content::WebContents* contents, bool finished);
++const char kPhoneRestoreContentPainted = 0;
 +
 +// An ordinary link also starts life with an empty document. Only an explicit
 +// NTP entry should display the start page.
@@ -1804,7 +1826,9 @@
 +  if (entry && !entry->IsInitialEntry())
 +    state.Set("showStartPage", PhoneStartPage(entry->GetVirtualURL()) || PhoneStartPage(entry->GetURL()));
 +  const bool painted = contents->CompletedFirstVisuallyNonEmptyPaint();
-+  const bool ready = painted || contents->GetPrimaryMainFrame()->IsErrorDocument() ||
++  const bool ready = painted ||
++      contents->GetPrimaryPage().GetUserData(&kPhoneRestoreContentPainted) ||
++      contents->GetPrimaryMainFrame()->IsErrorDocument() ||
 +      (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
 +       !contents->GetController().GetLastCommittedEntry()->IsInitialEntry());
 +  state.Set("previewReady", painted);
@@ -1875,6 +1899,10 @@
 +    if (visibility != content::Visibility::VISIBLE) {
 +      web_contents()->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
 +      EndPull(false);
++    } else if (navigation_deferred_) {
++      // Paint or loading may have completed while the window was occluded.
++      // Rebuild from the current document, never replay a hidden snapshot.
++      PublishNavigation();
 +    }
 +  }
 +
@@ -1929,6 +1957,16 @@
 +  }
 +  void DidStartLoading() override { PublishNavigation(); }
 +  void DidStopLoading() override { PublishNavigation(); }
++  void OnFirstContentfulPaintInPrimaryMainFrame(base::TimeTicks) override {
++    // A short first chunk can paint well before parsing ends. Uncover the
++    // presented document, but keep the stronger threshold for new captures.
++    if (PhoneRestorePreviewKey(web_contents(), /*finished=*/false).empty())
++      return;
++    web_contents()->GetPrimaryPage().SetUserData(
++        &kPhoneRestoreContentPainted, std::make_unique<base::SupportsUserData::Data>());
++    PhoneRestorePreviewKey(web_contents(), /*finished=*/true);
++    PublishNavigation();
++  }
 +  void DidFirstVisuallyNonEmptyPaint() override { PublishNavigation(); }
 +  void LoadProgressChanged(double) override { PublishNavigation(); }
 +  void OnBackgroundColorChanged() override {
@@ -1951,7 +1989,8 @@
 +  }
 +
 +  void PublishNavigation() {
-+    if (web_contents()->GetVisibility() != content::Visibility::VISIBLE)
++    navigation_deferred_ = web_contents()->GetVisibility() != content::Visibility::VISIBLE;
++    if (navigation_deferred_)
 +      return;
 +    base::DictValue state;
 +    state.Set("navigationTab", tab_id_);
@@ -1978,6 +2017,7 @@
 +  int pull_distance_ = 0;
 +  const int widget_;
 +  const int tab_id_;
++  bool navigation_deferred_ = false;
 +  bool snapshot_pending_ = false;
 +  base::WeakPtrFactory<PhonePageColors> weak_{this};
 +};
@@ -3434,32 +3474,34 @@
 +  auto* tabs = browser->GetTabStripModel();
 +  auto checkpoint = std::make_unique<base::Pickle>();
 +  checkpoint->WriteInt(4);
-+  std::vector<int> visible;
++  // Indexed lookups scan the tab collection. Walk it once in strip order.
++  std::vector<tabs::TabInterface*> visible;
++  visible.reserve(tabs->count());
 +  int active = 0;
-+  for (int i = 0; i < tabs->count(); ++i) {
-+    auto* contents = tabs->GetWebContentsAt(i);
++  for (auto* tab : *tabs) {
++    auto* contents = tab->GetContents();
 +    auto* signin = DiceTabHelper::FromWebContents(contents);
 +    if (PendingPhoneClose(contents) || IsEmptyPhoneHubSlot(contents) ||
 +        IsPhonePasskeyRecoveryTab(contents) ||
 +        (signin && signin->IsChromeSigninPage()))
 +      continue;
-+    if (i == tabs->active_index())
++    if (tab == tabs->GetActiveTab())
 +      active = static_cast<int>(visible.size());
-+    visible.push_back(i);
++    visible.push_back(tab);
 +  }
 +  checkpoint->WriteInt(static_cast<int>(visible.size()));
 +  checkpoint->WriteInt(active);
 +  bool valid = visible.size() <= 8192;
-+  for (int i : visible) {
++  for (auto* tab : visible) {
 +    if (!valid)
 +      break;
-+    checkpoint->WriteInt(static_cast<int>(tabs->GetTabAtIndex(i)->GetHandle().raw_value()));
-+    checkpoint->WriteString(PhonePreviewId::Get(tabs->GetTabAtIndex(i))->token.ToString());
-+    auto& navigation = tabs->GetWebContentsAt(i)->GetController();
-+    const auto group = tabs->GetTabGroupForTab(i);
++    checkpoint->WriteInt(static_cast<int>(tab->GetHandle().raw_value()));
++    checkpoint->WriteString(PhonePreviewId::Get(tab)->token.ToString());
++    auto& navigation = tab->GetContents()->GetController();
++    const auto group = tab->GetGroup();
 +    checkpoint->WriteString(group ? group->ToString() : "");
 +    checkpoint->WriteString16(group ? tabs->group_model()->GetTabGroup(*group)->visual_data()->title() : std::u16string());
-+    checkpoint->WriteBool(tabs->IsTabPinned(i));
++    checkpoint->WriteBool(tab->IsPinned());
 +    const int current = navigation.GetLastCommittedEntryIndex();
 +    const int first = std::max(0, current - sessions::gMaxPersistNavigationCount);
 +    const int end = std::min(navigation.GetEntryCount(), current + sessions::gMaxPersistNavigationCount + 1);
@@ -3499,7 +3541,11 @@
 +struct PhoneRestoredTab {
 +  int previous_handle = -1;
 +  std::string preview_id;
-+  sessions::tab_restore::Tab tab;
++  // A temporary tab_restore::Tab would allocate a session ID and update
++  // Local State for every row, even before the full checkpoint is validated.
++  bool pinned = false;
++  int current_navigation_index = -1;
++  std::vector<sessions::SerializedNavigationEntry> navigations;
 +  std::string group;
 +  std::u16string title;
 +};
@@ -3508,29 +3554,28 @@
 +                      std::string_view bytes,
 +                      int preferred_handle,
 +                      bool recover_after_crash = false) {
-+  if (!window || bytes.empty()) return false;
++  if (!window || window->IsDeleteScheduled() || bytes.empty()) return false;
 +  auto it = base::PickleIterator::WithData(base::as_byte_span(bytes));
 +  int version, count, selected;
 +  if (!it.ReadInt(&version) || (version < 1 || version > 4) || !it.ReadInt(&count) ||
 +      count < (version < 3 ? 1 : 0) || count > 8192 || !it.ReadInt(&selected) ||
 +      selected < 0 || selected >= std::max(1, count)) return false;
-+  std::vector<std::unique_ptr<PhoneRestoredTab>> entries;
++  std::vector<PhoneRestoredTab> entries(count);
 +  for (int i = 0; i < count; ++i) {
-+    auto row = std::make_unique<PhoneRestoredTab>();
++    auto& row = entries[i];
 +    int nav_count;
-+    if (version >= 2 && !it.ReadInt(&row->previous_handle)) return false;
-+    if (version >= 4 && !it.ReadString(&row->preview_id)) return false;
-+    if (!it.ReadString(&row->group) || !it.ReadString16(&row->title) || !it.ReadBool(&row->tab.pinned) ||
++    if (version >= 2 && !it.ReadInt(&row.previous_handle)) return false;
++    if (version >= 4 && !it.ReadString(&row.preview_id)) return false;
++    if (!it.ReadString(&row.group) || !it.ReadString16(&row.title) || !it.ReadBool(&row.pinned) ||
 +        !it.ReadInt(&nav_count) || nav_count < 0 || nav_count > 4096 ||
-+        !it.ReadInt(&row->tab.current_navigation_index)) return false;
++        !it.ReadInt(&row.current_navigation_index)) return false;
 +    for (int n = 0; n < nav_count; ++n) {
 +      std::string_view data;
 +      if (!it.ReadStringPiece(&data)) return false;
 +      auto nav = base::PickleIterator::WithData(base::as_byte_span(data));
-+      if (!row->tab.navigations.emplace_back().ReadFromPickle(&nav)) return false;
++      if (!row.navigations.emplace_back().ReadFromPickle(&nav)) return false;
 +    }
-+    if (preferred_handle >= 0 && row->previous_handle == preferred_handle) selected = i;
-+    entries.push_back(std::move(row));
++    if (preferred_handle >= 0 && row.previous_handle == preferred_handle) selected = i;
 +  }
 +  auto* tabs = window->GetTabStripModel();
 +  auto* startup = tabs->GetActiveWebContents();
@@ -3550,31 +3595,48 @@
 +      startup->SetUserData(&kEmptyPhoneHubSlot, std::make_unique<base::SupportsUserData::Data>());
 +    return true;
 +  }
++  // Match SessionRestore: defer occlusion recomputation until the entire
++  // strip is attached. Recomputing it after each insertion is quadratic.
++  aura::WindowOcclusionTracker::ScopedPause pause_occlusion_tracking;
 +  std::map<std::string, std::vector<int>> groups;
 +  std::map<std::string, std::u16string> titles;
-+  std::vector<content::WebContents*> restored;
-+  for (const auto& entry : entries) {
-+    const int index = tabs->count();
-+    const auto& data = entry->tab;
++  std::vector<content::WebContents*> restored(count);
++  // Start the selected navigation while constructing background tabs. Keep
++  // the original indices for groups and leave crash/external launches alone.
++  const bool active_first = replace_blank && !recover_after_crash &&
++      !window->GetProfile()->IsOffTheRecord() && !entries[selected].navigations.empty();
++  int before_active = 0;
++  for (int step = 0; step < count; ++step) {
++    int i = step;
++    if (active_first && step <= selected)
++      i = step == 0 ? selected : step - 1;
++    const auto& entry = entries[i];
++    const int index = active_first && i < selected ? before_active++ : tabs->count();
 +    content::WebContents* tab;
-+    if (data.navigations.empty()) {
-+      AddTabAt(window.get(), GURL("about:blank#newtab"), index, false);
-+      tab = tabs->GetWebContentsAt(index);
++    if (entry.navigations.empty()) {
++      tab = AddAndReturnTabAt(window.get(), GURL("about:blank#newtab"), index,
++                              false, std::nullopt, entry.pinned);
 +    } else {
-+      tab = AddRestoredTab(window.get(), data.navigations, index,
-+          data.normalized_navigation_index(), data.extension_app_id, std::nullopt,
-+          false, data.pinned, {}, {}, nullptr, data.user_agent_override,
-+          data.extra_data, false, std::nullopt);
++      const int current = std::clamp(entry.current_navigation_index, 0,
++                                     static_cast<int>(entry.navigations.size()) - 1);
++      tab = AddRestoredTab(window.get(), entry.navigations, index, current,
++                           {}, std::nullopt, false, entry.pinned, {}, {}, nullptr,
++                           {}, {}, false, std::nullopt);
 +    }
 +    if (!tab) return false;
-+    if (auto token = base::Token::FromString(entry->preview_id); token && !token->is_zero()) {
++    if (auto token = base::Token::FromString(entry.preview_id); token && !token->is_zero()) {
 +      auto* restored_tab = tabs::TabInterface::GetFromContents(tab);
 +      auto* id = PhonePreviewId::Get(restored_tab);
 +      id->token = *token;
 +      id->restore_key = PhonePreviewKey(restored_tab);
 +    }
-+    restored.push_back(tab);
-+    if (!entry->group.empty() && !entry->tab.pinned) titles[entry->group] = entry->title;
++    restored[i] = tab;
++    if (active_first && i == selected) {
++      // Restore the preview identity before activation publishes navigation.
++      before_active = tabs->GetIndexOfWebContents(tab);
++      tabs->ActivateTabAt(before_active);
++    }
++    if (!entry.group.empty() && !entry.pinned) titles[entry.group] = entry.title;
 +  }
 +  // Select the saved tab before removing the placeholder. Otherwise closing
 +  // the active placeholder first can start loading an unrelated background tab.
@@ -3587,12 +3649,16 @@
 +          content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, {});
 +    }
 +  } else if (replace_blank) {
-+    tabs->ActivateTabAt(tabs->GetIndexOfWebContents(restored[selected]));
++    if (tabs->GetActiveWebContents() != restored[selected])
++      tabs->ActivateTabAt(tabs->GetIndexOfWebContents(restored[selected]));
 +    CloseWebContents(window.get(), startup, false);
 +    restored[selected]->GetController().LoadIfNecessary();
 +  }
-+  for (int i = 0; i < count; ++i)
-+    if (titles.contains(entries[i]->group)) groups[entries[i]->group].push_back(tabs->GetIndexOfWebContents(restored[i]));
++  for (int i = 0; i < count; ++i) {
++    const auto& group = entries[i].group;
++    if (titles.contains(group))
++      groups[group].push_back(tabs->GetIndexOfWebContents(restored[i]));
++  }
 +  for (const auto& [key, indices] : groups) {
 +    auto token = base::Token::FromString(key);
 +    if (!token || token->is_zero()) continue;
@@ -3647,7 +3713,13 @@
 +  }
 +
 +  void OnTabStripModelChanged(TabStripModel*, const TabStripModelChange&,
-+                              const TabStripSelectionChange&) override { ScheduleSave(); }
++                              const TabStripSelectionChange& selection) override {
++    // As on Android, a startup preview is for the first activation only.
++    // A discarded tab keeps its identity and gets a fresh restore key.
++    if (selection.old_contents && selection.old_tab != selection.new_tab)
++      PhoneRestorePreviewKey(selection.old_contents, true);
++    ScheduleSave();
++  }
 +  void OnTabChangedAt(tabs::TabInterface*, TabChangeType change) override {
 +    if (change == TabChangeType::kAll)
 +      ScheduleSave();
@@ -3716,6 +3788,10 @@
 +      }, browser->GetWeakPtr(), account, error));
 +}
 +
++// UI thread only. Activation can reenter PublishPhoneTabs via UpdateToolbar.
++// The enclosing restore or select publishes the completed model.
++int g_deferred_phone_widget = 0;
++
 +void MaybeResumePhoneWindow(BrowserWindowInterface* browser,
 +                            int preferred_handle,
 +                            bool recover_after_crash) {
@@ -3731,9 +3807,13 @@
 +        return state;
 +      }, PhoneSessionFile(profile)), base::BindOnce([](base::WeakPtr<BrowserWindowInterface> window,
 +            int preferred, bool recover, std::string bytes) {
-+        if (!window) return;
-+        if (!bytes.empty() && !RestorePhoneTabs(window, bytes, preferred, recover))
-+          LOG(WARNING) << "Could not restore the regular phone tab session";
++        if (!window || window->IsDeleteScheduled()) return;
++        if (!bytes.empty()) {
++          base::AutoReset<int> restoring(&g_deferred_phone_widget, PhoneWidget(window.get()));
++          if (!RestorePhoneTabs(window, bytes, preferred, recover))
++            LOG(WARNING) << "Could not restore the regular phone tab session";
++        }
++        if (!window || window->IsDeleteScheduled()) return;
 +        window->GetProfile()->SetUserData(&kPhoneRegularModelReady, std::make_unique<PhoneRegularSession>(window.get()));
 +        PublishPhoneTabs(window.get());
 +      }, browser->GetWeakPtr(), preferred_handle, recover_after_crash));
@@ -3904,17 +3984,17 @@
 +
 +base::ListValue PhoneTabCards(TabStripModel* tabs) {
 +  base::ListValue entries;
-+  for (int index = 0; index < tabs->count(); ++index) {
-+    auto* contents = tabs->GetWebContentsAt(index);
++  for (auto* item : *tabs) {
++    auto* contents = item->GetContents();
 +    if (IsEmptyPhoneHubSlot(contents) || PendingPhoneClose(contents))
 +      continue;
 +    base::DictValue tab;
-+    tab.Set("id", static_cast<int>(tabs->GetTabAtIndex(index)->GetHandle().raw_value()));
-+    tab.Set("previewKey", PhonePreviewKey(tabs->GetTabAtIndex(index)));
++    tab.Set("id", static_cast<int>(item->GetHandle().raw_value()));
++    tab.Set("previewKey", PhonePreviewKey(item));
 +    const auto* page = GetPhoneNativePage(contents->GetVisibleURL());
 +    tab.Set("title", page ? page->title : base::UTF16ToUTF8(contents->GetTitle()));
 +    if (tabs->SupportsTabGroups()) {
-+      if (auto group = tabs->GetTabGroupForTab(index)) {
++      if (auto group = item->GetGroup()) {
 +        tab.Set("group", group->ToString());
 +        tab.Set("groupName", base::UTF16ToUTF8(tabs->group_model()->GetTabGroup(*group)->visual_data()->title()));
 +      }
@@ -5454,18 +5534,26 @@
 +    int id;
 +    if (!base::StringToInt(value, &id))
 +      return;
-+    for (int index = 0; index < tabs->count(); ++index) {
-+      if (tabs->GetTabAtIndex(index)->GetHandle().raw_value() == id) {
-+        if (action == "select")
-+          tabs->ActivateTabAt(index);
-+        else {
-+          auto* closing = tabs->GetWebContentsAt(index);
-+          if (tabs->count() == 1)
-+            AddEmptyPhoneHubSlot(browser);
-+          CloseWebContents(browser, closing, true);
-+        }
++    int index = 0;
++    for (auto* tab : *tabs) {
++      if (tab->GetHandle().raw_value() == id) {
++        // A queued selection can arrive while the tab is retained for undo.
++        if (action == "select" && (PendingPhoneClose(tab->GetContents()) ||
++                                   IsEmptyPhoneHubSlot(tab->GetContents())))
++          return;
 +        break;
 +      }
++      ++index;
++    }
++    if (!tabs->ContainsIndex(index))
++      return;
++    if (action == "select") {
++      tabs->ActivateTabAt(index);
++    } else {
++      auto* closing = tabs->GetWebContentsAt(index);
++      if (tabs->count() == 1)
++        AddEmptyPhoneHubSlot(browser);
++      CloseWebContents(browser, closing, true);
 +    }
 +  }
 +}
@@ -5819,19 +5907,30 @@
 +    return;
 +  }
 +  PhoneDownloadsObserver::Attach(browser->GetProfile(), widget);
++  const int handle = static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value());
++  PhonePageColors::ObserveActive(active, widget, handle);
++  if (widget == g_deferred_phone_widget && !browser->GetProfile()->IsOffTheRecord())
++    return;
 +  auto entries = PhoneTabCards(tabs);
 +  base::DictValue state;
-+  PhonePageColors::ObserveActive(active, widget, static_cast<int>(
-+      tabs->GetTabAtIndex(tabs->active_index())->GetHandle().raw_value()));
 +  state.Set("pageColor", PhonePageBackground(active));
 +  SetPhoneNavigationState(active, state);
 +  // Do not display an old document under the origin of a new pending URL.
 +  if (active->GetVisibleURL().EqualsIgnoringRef(active->GetLastCommittedURL()))
 +    state.Set("pdfPreview", phone_pdf::State(active));
 +  state.Set("privateProfile", browser->GetProfile()->IsOffTheRecord());
-+  state.Set("regularModelReady", browser->GetProfile()->GetUserData(&kPhoneRegularModelReady) != nullptr);
++  const bool regular_ready = browser->GetProfile()->GetUserData(&kPhoneRegularModelReady) != nullptr;
++  state.Set("regularModelReady", regular_ready);
++  // Start the same asynchronous read before the first ArkUI round trip.
++  // resumeRegular remains the fallback. Both paths share the profile guard.
++  if (!regular_ready && !browser->GetProfile()->IsOffTheRecord() &&
++      browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !browser->IsDeleteScheduled() && ohos::adapter::TakePhoneRestoreRequest(widget) &&
++      tabs->count() == 1 && (active->GetVisibleURL().is_empty() ||
++          active->GetVisibleURL() == GURL("about:blank") || PhoneStartPage(active->GetVisibleURL()))) {
++    MaybeResumePhoneWindow(browser, -1, /*recover_after_crash=*/false);
++  }
 +  int visible_active = -1;
-+  const int handle = static_cast<int>(tabs->GetTabAtIndex(tabs->active_index())->GetHandle().raw_value());
 +  for (size_t i = 0; i < entries.size(); ++i) {
 +    if (entries[i].GetDict().FindInt("id") == handle) {
 +      visible_active = static_cast<int>(i);
@@ -5839,9 +5938,9 @@
 +    }
 +  }
 +  base::ListValue pending_previews;
-+  for (int i = 0; i < tabs->count(); ++i) {
-+    if (PendingPhoneClose(tabs->GetWebContentsAt(i)))
-+      pending_previews.Append(PhonePreviewKey(tabs->GetTabAtIndex(i)));
++  for (auto* tab : *tabs) {
++    if (PendingPhoneClose(tab->GetContents()))
++      pending_previews.Append(PhonePreviewKey(tab));
 +  }
 +  state.Set("pendingPreviews", std::move(pending_previews));
 +  state.Set("emptyOverview", entries.empty() && IsEmptyPhoneHubSlot(active));
@@ -5856,7 +5955,7 @@
  // static
  ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
    static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +5633,37 @@
+@@ -103,12 +5714,49 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -5878,9 +5977,21 @@
 +          if (PhoneWidget(item) != widget)
 +            return true;
 +          const auto action = param.user_data.substr(split + 1);
++          if (action == "select" && !item->GetProfile()->IsOffTheRecord() &&
++              !phone_vault::IsVaultProcess()) {
++            const auto window = item->GetWeakPtr();
++            {
++              base::AutoReset<int> defer(&g_deferred_phone_widget, widget);
++              RunPhoneAction(item, action, param.url);
++            }
++            // An unchanged or stale selection has no toolbar callback.
++            if (window && !window->IsDeleteScheduled() && PhoneWidget(window.get()) == widget)
++              PublishPhoneTabs(window.get());
++            return false;
++          }
 +          RunPhoneAction(item, action, param.url);
-+          // Restore publishes the completed model. Startup queries have their own replies.
-+          if (action != "resumeRegular" && action != "themeInitColorScheme" &&
++          // Restore publishes the completed model. Preview and startup queries reply separately.
++          if (action != "resumeRegular" && action != "overview" && action != "themeInitColorScheme" &&
 +              !(action == "siteSettings" && param.url.empty()) &&
 +              action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
 +              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
@@ -15252,3 +15363,521 @@
    std::string extension_id;
    if (response_head->mime_type == pdf::kPDFMimeType) {
      // A generic MIME handler extension called
+--- a/extensions/browser/api/cookies/cookies_api.cc
++++ b/extensions/browser/api/cookies/cookies_api.cc
+@@ -436,7 +436,7 @@
+   DCHECK(url_.is_empty() || url_.is_valid());
+   if (url_.is_empty()) {
+     cookies_helpers::GetAllCookiesFromManager(
+-        cookie_manager,
++        cookie_manager, parsed_args_->details.domain,
+         base::BindOnce(&CookiesGetAllFunction::GetAllCookiesCallback, this));
+   } else {
+     cookies_helpers::GetCookieListFromManager(
+--- a/extensions/browser/api/cookies/cookies_helpers.cc
++++ b/extensions/browser/api/cookies/cookies_helpers.cc
+@@ -9,6 +9,7 @@
+ #include <stddef.h>
+
+ #include <limits>
++#include <optional>
+ #include <utility>
+ #include <vector>
+
+@@ -186,9 +187,15 @@
+
+ void GetAllCookiesFromManager(
+     network::mojom::CookieManager* manager,
++    const std::optional<std::string>& domain,
+     network::mojom::CookieManager::GetAllCookiesCallback callback) {
+-  manager->GetAllCookies(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+-      std::move(callback), net::CookieList()));
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), net::CookieList());
++  if (domain && !domain->empty()) {
++    manager->GetCookieCandidatesForDomain(*domain, std::move(reply));
++  } else {
++    manager->GetAllCookies(std::move(reply));
++  }
+ }
+
+ GURL GetURLFromCanonicalCookie(const net::CanonicalCookie& cookie) {
+--- a/extensions/browser/api/cookies/cookies_helpers.h
++++ b/extensions/browser/api/cookies/cookies_helpers.h
+@@ -11,6 +11,7 @@
+ #define EXTENSIONS_BROWSER_API_COOKIES_COOKIES_HELPERS_H_
+
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+
+@@ -67,9 +68,11 @@
+     const net::CookiePartitionKeyCollection& partition_key_collection,
+     network::mojom::CookieManager::GetCookieListCallback callback);
+
+-// Dispatch a request to the CookieManager for all cookies.
++// Request enumeration candidates. Domain matching and host permissions
++// are still checked when building the extension response.
+ void GetAllCookiesFromManager(
+     network::mojom::CookieManager* manager,
++    const std::optional<std::string>& domain,
+     network::mojom::CookieManager::GetAllCookiesCallback callback);
+
+ // Constructs a URL from a cookie's information for use in checking
+--- a/net/base/lookup_string_in_fixed_set.cc
++++ b/net/base/lookup_string_in_fixed_set.cc
+@@ -372,6 +372,18 @@
+   return result;
+ }
+
++bool HasSubdomainInReversedSet(base::span<const uint8_t> graph,
++                               std::string_view host) {
++  FixedSetIncrementalLookup lookup(graph);
++  while (!host.empty()) {
++    if (!lookup.Advance(host.back())) {
++      return false;
++    }
++    host.remove_suffix(1);
++  }
++  return lookup.Advance('.');
++}
++
+ std::vector<std::string> EnumerateDafsaLanguageForTesting(
+     base::span<const uint8_t> graph) {
+   FixedSetIncrementalLookup query(graph);
+--- a/net/base/lookup_string_in_fixed_set.h
++++ b/net/base/lookup_string_in_fixed_set.h
+@@ -48,6 +48,17 @@
+     bool include_private,
+     std::string_view host);
+
++// Returns whether any entry in this reversed domain graph ends in
++// "." + host. Matches both public and private rules.
++bool HasSubdomainInReversedSet(base::span<const uint8_t> graph,
++                               std::string_view host);
++
++namespace registry_controlled_domains {
++// Returns whether a strict subdomain of this canonical host has a public
++// or private suffix rule. The host must have no leading or trailing dots.
++NET_EXPORT bool HasSubdomainRegistryRule(std::string_view canon_host);
++}  // namespace registry_controlled_domains
++
+ // Builds a vector of every string in the language of the DAFSA.
+ NET_EXPORT_PRIVATE std::vector<std::string> EnumerateDafsaLanguageForTesting(
+     base::span<const uint8_t> graph);
+--- a/net/base/registry_controlled_domains/registry_controlled_domain.cc
++++ b/net/base/registry_controlled_domains/registry_controlled_domain.cc
+@@ -585,6 +585,10 @@
+   return rcd.has_value() && !rcd->empty();
+ }
+
++bool HasSubdomainRegistryRule(std::string_view canon_host) {
++  return HasSubdomainInReversedSet(g_graph, canon_host);
++}
++
+ bool HostIsRegistryIdentifier(std::string_view canon_host,
+                               PrivateRegistryFilter private_filter) {
+   // The input is expected to be a valid, canonicalized hostname (not an IP
+--- a/net/cookies/cookie_monster.cc
++++ b/net/cookies/cookie_monster.cc
+@@ -84,6 +84,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "net/base/features.h"
+ #include "net/base/isolation_info.h"
++#include "net/base/lookup_string_in_fixed_set.h"
+ #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+ #include "net/base/schemeful_site.h"
+ #include "net/base/url_util.h"
+@@ -598,6 +599,36 @@
+       std::move(callback)));
+ }
+
++void CookieMonster::GetAllCookiesForDomainAsync(
++    const std::string& domain,
++    GetAllCookiesCallback callback) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  std::string_view host(domain);
++  if (host.starts_with('.')) {
++    host.remove_prefix(1);
++  }
++  // A filter includes all subdomains. A more specific suffix rule could
++  // put some of them in a different key, even for a registrable host.
++  url::CanonHostInfo info;
++  if (!IsCanonicalizedHostCompliant(host) || host.ends_with('.') ||
++      CanonicalizeHost(host, &info) != host || info.IsIPAddress() ||
++      registry_controlled_domains::HasSubdomainRegistryRule(host)) {
++    GetAllCookiesAsync(std::move(callback));
++    return;
++  }
++  std::string key = registry_controlled_domains::GetDomainAndRegistry(
++      host, registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
++  if (key.empty()) {
++    GetAllCookiesAsync(std::move(callback));
++    return;
++  }
++  DoCookieCallbackForHostOrDomain(
++      base::BindOnce(&CookieMonster::GetAllCookiesForKey,
++                     base::Unretained(this), std::move(key),
++                     std::move(callback)),
++      host);
++}
++
+ void CookieMonster::GetAllCookiesWithAccessSemanticsAsync(
+     GetAllCookiesWithAccessSemanticsCallback callback) {
+   DoCookieCallback(base::BindOnce(
+@@ -782,6 +813,31 @@
+   MaybeRunCookieCallback(std::move(callback), cookie_list);
+ }
+
++void CookieMonster::GetAllCookiesForKey(const std::string& key,
++                                        GetAllCookiesCallback callback) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  // Management reads include every path and partition and never update
++  // access times. Collect survivors using the usual expiry handling.
++  const Time now = Time::Now();
++  CookieItVector entries;
++  GarbageCollectExpired(now, cookies_.equal_range(key), &entries);
++  for (auto it = partitioned_cookies_.begin();
++       it != partitioned_cookies_.end();) {
++    // Expiry may remove the entire partition.
++    auto current = it++;
++    GarbageCollectExpiredPartitionedCookies(
++        now, current, current->second->equal_range(key), &entries);
++  }
++  std::ranges::sort(entries, CookieSorter,
++                    [](const auto& it) { return it->second.get(); });
++  CookieList cookies;
++  cookies.reserve(entries.size());
++  for (const auto& it : entries) {
++    cookies.push_back(*it->second);
++  }
++  MaybeRunCookieCallback(std::move(callback), cookies);
++}
++
+ void CookieMonster::AttachAccessSemanticsListForCookieList(
+     GetAllCookiesWithAccessSemanticsCallback callback,
+     const CookieList& cookie_list) {
+@@ -2935,6 +2991,13 @@
+   std::move(callback).Run();
+ }
+
++void CookieMonster::PrioritizeStartupRead(const GURL& url) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (store_ && !finished_fetching_all_cookies_) {
++    store_->PrioritizeStartupRead(GetKey(url.host()));
++  }
++}
++
+ void CookieMonster::OnPreconnect(const GURL& url) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   constexpr std::string_view kCookieOnPreconnectLoadCookie =
+--- a/net/cookies/cookie_monster.h
++++ b/net/cookies/cookie_monster.h
+@@ -229,6 +229,8 @@
+                                      const CookiePartitionKeyCollection& s,
+                                      GetCookieListCallback callback) override;
+   void GetAllCookiesAsync(GetAllCookiesCallback callback) override;
++  void GetAllCookiesForDomainAsync(const std::string& domain,
++                                   GetAllCookiesCallback callback) override;
+   void GetAllCookiesWithAccessSemanticsAsync(
+       GetAllCookiesWithAccessSemanticsCallback callback) override;
+   void DeleteCanonicalCookieAsync(const CanonicalCookie& cookie,
+@@ -251,6 +253,7 @@
+       const CookiePartitionKey& partition_key) const override;
+
+   void OnPreconnect(const GURL& url) override;
++  void PrioritizeStartupRead(const GURL& url) override;
+
+   // Enables writing session cookies into the cookie database. If this this
+   // method is called, it must be called before first use of the instance
+@@ -473,6 +476,8 @@
+   void SetUnsafeCanonicalCookieForTest(std::unique_ptr<CanonicalCookie> cc,
+                                        SetCookiesCallback callback);
+
++  void GetAllCookiesForKey(const std::string& key,
++                           GetAllCookiesCallback callback);
+   void GetAllCookies(GetAllCookiesCallback callback);
+
+   void AttachAccessSemanticsListForCookieList(
+@@ -972,6 +977,9 @@
+   // NULL.
+   virtual void Flush(base::OnceClosure callback) = 0;
+
++  // A scheduling hint only. Never initiate a new load.
++  virtual void PrioritizeStartupRead(const std::string& key) {}
++
+  protected:
+   PersistentCookieStore() = default;
+   virtual ~PersistentCookieStore() = default;
+--- a/net/cookies/cookie_store.cc
++++ b/net/cookies/cookie_store.cc
+@@ -51,4 +51,9 @@
+
+ void CookieStore::OnPreconnect(const GURL& url) {}
+
++void CookieStore::GetAllCookiesForDomainAsync(const std::string& domain,
++                                              GetAllCookiesCallback callback) {
++  GetAllCookiesAsync(std::move(callback));
++}
++
+ }  // namespace net
+--- a/net/cookies/cookie_store.h
++++ b/net/cookies/cookie_store.h
+@@ -187,6 +187,14 @@
+   // pre-loading of the cookies for it.
+   virtual void OnPreconnect(const GURL& url);
+
++  // Prefer an existing read while the store is starting up.
++  virtual void PrioritizeStartupRead(const GURL& url) {}
++
++  // Like GetAllCookiesAsync, but may omit cookies outside the domain and
++  // its subdomains. Callers must still filter the result and check access.
++  virtual void GetAllCookiesForDomainAsync(const std::string& domain,
++                                           GetAllCookiesCallback callback);
++
+  private:
+   // Used to determine whether a particular cookie should be subject to legacy
+   // or non-legacy access semantics.
+--- a/net/extras/sqlite/sqlite_persistent_cookie_store.cc
++++ b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
+@@ -4,6 +4,7 @@
+
+ #include "net/extras/sqlite/sqlite_persistent_cookie_store.h"
+
++#include <algorithm>
+ #include <iterator>
+ #include <map>
+ #include <memory>
+@@ -377,6 +378,12 @@
+   void LoadCookiesForKey(base::optional_ref<const std::string> key,
+                          LoadedCallback loaded_callback);
+
++  void PrioritizeStartupRead(const std::string& key) {
++    if (crypto_ && !startup_dispatched_ && !key.empty()) {
++      startup_key_ = key;
++    }
++  }
++
+   struct NonCanonicalCookieDeleteInfo {
+     std::string name;
+     std::string host_key;
+@@ -454,6 +461,17 @@
+   void NotifyLoadCompleteInForeground(LoadedCallback loaded_callback,
+                                       bool load_success);
+
++  // Accessed only on the load caller sequence. This short-lived batch only
++  // includes loads arriving while the first Init() is still in flight.
++  struct PendingRead {
++    std::optional<std::string> key;
++    LoadedCallback callback;
++  };
++  bool startup_dispatched_ = false;
++  std::optional<std::string> startup_key_;
++  std::list<PendingRead> startup_reads_;
++  void DispatchStartupRead();
++
+   // Called from Load when crypto gets obtained.
+   void CryptoHasInitFromLoad(base::optional_ref<const std::string> key,
+                              LoadedCallback loaded_callback);
+@@ -743,6 +761,11 @@
+     LoadedCallback loaded_callback) {
+   TRACE_EVENT("net", "SQLitePersistentCookieStore::Backend::LoadCookiesForKey",
+               perfetto::Flow::FromPointer(this));
++  if (crypto_ && !startup_dispatched_) {
++    startup_reads_.push_back({key.CopyAsOptional(), std::move(loaded_callback)});
++    crypto_->Init(base::BindOnce(&Backend::DispatchStartupRead, this));
++    return;
++  }
+   if (crypto_) {
+     crypto_->Init(base::BindOnce(&Backend::CryptoHasInitFromLoad, this,
+                                  key.CopyAsOptional(),
+@@ -752,6 +775,24 @@
+   }
+ }
+
++void SQLitePersistentCookieStore::Backend::DispatchStartupRead() {
++  startup_dispatched_ = true;
++  // Promote one existing per-key DB load. CookieMonster still owns per-key
++  // FIFO and all ordering constraints on global operations.
++  // Leave every other Init callback and all subsequent reads in place.
++  auto next = startup_reads_.begin();
++  if (startup_key_) {
++    auto target = std::ranges::find(startup_reads_, startup_key_,
++                                    &PendingRead::key);
++    if (target != startup_reads_.end()) {
++      next = target;
++    }
++    startup_key_.reset();
++  }
++  CryptoHasInitFromLoad(next->key, std::move(next->callback));
++  startup_reads_.erase(next);
++}
++
+ void SQLitePersistentCookieStore::Backend::CryptoHasInitFromLoad(
+     base::optional_ref<const std::string> key,
+     LoadedCallback loaded_callback) {
+@@ -773,7 +814,12 @@
+
+   if (InitializeDatabase()) {
+     if (!key.has_value()) {
+-      ChainLoadCookies(std::move(loaded_callback));
++      // On phones each encrypted row requires synchronous HUKS IPC. Queue
++      // the first batch like all subsequent batches, so site-specific reads
++      // already pending on this sequence can run before the bulk scan.
++      PostBackgroundTask(
++          FROM_HERE, base::BindOnce(&Backend::ChainLoadCookies, this,
++                                    std::move(loaded_callback)));
+       RecordLoadAndNotifyInBackgroundMetrics(timer.Elapsed());
+       return;
+     }
+@@ -1579,6 +1625,10 @@
+                                 this, std::move(loaded_callback)));
+ }
+
++void SQLitePersistentCookieStore::PrioritizeStartupRead(const std::string& key) {
++  backend_->PrioritizeStartupRead(key);
++}
++
+ void SQLitePersistentCookieStore::LoadCookiesForKey(
+     const std::string& key,
+     LoadedCallback loaded_callback) {
+--- a/net/extras/sqlite/sqlite_persistent_cookie_store.h
++++ b/net/extras/sqlite/sqlite_persistent_cookie_store.h
+@@ -64,6 +64,8 @@
+   // Deletes the cookies whose origins match those given in |cookies|.
+   void DeleteAllInList(const std::list<CookieOrigin>& cookies);
+
++  void PrioritizeStartupRead(const std::string& key) override;
++
+   // CookieMonster::PersistentCookieStore:
+   void Load(LoadedCallback loaded_callback,
+             const NetLogWithSource& net_log) override;
+--- a/net/url_request/url_request_http_job.cc
++++ b/net/url_request/url_request_http_job.cc
+@@ -793,6 +793,15 @@
+
+   CookieOptions options = CreateCookieOptions(same_site_context);
+
++  // Restore and history GETs skip validation. The hint only changes the
++  // order of pending database reads, never which cookies are requested.
++  if (request_->priority() == HIGHEST &&
++      request_->isolation_info().IsOutermostMainFrameRequest() &&
++      (request_->load_flags() & LOAD_SKIP_CACHE_VALIDATION) &&
++      !(request_->load_flags() & (LOAD_PREFETCH | LOAD_ONLY_FROM_CACHE)) &&
++      request_->method() == "GET" && request_->url().SchemeIsHTTPOrHTTPS()) {
++    cookie_store->PrioritizeStartupRead(request_->url());
++  }
+   cookie_store->GetCookieListWithOptionsAsync(
+       request_->url(), options,
+       CookiePartitionKeyCollection(request_->cookie_partition_key()),
+--- a/services/network/cookie_manager.cc
++++ b/services/network/cookie_manager.cc
+@@ -105,6 +105,12 @@
+   cookie_store_->GetAllCookiesAsync(std::move(callback));
+ }
+
++void CookieManager::GetCookieCandidatesForDomain(
++    const std::string& domain,
++    GetCookieCandidatesForDomainCallback callback) {
++  cookie_store_->GetAllCookiesForDomainAsync(domain, std::move(callback));
++}
++
+ void CookieManager::GetAllCookiesWithAccessSemantics(
+     GetAllCookiesWithAccessSemanticsCallback callback) {
+   cookie_store_->GetAllCookiesWithAccessSemanticsAsync(std::move(callback));
+--- a/services/network/cookie_manager.h
++++ b/services/network/cookie_manager.h
+@@ -65,6 +65,9 @@
+
+   // mojom::CookieManager
+   void GetAllCookies(GetAllCookiesCallback callback) override;
++  void GetCookieCandidatesForDomain(
++      const std::string& domain,
++      GetCookieCandidatesForDomainCallback callback) override;
+   void GetAllCookiesWithAccessSemantics(
+       GetAllCookiesWithAccessSemanticsCallback callback) override;
+   void GetCookieList(
+--- a/services/network/public/mojom/cookie_manager.mojom
++++ b/services/network/public/mojom/cookie_manager.mojom
+@@ -534,4 +534,9 @@
+   // This delay occurs before every commit and blocks the background task
+   // runner.
+   SetPreCommitCallbackDelayForTesting(mojo_base.mojom.TimeDelta delay);
++
++  // Browser-only enumeration, like GetAllCookies. A store may omit cookies
++  // outside the domain and its subdomains. Callers must apply their own
++  // domain, partition and permission checks to the returned candidates.
++  GetCookieCandidatesForDomain(string domain) => (array<CanonicalCookie> cookies);
+ };
+--- a/services/network/session_cleanup_cookie_store.h
++++ b/services/network/session_cleanup_cookie_store.h
+@@ -43,6 +43,10 @@
+   SessionCleanupCookieStore& operator=(const SessionCleanupCookieStore&) =
+       delete;
+
++  void PrioritizeStartupRead(const std::string& key) override {
++    persistent_store_->PrioritizeStartupRead(key);
++  }
++
+   // net::CookieMonster::PersistentCookieStore:
+   void Load(LoadedCallback loaded_callback,
+             const net::NetLogWithSource& net_log) override;
+--- a/services/network/test/test_cookie_manager.h
++++ b/services/network/test/test_cookie_manager.h
+@@ -6,6 +6,7 @@
+ #define SERVICES_NETWORK_TEST_TEST_COOKIE_MANAGER_H_
+
+ #include <string>
++#include <utility>
+ #include <vector>
+
+ #include "base/functional/callback_forward.h"
+@@ -28,6 +29,11 @@
+                           const net::CookieOptions& cookie_options,
+                           SetCanonicalCookieCallback callback) override;
+   void GetAllCookies(GetAllCookiesCallback callback) override {}
++  void GetCookieCandidatesForDomain(
++      const std::string& domain,
++      GetCookieCandidatesForDomainCallback callback) override {
++    GetAllCookies(std::move(callback));
++  }
+   void GetAllCookiesWithAccessSemantics(
+       GetAllCookiesWithAccessSemanticsCallback callback) override {}
+   void GetCookieList(
+--- a/components/os_crypt/sync/os_crypt_ohos.cc
++++ b/components/os_crypt/sync/os_crypt_ohos.cc
+@@ -94,9 +94,23 @@
+   return true;
+ }
+
++namespace {
++
++// A bulk reader can release and reacquire the HUKS lock before a waiting
++// thread wakes. Let one waiter reserve the next turn while the current
++// operation is in progress. Never hold the admission lock during HUKS IPC.
++base::Lock& HuksAdmissionLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++}  // namespace
++
+ bool OSCryptImpl::EncryptString(const std::string& plaintext,
+                                 std::string* ciphertext) {
++  base::ReleasableAutoLock admission(&HuksAdmissionLock());
+   base::AutoLock auto_lock(OSCryptImpl::GetLock());
++  admission.Release();
+   CHECK(ciphertext);
+   if (plaintext.empty()) {
+     ciphertext->clear();
+@@ -109,7 +123,9 @@
+
+ bool OSCryptImpl::DecryptString(const std::string& ciphertext,
+                                 std::string* plaintext) {
++  base::ReleasableAutoLock admission(&HuksAdmissionLock());
+   base::AutoLock auto_lock(OSCryptImpl::GetLock());
++  admission.Release();
+   CHECK(plaintext);
+   if (ciphertext.empty()) {
+     plaintext->clear();

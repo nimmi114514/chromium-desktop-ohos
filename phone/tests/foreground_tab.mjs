@@ -7,12 +7,13 @@ import { runInNewContext } from 'node:vm';
 const read = file => readFileSync(new URL('../ets/' + file + '.ets', import.meta.url), 'utf8');
 const motion = read('PhoneMotion');
 const browser = read('PhoneBrowser');
-const methods = ['selectNewTab', 'runShortcut'].map(name => {
+function browserMethod(name) {
   const start = browser.indexOf('  private ' + name + '(');
   const end = browser.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start);
   return browser.slice(start, end + 4);
-});
+}
+const methods = ['selectNewTab', 'runShortcut'].map(browserMethod);
 const Browser = runInNewContext(stripTypeScriptTypes('(class Browser {\n' + methods.join('\n') + '\n})'));
 const start = motion.indexOf('export struct PhoneForegroundTab');
 const component = motion.slice(start, motion.indexOf('\n  build()', start))
@@ -106,4 +107,251 @@ test('leaving the page during expansion cancels both handoff paths', () => {
   expire();
   animations[0].onFinish();
   assert.deepEqual(selections, []);
+});
+
+const hubMethods = ['animateTab', 'resetTabMotion', 'presentRegular'].map(browserMethod).join('\n');
+
+test('grid selection skips refreshing the outgoing regular page, but restores a changed model', () => {
+  const methods = ['hubCommand', 'changeModel'].map(browserMethod).join('\n');
+  const Grid = runInNewContext(stripTypeScriptTypes('(class Grid { ' + methods + ' })'));
+  for (const privateMode of [false, true]) {
+    const events = [];
+    const view = Object.assign(new Grid(), {
+      privateMode, hubPrivate:false, tabSheet:true, regularState:{}, visitedManagers:new Set(),
+      expandTab() { this.hubFlying = true; }, resetToolbarSwipe() {}, resetImagePreview() {},
+      leavePageFullscreen() { return false; }, clearPrivateSelection() {}, dismissSiteDialogs() {},
+      stopEditing() {}, updateWebPull() {}, dismissPageAction() {}, stopPrivateFill() {}, syncBarColors() {},
+      ensureThemeColors() {}, requestProviderLogo() {}, presentRegular() { events.push('present'); },
+      send(cmd, id) { events.push(cmd + (id ?? '')); }
+    });
+    view.hubCommand({command:'select', ids:[7]});
+    assert.equal(view.privateMode, false);
+    assert.equal(view.tabSheet, false);
+    assert.deepEqual(events, privateMode ? ['present', 'select7'] : ['select7']);
+  }
+});
+
+function hubScene(entering = false, overrides = {}, withTile = true) {
+  const page = {x:0, y:80, width:360, height:640, bottomControls:0};
+  const tile = {x:12, y:90, width:160, height:200};
+  const frames = [], animations = [], timers = [];
+  const Hub = runInNewContext(stripTypeScriptTypes('(class Hub {\n' + hubMethods + '\n})'), {
+    PhoneMotionFrame:class { constructor(fn) { this.run = fn; } },
+    settingsPageSpring:spring,
+    sameTabBounds:(a, b) => a === b,
+    setTimeout(fn, ms) { return timers.push({fn, ms}); },
+    clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cancelled = true; }
+  });
+  let resets = 0;
+  const tab = Object.assign(new Hub(), {
+    activeId:7, hubRun:0, tabSheet:entering, largeScreen:false, hubPrivate:false, privateMode:false,
+    flightTab:{id:7, url:'https://example.test/'}, flightPreview:{source:'preview'},
+    regularTabs:[], visitedManagers:new Set(), isStart:() => false, nativeScene:() => '',
+    trackExternalFile() {}, dismissSiteDialogs() {}, updateWebPull() {}, endHomePull() {},
+    updateNavigation() {}, updateContinuation() {}, updateNativeTabs() {}, watchBookmark() {},
+    requestDiscover() {}, syncToolbarInset() {}, advanceImageFlight() {},
+    thumbnailBounds:() => tile,
+    resetTabMotion() { ++resets; Hub.prototype.resetTabMotion.call(this); },
+    getUIContext:() => ({
+      postFrameCallback(frame) { frames.push(frame); },
+      animateTo(options, apply) { animations.push(options); apply(); }
+    })
+  }, overrides);
+  tab.animateTab(entering, page, withTile ? tile : undefined);
+  assert.equal(tab.hubBounds, withTile ? (entering ? page : tile) : undefined);
+  frames.shift().run();
+  assert.equal(animations.length, 0);
+  assert.equal(timers.length, 0);
+  frames.shift().run();
+  if (animations.length) { assert.equal(animations[0].curve, spring); }
+  assert.equal(tab.hubBounds, withTile ? (entering ? tile : page) : undefined);
+  return {tab, page, tile, frames, animations, timers, resets:() => resets};
+}
+
+test('expanding an active tab drops the preview once at coverage or spring completion', () => {
+  for (const coverageFirst of [true, false]) {
+    const {tab, animations, timers, resets} = hubScene();
+    assert.deepEqual(timers.map(t => t.ms), [325]);
+    const finish = animations[0].onFinish;
+    const cover = timers[0].fn;
+    assert.equal(tab.hubFlying, true);
+    assert.equal(resets(), 0);
+    (coverageFirst ? cover : finish)();
+    assert.equal(resets(), 1);
+    assert.equal(tab.hubFlying, false);
+    assert.equal(tab.flightTab, undefined);
+    assert.equal(tab.flightPreview, undefined);
+    // Exercise even a timer callback that was already queued during cancellation.
+    (coverageFirst ? finish : cover)();
+    assert.equal(resets(), 1);
+  }
+});
+
+test('late coverage and completion cannot remove the next tab animation', () => {
+  const {tab, page, tile, frames, animations, timers, resets} = hubScene();
+  const stale = timers[0].fn;
+  // Repeat the same transition so checking just the tab ID cannot pass.
+  const next = tab.flightTab;
+  tab.animateTab(false, page, tile);
+  frames.shift().run();
+  frames.shift().run();
+  stale();
+  animations[0].onFinish();
+  assert.equal(tab.flightTab, next);
+  assert.equal(tab.hubFlying, true);
+  assert.equal(resets(), 0);
+  animations[1].onFinish();
+  assert.equal(resets(), 1);
+});
+
+test('entering the grid and switching private tabs retain the spring completion', () => {
+  for (const [entering, state] of [[true, {}], [false, {hubPrivate:true, privateMode:true}]]) {
+    const {tab, timers, animations, resets} = hubScene(entering, state);
+    assert.equal(timers.length, 0);
+    assert.equal(tab.hubFlying, true);
+    animations[0].onFinish();
+    assert.equal(tab.hubFlying, false);
+    assert.equal(resets(), entering ? 0 : 1);
+  }
+});
+
+test('a slide or fade without a flying tile keeps the grid opaque until the selection', () => {
+  for (const largeScreen of [true, false]) {
+    for (const delayed of [false, true]) {
+      const {tab, timers, animations, resets} =
+        hubScene(false, {largeScreen, activeId:delayed ? 3 : 7}, false);
+      const next = tab.hubSelection;
+      assert.equal(next.id, 7);
+      assert.equal(tab.flightTab, undefined);
+      if (delayed) {
+        assert.equal(tab.hubOpacity, 1);
+        assert.equal(animations.length, 0);
+        assert.deepEqual(timers.map(t => t.ms), [800]);
+        tab.presentRegular({tabs:[next], active:0});
+        tab.presentRegular({tabs:[next], active:0});
+        timers[0].fn();
+        assert.equal(resets(), 0);
+      }
+      assert.equal(animations.length, 1);
+      assert.equal(animations[0].curve, spring);
+      assert.equal(tab.hubOpacity, 0);
+      assert.equal(timers.at(-1).ms, largeScreen ? 300 : 325);
+      timers.at(-1).fn();
+      assert.equal(resets(), 1);
+      assert.equal(tab.hubSelection, undefined);
+      animations[0].onFinish();
+      assert.equal(resets(), 1);
+    }
+  }
+});
+
+test('an interrupted or timed out selection cannot restart the hidden grid', () => {
+  for (const interrupt of [false, true]) {
+    const {tab, timers, animations, resets} = hubScene(false, {activeId:3}, false);
+    const next = tab.hubSelection;
+    if (interrupt) { tab.resetTabMotion(); }
+    timers[0].fn();
+    assert.equal(resets(), 1);
+    assert.equal(tab.pendingHubPlay, undefined);
+    tab.presentRegular({tabs:[next], active:0});
+    assert.equal(animations.length, 0);
+  }
+});
+
+test('switching from private to a different regular tab keeps the regular tile', () => {
+  const {tab} = hubScene(false, {activeId:1});
+  const target = tab.hubSelection;
+  const previous = {id:3, url:'https://example.test/previous'};
+  tab.presentRegular({tabs:[previous, target], active:0}, true);
+  assert.equal(tab.activeId, 3);
+  assert.equal(tab.hubSelection, target);
+  tab.presentRegular({tabs:[previous, target], active:1});
+  assert.equal(tab.activeId, 7);
+  assert.equal(tab.hubSelection, target);
+});
+
+test('a stale grid bitmap cannot cover another tab or a redirected document', () => {
+  for (const change of ['closed', 'redirected', 'different key', 'superseded']) {
+    const {tab, timers, animations, resets} = hubScene(false, {activeId:3});
+    const selected = {...tab.flightTab};
+    const previous = {id:3, url:'https://example.test/previous'};
+    tab.presentRegular({tabs:[previous, selected], active:0});
+    assert.equal(resets(), 0);
+    if (change === 'redirected') { selected.url += 'redirect'; }
+    if (change === 'different key') { selected.previewKey = 'new'; }
+    if (change === 'superseded') { previous.id = 9; }
+    tab.presentRegular({tabs:change === 'closed' ? [previous] : [previous, selected], active:0});
+    assert.equal(resets(), 1);
+    assert.equal(tab.flightPreview, undefined);
+    timers[0].fn();
+    animations[0].onFinish();
+    assert.equal(resets(), 1);
+  }
+});
+
+test('spring completion and coverage share one deadline when selection never arrives', () => {
+  for (const coverageFirst of [true, false]) {
+    const {tab, timers, animations, resets} = hubScene();
+    tab.activeId = 8;
+    const finish = animations[0].onFinish;
+    const cover = timers[0].fn;
+    (coverageFirst ? cover : finish)();
+    (coverageFirst ? finish : cover)();
+    assert.equal(tab.hubFlying, true);
+    assert.equal(tab.flightTab.id, 7);
+    assert.equal(resets(), 0);
+    assert.deepEqual(timers.map(t => t.ms), [325, 800]);
+    timers[1].fn();
+    assert.equal(tab.hubFlying, false);
+    assert.equal(resets(), 1);
+  }
+});
+
+test('the second completion cannot bypass the selected viewport presentation', () => {
+  for (const coverageFirst of [true, false]) {
+    const {tab, timers, animations, frames, resets} = hubScene(false, {activeId:3});
+    const finish = animations[0].onFinish;
+    const cover = timers[0].fn;
+    (coverageFirst ? cover : finish)();
+    assert.equal(resets(), 0);
+    const selected = {tabs:[tab.flightTab], active:0};
+    tab.presentRegular(selected);
+    tab.presentRegular(selected);
+    assert.equal(frames.length, 1);
+    frames.shift().run();
+    (coverageFirst ? finish : cover)();
+    assert.equal(resets(), 0);
+    frames.shift().run();
+    assert.equal(resets(), 1);
+    timers[1].fn();
+    assert.equal(resets(), 1);
+  }
+});
+
+test('the grid deadline handles a lost frame but cannot remove a newer animation', () => {
+  const {tab, page, tile, timers, frames, resets} = hubScene(false, {activeId:3});
+  timers[0].fn();
+  const next = tab.flightTab;
+  tab.presentRegular({tabs:[next], active:0});
+  frames.shift().run();
+  timers[1].fn();
+  assert.equal(resets(), 1);
+  tab.flightTab = next;
+  tab.animateTab(false, page, tile);
+  frames.shift().run();
+  timers[1].fn();
+  assert.equal(tab.hubFlying, true);
+  assert.equal(resets(), 1);
+});
+
+test('a late grid frame cannot tear down a different tab or mode', () => {
+  for (const change of [{privateMode:true}, {tabSheet:true}, {activeId:9}, {hubRun:4}]) {
+    const {tab, timers, frames, resets} = hubScene(false, {activeId:3});
+    timers[0].fn();
+    tab.presentRegular({tabs:[tab.flightTab], active:0});
+    frames.shift().run();
+    Object.assign(tab, change);
+    frames.shift().run();
+    assert.equal(resets(), 0);
+  }
 });

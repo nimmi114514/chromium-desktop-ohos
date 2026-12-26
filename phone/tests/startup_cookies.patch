@@ -1,0 +1,423 @@
+--- a/net/base/registry_controlled_domains/registry_controlled_domain_unittest.cc
++++ b/net/base/registry_controlled_domains/registry_controlled_domain_unittest.cc
+@@ -13,6 +13,7 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/types/expected_macros.h"
++#include "net/base/lookup_string_in_fixed_set.h"
+ #include "net/base/registry_controlled_domains/effective_tld_names_unittest1-reversed-inc.cc"
+ #include "net/base/registry_controlled_domains/effective_tld_names_unittest2-reversed-inc.cc"
+ #include "net/base/registry_controlled_domains/effective_tld_names_unittest3-reversed-inc.cc"
+@@ -107,6 +108,23 @@
+
+   void TearDown() override { ResetFindDomainGraphForTesting(); }
+ };
++
++TEST_F(RegistryControlledDomainTest, StrictSubdomainRegistryRules) {
++  UseDomainData(test1::kDafsa);
++  // bar.baz.com exists under baz.com. Partial labels must not match.
++  EXPECT_TRUE(HasSubdomainRegistryRule("com"));
++  EXPECT_TRUE(HasSubdomainRegistryRule("baz.com"));
++  EXPECT_FALSE(HasSubdomainRegistryRule("az.com"));
++  EXPECT_FALSE(HasSubdomainRegistryRule("bar.baz.com"));
++  EXPECT_FALSE(HasSubdomainRegistryRule("shop.baz.com"));
++
++  // Include private suffixes, wildcard bases and exceptions.
++  EXPECT_TRUE(HasSubdomainRegistryRule("no"));
++  EXPECT_FALSE(HasSubdomainRegistryRule("priv.no"));
++  EXPECT_TRUE(HasSubdomainRegistryRule("bar.jp"));
++  EXPECT_FALSE(HasSubdomainRegistryRule("baz.bar.jp"));
++  EXPECT_TRUE(HasSubdomainRegistryRule("c"));
++}
+
+ TEST_F(RegistryControlledDomainTest, TestHostIsRegistryIdentifier) {
+   UseDomainData(test1::kDafsa);
+--- a/net/cookies/cookie_monster_unittest.cc
++++ b/net/cookies/cookie_monster_unittest.cc
+@@ -1267,6 +1267,110 @@
+   EXPECT_EQ("", TakeCommandSummary());
+ }
+
++TEST_F(DeferredCookieTaskTest, DomainReadIncludesPathsAndPartitions) {
++  const GURL url("https://sub.foo.com/");
++  const auto old = Time::Now() - base::Days(2);
++  DeclareLoadedCookie(url, "S=1; Path=/other; Secure; HttpOnly", old);
++  DeclareLoadedCookie(GURL("https://unrelated.test/"), "U=2; Path=/", old);
++  for (bool expired : {false, true}) {
++    auto partition = CookiePartitionKey::FromURLForTesting(
++        GURL(expired ? "https://expired.test/" : "https://top.test/"));
++    auto expiry = old + base::Days(expired ? 1 : 3);
++    loaded_cookies_.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
++        "P", "3", url.GetHost(), "/", old, expiry, old, old, true, false,
++        CookieSameSite::UNSPECIFIED, COOKIE_PRIORITY_DEFAULT,
++        CookieSourceType::kOther, partition));
++  }
++  GetAllCookiesCallback read;
++  CookieStore* store = cookie_monster_.get();
++  store->GetAllCookiesForDomainAsync(".foo.com", read.MakeCallback());
++  ExecuteLoads(CookieStoreCommand::LOAD_COOKIES_FOR_KEY);
++  ASSERT_TRUE(read.was_run());
++  EXPECT_THAT(read.cookies(), MatchesCookieLine("S=1; P=3"));
++  ASSERT_EQ(2u, read.cookies().size());
++  EXPECT_TRUE(read.cookies()[0].IsHttpOnly());
++  EXPECT_TRUE(read.cookies()[1].IsPartitioned());
++  EXPECT_EQ(old, read.cookies()[1].LastAccessDate());
++  ExecuteLoads(CookieStoreCommand::LOAD);
++}
++
++TEST_F(DeferredCookieTaskTest, DomainReadKeepsSameKeyWriteOrder) {
++  ResultSavingCookieCallback<CookieAccessResult> write;
++  GetAllCookiesCallback before, after;
++  cookie_monster_->GetAllCookiesForDomainAsync("foo.com",
++                                               before.MakeCallback());
++  cookie_monster_->SetCanonicalCookieAsync(
++      BuildCanonicalCookie(http_www_foo_.url(), "X=1; Path=/", Time::Now()),
++      http_www_foo_.url(), CookieOptions::MakeAllInclusive(),
++      write.MakeCallback(), std::nullopt);
++  cookie_monster_->GetAllCookiesForDomainAsync("www.foo.com",
++                                               after.MakeCallback());
++  ExecuteLoads(CookieStoreCommand::LOAD_COOKIES_FOR_KEY);
++  ASSERT_TRUE(before.was_run());
++  EXPECT_TRUE(before.cookies().empty());
++  ASSERT_TRUE(write.was_run());
++  ASSERT_TRUE(after.was_run());
++  EXPECT_THAT(after.cookies(), MatchesCookieLine("X=1"));
++  ExecuteLoads(CookieStoreCommand::LOAD);
++  EXPECT_EQ("LOAD; LOAD_FOR_KEY:foo.com; ", TakeCommandSummary());
++}
++
++TEST_F(DeferredCookieTaskTest, DomainReadDoesNotBlockUnrelatedWrite) {
++  GetAllCookiesCallback read;
++  ResultSavingCookieCallback<CookieAccessResult> write;
++  cookie_monster_->GetAllCookiesForDomainAsync("sub.other.test",
++                                               read.MakeCallback());
++  cookie_monster_->SetCanonicalCookieAsync(
++      BuildCanonicalCookie(http_www_foo_.url(), "X=1; Path=/", Time::Now()),
++      http_www_foo_.url(), CookieOptions::MakeAllInclusive(),
++      write.MakeCallback(), std::nullopt);
++  ASSERT_EQ(3u, persistent_store_->commands().size());
++  persistent_store_->TakeCallbackAt(2).Run({});
++  EXPECT_TRUE(write.was_run());
++  EXPECT_FALSE(read.was_run());
++  persistent_store_->TakeCallbackAt(1).Run({});
++  EXPECT_TRUE(read.was_run());
++  ExecuteLoads(CookieStoreCommand::LOAD);
++}
++
++TEST_F(DeferredCookieTaskTest, DomainReadRespectsPriorGlobalTask) {
++  GetAllCookiesCallback all, read;
++  cookie_monster_->GetAllCookiesAsync(all.MakeCallback());
++  cookie_monster_->GetAllCookiesForDomainAsync("foo.com", read.MakeCallback());
++  EXPECT_FALSE(read.was_run());
++  ExecuteLoads(CookieStoreCommand::LOAD);
++  EXPECT_TRUE(all.was_run());
++  EXPECT_TRUE(read.was_run());
++  EXPECT_EQ("LOAD; ", TakeCommandSummary());
++}
++
++TEST_F(DeferredCookieTaskTest, DomainReadFallsBackWhenKeyIsUncertain) {
++  for (const char* domain : {"", "com", ".co.uk", "github.io", "amazonaws.com",
++                             "example.com.", "127.0.0.1", "..foo.com"}) {
++    SCOPED_TRACE(domain);
++    auto store = base::MakeRefCounted<MockPersistentCookieStore>();
++    store->set_store_load_commands(true);
++    CookieMonster monster(store.get(), NetLog::Get());
++    GetAllCookiesCallback read;
++    monster.GetAllCookiesForDomainAsync(domain, read.MakeCallback());
++    ASSERT_EQ(1u, store->commands().size());
++    store->TakeCallbackAt(0).Run({});
++    EXPECT_TRUE(read.was_run());
++  }
++}
++
++TEST_F(DeferredCookieTaskTest, DomainReadWhenFullLoadWins) {
++  int calls = 0;
++  cookie_monster_->GetAllCookiesForDomainAsync(
++      "tenant.github.io",
++      base::BindLambdaForTesting([&](const CookieList&) { ++calls; }));
++  ASSERT_EQ(2u, persistent_store_->commands().size());
++  ExecuteLoads(CookieStoreCommand::LOAD);
++  EXPECT_EQ(1, calls);
++  ExecuteLoads(CookieStoreCommand::LOAD_COOKIES_FOR_KEY);
++  EXPECT_EQ(1, calls);
++}
++
+ TEST_F(DeferredCookieTaskTest, DeferredGetAllForUrlCookies) {
+   DeclareLoadedCookie(http_www_foo_.url(),
+                       "X=1; path=/" + FutureCookieExpirationString(),
+--- a/net/extras/sqlite/sqlite_persistent_cookie_store_unittest.cc
++++ b/net/extras/sqlite/sqlite_persistent_cookie_store_unittest.cc
+@@ -546,6 +546,138 @@
+   ASSERT_EQ(4u, cookies_.size());
+ }
+
++TEST_F(SQLitePersistentCookieStoreTest, StartupHintPreservesSameSiteOrder) {
++  Create(/*crypt_cookies=*/true, /*restore_old_session_cookies=*/false,
++         /*use_current_thread=*/true, /*enable_exclusive_access=*/false);
++  CookieMonster monster(store_, /*net_log=*/nullptr);
++  base::RunLoop loop;
++  std::vector<int> order;
++  auto read = [&](const GURL& url, int id) {
++    monster.GetCookieListWithOptionsAsync(
++        url, CookieOptions::MakeAllInclusive(), CookiePartitionKeyCollection(),
++        base::BindLambdaForTesting([&, id](const CookieAccessResultList&,
++                                           const CookieAccessResultList&) {
++          order.push_back(id);
++        }));
++  };
++  read(GURL("https://other.test/"), 1);
++  monster.GetAllCookiesForDomainAsync(
++      ".img.focus.test", base::BindLambdaForTesting(
++                             [&](const CookieList&) { order.push_back(2); }));
++
++  // The navigation shares its site with a pending domain query. Advance
++  // the database read without moving the navigation ahead of that query.
++  const GURL url("https://www.focus.test/");
++  monster.PrioritizeStartupRead(url);
++  read(url, 3);
++  monster.GetAllCookiesAsync(base::BindLambdaForTesting([&](const CookieList&) {
++    order.push_back(4);
++    loop.Quit();
++  }));
++  loop.Run();
++  EXPECT_THAT(order, testing::ElementsAre(2, 3, 1, 4));
++}
++
++TEST_F(SQLitePersistentCookieStoreTest, UnmatchedStartupHintKeepsLoadOrder) {
++  Create(/*crypt_cookies=*/true, /*restore_old_session_cookies=*/false,
++         /*use_current_thread=*/true, /*enable_exclusive_access=*/false);
++  base::RunLoop loop;
++  std::vector<int> order;
++  int callbacks = 0;
++  auto on_load = [&](int id) {
++    return base::BindLambdaForTesting([&, id](CanonicalCookieVector) {
++      if (id != 0) {
++        order.push_back(id);
++      }
++      if (++callbacks == 3) {
++        loop.Quit();
++      }
++    });
++  };
++  store_->Load(on_load(0), NetLogWithSource::Make(NetLogSourceType::NONE));
++  store_->LoadCookiesForKey("a.example", on_load(1));
++  store_->PrioritizeStartupRead("missing.example");
++  store_->LoadCookiesForKey("b.example", on_load(2));
++  loop.Run();
++  EXPECT_THAT(order, testing::ElementsAre(1, 2));
++}
++
++TEST_F(SQLitePersistentCookieStoreTest, StartupDomainReadSurvivesReopen) {
++  const GURL focus("https://www.focus.test/app/");
++  const GURL other("https://other.test/");
++  auto open = [&] {
++    Create(/*crypt_cookies=*/true, /*restore_old_session_cookies=*/false,
++           /*use_current_thread=*/true, /*enable_exclusive_access=*/false);
++  };
++  auto cookie = [](const GURL& url, const char* line) {
++    return CanonicalCookie::CreateForTesting(url, line, base::Time::Now(),
++                                             CookieSourceType::kHTTP);
++  };
++  auto original = cookie(focus, "sid=old; Path=/app; Secure; HttpOnly; Max-Age=86400");
++  auto untouched = cookie(other, "sid=other; Path=/; Secure; HttpOnly; Max-Age=86400");
++  ASSERT_TRUE(original);
++  ASSERT_TRUE(untouched);
++  open();
++  ASSERT_TRUE(Load().empty());
++  store_->AddCookie(*original);
++  store_->AddCookie(*untouched);
++  Flush();
++  DestroyStore();
++
++  // Queue both sites before crypto initialization completes. A promoted
++  // navigation must see the old value before the same-site replacement.
++  open();
++  {
++    CookieMonster monster(store_, /*net_log=*/nullptr);
++    GetAllCookiesCallback background, before, after, all;
++    GetCookieListCallback navigation;
++    ResultSavingCookieCallback<CookieAccessResult> write;
++    auto replacement =
++        cookie(focus, "sid=new; Path=/app; Secure; HttpOnly; Max-Age=86400");
++    ASSERT_TRUE(replacement);
++    monster.GetAllCookiesForDomainAsync("other.test", background.MakeCallback());
++    monster.GetAllCookiesForDomainAsync(".focus.test", before.MakeCallback());
++    monster.PrioritizeStartupRead(focus);
++    monster.GetCookieListWithOptionsAsync(
++        focus, CookieOptions::MakeAllInclusive(), CookiePartitionKeyCollection(),
++        navigation.MakeCallback());
++    monster.SetCanonicalCookieAsync(
++        std::move(replacement), focus, CookieOptions::MakeAllInclusive(),
++        write.MakeCallback(), std::nullopt);
++    monster.GetAllCookiesForDomainAsync("focus.test", after.MakeCallback());
++    monster.GetAllCookiesAsync(all.MakeCallback());
++    all.WaitUntilDone();
++
++    ASSERT_TRUE(background.was_run());
++    ASSERT_TRUE(before.was_run());
++    ASSERT_TRUE(navigation.was_run());
++    ASSERT_TRUE(write.was_run());
++    ASSERT_TRUE(after.was_run());
++    EXPECT_TRUE(write.result().status.IsInclude());
++    EXPECT_EQ("sid=other", CanonicalCookie::BuildCookieLine(background.cookies()));
++    EXPECT_EQ("sid=old", CanonicalCookie::BuildCookieLine(before.cookies()));
++    EXPECT_EQ("sid=old", CanonicalCookie::BuildCookieLine(navigation.cookies()));
++    EXPECT_EQ("sid=new", CanonicalCookie::BuildCookieLine(after.cookies()));
++    EXPECT_EQ("sid=new; sid=other", CanonicalCookie::BuildCookieLine(all.cookies()));
++    Flush();
++  }
++  DestroyStore();
++
++  // Read again from disk with no hint. The unrelated site is unchanged.
++  open();
++  CookieMonster restored(store_, /*net_log=*/nullptr);
++  GetAllCookiesCallback reloaded;
++  restored.GetAllCookiesAsync(reloaded.MakeCallback());
++  reloaded.WaitUntilDone();
++  const CookieList& rows = reloaded.cookies();
++  ASSERT_EQ(2u, rows.size());
++  EXPECT_EQ("sid=new; sid=other", CanonicalCookie::BuildCookieLine(rows));
++  EXPECT_EQ(focus.host(), rows[0].Domain());
++  EXPECT_TRUE(rows[0].IsHttpOnly());
++  EXPECT_TRUE(rows[0].SecureAttribute());
++  EXPECT_TRUE(untouched->HasEquivalentDataMembers(rows[1]));
++}
++
+ // Test that priority load of cookies for a specific domain key could be
+ // completed before the entire store is loaded.
+ TEST_F(SQLitePersistentCookieStoreTest, TestLoadCookiesForKey) {
+--- a/extensions/browser/api/cookies/cookies_helpers_unittest.cc
++++ b/extensions/browser/api/cookies/cookies_helpers_unittest.cc
+@@ -6,11 +6,21 @@
+
+ #include <limits>
+ #include <memory>
+-
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
++#include "base/run_loop.h"
++#include "base/test/bind.h"
++#include "base/test/task_environment.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "mojo/public/cpp/bindings/remote.h"
+ #include "net/cookies/canonical_cookie.h"
++#include "services/network/test/test_cookie_manager.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
+
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+
+@@ -35,7 +45,71 @@
+   CHECK(partition_key.has_value());
+   return partition_key;
+ }
++
++class RecordingCookieManager : public network::TestCookieManager {
++ public:
++  void GetAllCookies(GetAllCookiesCallback callback) override {
++    ++full_reads;
++    std::move(callback).Run({});
++  }
++
++  void GetCookieCandidatesForDomain(
++      const std::string& domain,
++      GetCookieCandidatesForDomainCallback callback) override {
++    domains.push_back(domain);
++    std::move(callback).Run({net::CanonicalCookie()});
++  }
++
++  void GetCookieList(const GURL& url,
++                     const net::CookieOptions& options,
++                     const net::CookiePartitionKeyCollection& partitions,
++                     GetCookieListCallback callback) override {
++    requested_url = url;
++    std::move(callback).Run({}, {});
++  }
++
++  int full_reads = 0;
++  std::vector<std::string> domains;
++  GURL requested_url;
++};
+ }  // namespace
++
++TEST(CookiesHelperUnittest, OnlyNonEmptyDomainUsesCandidates) {
++  RecordingCookieManager manager;
++  std::vector<size_t> sizes;
++  auto record = base::BindLambdaForTesting(
++      [&](const net::CookieList& cookies) { sizes.push_back(cookies.size()); });
++  cookies_helpers::GetAllCookiesFromManager(&manager, std::nullopt, record);
++  cookies_helpers::GetAllCookiesFromManager(&manager, "", record);
++  cookies_helpers::GetAllCookiesFromManager(&manager, ".Example.test", record);
++  const GURL url("https://www.example.test/page");
++  cookies_helpers::GetCookieListFromManager(
++      &manager, url, net::CookiePartitionKeyCollection(), base::DoNothing());
++
++  EXPECT_EQ(manager.full_reads, 2);
++  EXPECT_EQ(manager.domains, std::vector<std::string>{".Example.test"});
++  EXPECT_EQ(manager.requested_url, url);
++  EXPECT_EQ(sizes, (std::vector<size_t>{0, 0, 1}));
++}
++
++TEST(CookiesHelperUnittest, DisconnectedDomainRequestRepliesOnce) {
++  base::test::SingleThreadTaskEnvironment task_environment;
++  int replies = 0;
++  mojo::Remote<network::mojom::CookieManager> remote;
++  auto receiver = remote.BindNewPipeAndPassReceiver();
++  base::RunLoop disconnected;
++  remote.set_disconnect_handler(disconnected.QuitClosure());
++  cookies_helpers::GetAllCookiesFromManager(
++      remote.get(), "example.test",
++      base::BindLambdaForTesting([&](const net::CookieList& cookies) {
++        ++replies;
++        EXPECT_TRUE(cookies.empty());
++      }));
++  EXPECT_EQ(replies, 0);
++  receiver.reset();
++  disconnected.Run();
++  EXPECT_EQ(replies, 1);
++}
+
+ // Tests that cookies with an expiration date too far in the future to represent
+ // with base::Time serialize gracefully.
+--- a/extensions/browser/api/cookies/cookies_unittest.cc
++++ b/extensions/browser/api/cookies/cookies_unittest.cc
+@@ -319,6 +319,35 @@
+
+ }  // namespace
+
++TEST_F(ExtensionCookiesTest, DomainCandidatesRequireMatchAndHostPermission) {
++  auto extension = ExtensionBuilder("Test")
++                       .AddHostPermission("https://allowed.sub.example.test/*")
++                       .AddHostPermission("https://sibling.example.test/*")
++                       .Build();
++  base::DictValue dict;
++  dict.Set("storeId", "0");
++  dict.Set("domain", "sub.example.test");
++  auto details = GetAll::Params::Details::FromValue(dict);
++  ASSERT_TRUE(details);
++
++  net::CookieList candidates;
++  for (const char* url : {"https://allowed.sub.example.test/",
++                          "https://denied.sub.example.test/",
++                          "https://sibling.example.test/"}) {
++    auto cookie = net::CanonicalCookie::CreateForTesting(
++        GURL(url), "k=v; Secure", base::Time::Now(),
++        net::CookieSourceType::kHTTP);
++    ASSERT_TRUE(cookie);
++    candidates.push_back(*cookie);
++  }
++  std::vector<Cookie> matched;
++  cookies_helpers::AppendMatchingCookiesFromCookieListToVector(
++      candidates, &details.value(), extension.get(), &matched,
++      net::CookiePartitionKeyCollection());
++  ASSERT_EQ(matched.size(), 1u);
++  EXPECT_EQ(matched[0].domain, "allowed.sub.example.test");
++}
++
+ // Ensures cookies from domains explicitly blocked by the user are excluded from
+ // matches.
+ TEST_F(ExtensionCookiesTest, AppendMatchingCookiesWithUserBlockedSite) {

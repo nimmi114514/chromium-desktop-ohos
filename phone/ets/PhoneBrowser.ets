@@ -4,8 +4,8 @@ import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, The
   WallpaperColors, WallpaperPalette, WallpaperRequest } from './PhoneThemeColors';
 import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
-import { PhoneRuleList, PhoneSiteCategory, PhoneZoomSites } from './PhoneSiteSettings';
-import { PhoneSites, PhonePrivacy, PhoneSafety } from './PhonePrivacy';
+import lazy { PhoneRuleList, PhoneSiteCategory, PhoneZoomSites } from './PhoneSiteSettings';
+import lazy { PhoneSites, PhonePrivacy, PhoneSafety } from './PhonePrivacy';
 import { biometricAvailable, GoogleVerification, PhoneGpmVerification } from './PhoneGpmVerification';
 import { cableAvailable } from './PhoneCable';
 import { restartForVault, validVaultRequest } from './PhoneVault';
@@ -28,7 +28,7 @@ import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlph
   TabBounds, tabColumns, tabletDisplay, TabPageBounds, tabPageBounds, tabTargetVisible,
   TabletToolbar, tabletToolbar, tabletLocation, twoColumnFeed } from './PhoneLayout';
 import { CLIPBOARD_BLOCKED_EVENT, requestClipboardRead, ClipboardSuggestion } from 'web_engine/src/main/ets/utils/PhoneClipboard';
-import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
+import lazy { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
 import { display, ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
 import { PhoneForegroundTab, PhonePageScroll, PhoneHomeCard, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring, settingsSearchTransition } from './PhoneMotion';
@@ -44,24 +44,24 @@ import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackba
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
 import { PhoneDownloadTask } from './PhoneDownloadTask';
-import { PhonePdf } from './PhonePdf';
-import { PhoneDownloadFeedback, PhoneDownloads } from './PhoneDownloads';
-import { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
-import { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
+import lazy { PhonePdf } from './PhonePdf';
+import lazy { PhoneDownloadFeedback, PhoneDownloads } from './PhoneDownloads';
+import lazy { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
+import lazy { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
 import { HomeTheme, Palette, PALETTES, PhoneCustomization, ThemePane, ThemeTile, themeParent } from './PhoneCustomization';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 import { DoodleReply, LogoProgress, PhoneDoodle } from './PhoneDoodle';
-import { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch, allowVoiceSearch,
+import lazy { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch, allowVoiceSearch,
   pickSearchImage, prepareSearchImage } from './PhoneHomeSearch';
-import { ClearPreview, PhoneDeletion } from './PhoneDeletion';
-import { PhoneRecentTabs } from './PhoneRecentTabs';
+import lazy { ClearPreview, PhoneDeletion } from './PhoneDeletion';
+import lazy { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { advancedSettings, basicSettings, toolbarActions, searchSettings, SettingsGroup } from './PhoneSettingsSearch';
 import { PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
-import { PhoneHelp } from './PhoneHelp';
-import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
-import { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
-import { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSigninSheet } from './PhoneSignin';
+import lazy { PhoneHelp } from './PhoneHelp';
+import lazy { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
+import lazy { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
+import lazy { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSigninSheet } from './PhoneSignin';
 import { PhoneHistoryPage, HistoryNotice } from './PhoneHistory';
 import { PhoneLibrary, LibraryReply, LibraryRow, nextLibraryRequest } from './PhoneLibrary';
 import { WebWindow, WebNodeHandleWindow } from 'web_engine';
@@ -599,7 +599,6 @@ struct PhoneBrowser {
   @State toolbarDragY: number = 0;
   @State private toolbarSwipePreview?: TabPreview = undefined;
   @State private toolbarSwipeFrame: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
-  @State private toolbarSwipeOpacity: number = 1;
   @State private toolbarSwipeX: number = 0;
   private toolbarSwipeTarget: number = -1;
   private toolbarSwipeSide: number = 1;
@@ -934,6 +933,9 @@ struct PhoneBrowser {
   @State flightPreview?: TabPreview = undefined;
   @State flightTab: PhoneTab | undefined = undefined;
   private hubRun: number = 0;
+  private hubSelection?: PhoneTab = undefined;
+  private coveredHubRun: number = -1;
+  private pendingHubPlay?: () => void;
   private groupsScroller: Scroller = new Scroller();
   private groupTabsScroller: Scroller = new Scroller();
   private hubScroller: Scroller = new Scroller();
@@ -1215,6 +1217,9 @@ struct PhoneBrowser {
             this.updateContinuation();
           }
           regular.desktopSite = state.desktopSite;
+          regular.loading = state.loading;
+          regular.loadProgress = state.loadProgress;
+          regular.previewReady = state.previewReady;
           regular.restorePreviewKey = state.restorePreviewKey;
           regular.startupContentReady = state.startupContentReady;
         }
@@ -1569,22 +1574,23 @@ struct PhoneBrowser {
       this.receiveContinuation();
       this.receiveFiles();
     });
-    // Paint the ArkUI home or welcome screen before attaching the native browser surface.
+    // The window and state callbacks are ready. Attach the native surface
+    // on the first build while retaining the existing splash and privacy layers.
+    this.mountingEngine = true;
     this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
       // Hand off the system starting window to the first rendered page.
       // Engine startup and input never wait for the exit transition.
       this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
         this.launchVisible = false;
       });
-      this.mountingEngine = true;
-      this.requestInitialState();
     }));
   }
 
-  private presentRegular(state: BrowserState): void {
+  private presentRegular(state: BrowserState, returningFromPrivate: boolean = false): void {
     this.desktopSite = !!state.desktopSite;
     this.pdfPreview = state.emptyOverview ? '' : state.pdfPreview || '';
     if (state.emptyOverview) {
+      if (this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
       this.setPageFullscreen(false);
       this.updateRestorePreview('');
       if (this.lastRegularSurface !== 'hub') { this.lastRegularSurface = 'hub'; }
@@ -1621,6 +1627,15 @@ struct PhoneBrowser {
       this.keepHubOnUndo = false;
     }
     const activated = this.activeId !== tab.id || this.currentUrl !== tab.url;
+    const target = this.hubSelection;
+    if (target && !this.tabSheet) {
+      const selected = state.tabs.find((item: PhoneTab) => item.id === target.id);
+      if (!selected || selected.url !== target.url || selected.previewKey !== target.previewKey ||
+          (!returningFromPrivate && tab.id !== this.activeId && tab.id !== target.id)) {
+        // The flight may outlive its tab, its document or the selection itself.
+        this.resetTabMotion();
+      }
+    }
     this.trackExternalFile(tab.id, tab.url);
     if (activated) { this.clipboardNoticeShown = false; }
     this.tabs = state.tabs;
@@ -1664,9 +1679,25 @@ struct PhoneBrowser {
     if (!this.editing) { this.address = this.currentUrl; }
     this.syncToolbarInset();
     this.advanceImageFlight();
-    if (this.toolbarSwipeSettling && this.toolbarSwipeTarget >= 0 && this.toolbarSwipeTarget === this.activeId &&
-        !this.toolbarSwipeRevealStarted && !this.loading) {
-      this.revealToolbarSwipe();
+    if (this.pendingHubPlay && this.hubSelection?.id === tab.id && !this.tabSheet && !this.privateMode) {
+      const play = this.pendingHubPlay;
+      this.pendingHubPlay = undefined;
+      play();
+    }
+    // A delayed selection can arrive after the grid expansion covered the
+    // page. Give the selected viewport a frame before releasing the image.
+    if (this.coveredHubRun === this.hubRun && this.hubSelection?.id === tab.id &&
+        !this.tabSheet && !this.privateMode) {
+      this.coveredHubRun = -1;
+      const run = this.hubRun;
+      const ui = this.getUIContext();
+      ui.postFrameCallback(new PhoneMotionFrame(() => {
+        if (run !== this.hubRun) { return; }
+        ui.postFrameCallback(new PhoneMotionFrame(() => {
+          if (run === this.hubRun && !this.tabSheet && !this.privateMode &&
+              this.activeId === tab.id && this.hubSelection?.id === tab.id) { this.resetTabMotion(); }
+        }));
+      }));
     }
   }
 
@@ -1693,6 +1724,20 @@ struct PhoneBrowser {
       !this.signinStage && !this.pageFullscreen && !!tab?.previewKey &&
       tab.previewKey === state.restorePreviewKey && /^https?:\/\//i.test(tab.url);
     this.updateRestorePreview(restore ? state.restorePreviewKey! : '');
+    // The selected surface now owns its own restore placeholder, if needed.
+    // Do not leave a second bitmap over a live page until the network is idle.
+    if (this.toolbarSwipePreview || this.toolbarSwipeSettling) {
+      const next = this.regularTabs.find((item: PhoneTab) => item.id === this.toolbarSwipeTarget);
+      if (!next || !this.toolbarSwipePreview || this.toolbarSwipePreview.key !== next.previewKey ||
+          this.toolbarSwipePreview.url !== next.url || this.privateMode || this.signinStage ||
+          (this.activeId === this.toolbarStartTab && this.adjacentTab(-this.toolbarSwipeSide)?.id !== next.id) ||
+          (this.activeId !== this.toolbarStartTab && this.activeId !== next.id)) {
+        this.resetToolbarSwipe();
+      } else if (this.activeId === next.id) {
+        if (this.toolbarSwipeSettling) { this.revealToolbarSwipe(); }
+        else { this.resetToolbarSwipe(); }
+      }
+    }
     if (tab?.previewKey && (state.previewReady || this.isStart(tab.url))) { this.scheduleTabPreview(tab); }
   }
 
@@ -1915,6 +1960,7 @@ struct PhoneBrowser {
       this.openingTab = undefined;
     }
     if (this.hubFlying) { this.resetTabMotion(); }
+    if (this.toolbarAxis || this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
     this.windowWidth = width;
     this.windowHeight = height;
     this.landscape = wide;
@@ -2698,6 +2744,9 @@ struct PhoneBrowser {
 
   private resetTabMotion(): void {
     ++this.hubRun;
+    this.hubSelection = undefined;
+    this.pendingHubPlay = undefined;
+    this.coveredHubRun = -1;
     this.hubFlying = false;
     this.hubOpacity = 1;
     this.hubImage = undefined;
@@ -2747,6 +2796,11 @@ struct PhoneBrowser {
     const run = ++this.hubRun;
     const ui = this.getUIContext();
     const tab = this.flightTab;
+    // A wide grid or an offscreen tile may have no flying image. The
+    // selection still determines when the underlying page can take input.
+    this.pendingHubPlay = undefined;
+    this.hubSelection = !entering && !this.hubPrivate ? tab : undefined;
+    const target = this.hubSelection?.id;
     const hasImage = !!this.flightPreview || (!!tab && !this.hubPrivate && !!this.hubImage &&
       this.hubImageTab === tab.id && this.hubImageUrl === (this.isStart(tab.url) ? '' : tab.url));
     const start = entering ? page : tile;
@@ -2759,14 +2813,35 @@ struct PhoneBrowser {
       this.flightPage = page;
     }
     else { this.flightTab = undefined; }
+    let waitingForTab = false;
     const finish = (): void => {
-      if (run !== this.hubRun) { return; }
+      if (run !== this.hubRun || waitingForTab) { return; }
+      if (target !== undefined && !this.tabSheet && !this.privateMode &&
+          this.hubSelection?.id === target && this.activeId !== target) {
+        // Whichever finishes first must leave the grid covering the old page.
+        // presentRegular releases it after the selection and a presented frame.
+        waitingForTab = true;
+        this.coveredHubRun = run;
+        setTimeout(() => {
+          if (run === this.hubRun) { this.resetTabMotion(); }
+        }, 800);
+        return;
+      }
       this.hubFlying = false;
       if (!this.tabSheet) { this.resetTabMotion(); }
     };
     let retries = 0;
     const play = (): void => {
       if (run !== this.hubRun) { return; }
+      // Without a flying tile a fade or slide would expose the old page.
+      // Keep the mounted grid in place until the selected model is ready.
+      if (!this.flightTab && target !== undefined && !this.tabSheet && !this.privateMode && this.activeId !== target) {
+        this.pendingHubPlay = play;
+        setTimeout(() => {
+          if (run === this.hubRun && this.pendingHubPlay === play) { this.resetTabMotion(); }
+        }, 800);
+        return;
+      }
       // The two presentation frames also let Grid finish scrolling. Only
       // shrink towards a stable target. Expansion starts at the tapped rect,
       // even when the user has scrolled part of that card out of view.
@@ -2780,6 +2855,9 @@ struct PhoneBrowser {
         }
         if (!stable) { this.flightTab = undefined; }
       }
+      // Match Android HubAnimationConstants for translation and expansion.
+      // The spring can otherwise intercept taps long after the grid is gone.
+      if (target !== undefined) { setTimeout(finish, this.largeScreen ? 300 : 325); }
       ui.animateTo({ curve: settingsPageSpring, onFinish: finish }, () => {
         this.hubOpacity = entering ? 1 : 0;
         if (start && end && this.flightTab) {
@@ -2857,11 +2935,10 @@ struct PhoneBrowser {
   }
 
   private expandTab(id: number): void {
-    if (this.largeScreen) { this.animateTab(false); return; }
     const current = this.hubTabs().find((t: PhoneTab) => t.id === id);
-    const tile = this.thumbnailBounds(id);
-    if (!current) { this.animateTab(false); return; }
     this.flightTab = current;
+    if (this.largeScreen || !current) { this.animateTab(false); return; }
+    const tile = this.thumbnailBounds(id);
     const home = !this.hubPrivate && this.isStart(current.url) ? this.homePreview(id) : undefined;
     if (home) {
       this.hubImage = home.image;
@@ -3082,10 +3159,10 @@ struct PhoneBrowser {
   }
 
   private startToolbarDrag(): void {
+    if (this.toolbarSwipeSettling) { return; }
     this.toolbarAxis = '';
     this.toolbarStartTab = this.activeId;
     this.toolbarStartPrivate = this.privateMode;
-    if (this.toolbarSwipeSettling) { return; }
     ++this.toolbarSwipeRun;
     this.toolbarOutgoingCapture = -1;
     this.dropToolbarSwipePreview();
@@ -3102,8 +3179,8 @@ struct PhoneBrowser {
   }
 
   private toolbarDragAllowed(): boolean {
-    return !this.editing && !this.menuOpen && !this.library && !this.finding && !this.tabSheet &&
-      !this.toolbarSwipeSettling && this.activeId === this.toolbarStartTab &&
+    return this.pageVisible && this.toolbarStartTab >= 0 && !this.editing && !this.menuOpen &&
+      !this.library && !this.finding && !this.tabSheet && !this.toolbarSwipeSettling && this.activeId === this.toolbarStartTab &&
       this.privateMode === this.toolbarStartPrivate;
   }
 
@@ -3119,7 +3196,6 @@ struct PhoneBrowser {
     this.toolbarSwipePreview = undefined;
     this.toolbarSwipeTarget = -1;
     this.toolbarSwipeX = 0;
-    this.toolbarSwipeOpacity = 1;
   }
 
   private updateToolbarSwipePreview(dx: number): void {
@@ -3140,12 +3216,12 @@ struct PhoneBrowser {
       this.toolbarSwipeTarget = tab.id;
       this.toolbarSwipeSide = side;
       this.toolbarSwipeFrame = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
-      this.toolbarSwipeOpacity = 1;
       this.toolbarSwipePreview = preview;
     }
-    // Both pages follow the same resisted offset. The incoming page starts
-    // just outside the opposite edge and meets the live page at the seam.
-    this.toolbarSwipeX = (side > 0 ? this.windowWidth : -this.windowWidth) + this.toolbarDragX * 0.72;
+    // As in ToolbarSwipeLayout.swipeUpdated, move the two pages together
+    // with the finger. Keep resistance only at an edge without a preview.
+    this.toolbarDragX = Math.max(-this.windowWidth, Math.min(this.windowWidth, dx));
+    this.toolbarSwipeX = side * this.windowWidth + this.toolbarDragX;
   }
 
   private moveToolbarDrag(e: GestureEvent): void {
@@ -3156,7 +3232,7 @@ struct PhoneBrowser {
     }
     if (this.toolbarAxis === 'x') {
       const limit: number = this.adjacentTab(e.offsetX) ? 92 : 18;
-      this.toolbarDragX = resistedDrag(e.offsetX, limit);
+      this.toolbarDragX = resistedDrag(e.offsetX, limit) * 0.72;
       this.updateToolbarSwipePreview(e.offsetX);
       if (this.adjacentTab(e.offsetX)) { this.captureToolbarOutgoingPreview(); }
     } else if (this.toolbarAxis === 'y') {
@@ -3176,14 +3252,25 @@ struct PhoneBrowser {
     });
   }
 
-  private commitToolbarSwipe(targetId: number): void {
+  private commitToolbarSwipe(targetId: number, dx: number, velocityX: number): void {
     const run = this.toolbarSwipeRun;
     this.toolbarSwipeSettling = true;
     this.toolbarSwipeRevealStarted = false;
     const direction = this.toolbarSwipeSide > 0 ? -1 : 1;
-    const offset = direction * Math.max(1, this.windowWidth) / 0.72;
-    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
-      if (run !== this.toolbarSwipeRun) { return; }
+    const width = Math.max(1, this.windowWidth);
+    const offset = direction * width;
+    // Android ToolbarSwipeLayout projects a fling by 1/30 s (up to half a
+    // screen) and budgets 500 ms per remaining screen. Our spring starts
+    // at the actual drag position, so even a fling projecting past the edge
+    // needs the corresponding fraction of the 300 ms slide to cover the page.
+    const kick = Math.max(-width / 2, Math.min(width / 2, velocityX / 30));
+    const moved = Math.max(0, Math.min(width, direction * (dx + kick)));
+    const remaining = Math.min(width, Math.abs(this.toolbarSwipeX));
+    const handoff = Math.min(300, Math.floor(Math.max(500 * (width - moved), 300 * remaining) / width));
+    let committed = false;
+    const select = (): void => {
+      if (run !== this.toolbarSwipeRun || committed) { return; }
+      committed = true;
       // A close, tab switch or navigation can finish during the spring.
       const next = this.tabs.find((tab: PhoneTab) => tab.id === targetId);
       if (this.privateMode || this.tabSheet || this.library || !next ||
@@ -3192,13 +3279,15 @@ struct PhoneBrowser {
         this.resetToolbarSwipe();
         return;
       }
-      this.toolbarDragX = 0;
-      this.toolbarDragY = 0;
+      // Remain bounded if the reply or either presentation frame is lost.
       this.toolbarSwipeRevealTimer = setTimeout(() => {
-        if (run === this.toolbarSwipeRun) { this.revealToolbarSwipe(); }
+        if (run === this.toolbarSwipeRun) { this.resetToolbarSwipe(); }
       }, 800);
       this.action('select', String(targetId));
-    } }, () => {
+    };
+    // As in PhoneForegroundTab, do not wait for the spring's long tail.
+    setTimeout(select, handoff);
+    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: select }, () => {
       this.toolbarDragX = offset;
       this.toolbarSwipeX = 0;
     });
@@ -3207,20 +3296,26 @@ struct PhoneBrowser {
   private revealToolbarSwipe(): void {
     if (!this.toolbarSwipeSettling || this.toolbarSwipeRevealStarted) { return; }
     this.toolbarSwipeRevealStarted = true;
-    if (this.toolbarSwipeRevealTimer >= 0) {
-      clearTimeout(this.toolbarSwipeRevealTimer);
-      this.toolbarSwipeRevealTimer = -1;
-    }
+    // Only recenter the live surface once it belongs to the selected tab.
+    this.toolbarDragX = 0;
+    this.toolbarDragY = 0;
     const run = this.toolbarSwipeRun;
-    this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut, onFinish: () => {
-      if (run === this.toolbarSwipeRun) { this.resetToolbarSwipe(); }
-    } }, () => {
-      this.toolbarSwipeOpacity = 0;
-    });
+    const ui = this.getUIContext();
+    // onFrame runs before layout. Let the selected viewport (or its keyed
+    // restore image) be presented once before removing the gesture image.
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      if (run !== this.toolbarSwipeRun) { return; }
+      ui.postFrameCallback(new PhoneMotionFrame(() => {
+        if (run === this.toolbarSwipeRun) { this.resetToolbarSwipe(); }
+      }));
+    }));
   }
 
   private resetToolbarSwipe(): void {
     ++this.toolbarSwipeRun;
+    // Invalidate any late PanGesture updates/end after a display or lifecycle change.
+    this.toolbarStartTab = -1;
+    this.toolbarAxis = '';
     if (this.toolbarSwipeRevealTimer >= 0) {
       clearTimeout(this.toolbarSwipeRevealTimer);
       this.toolbarSwipeRevealTimer = -1;
@@ -3233,6 +3328,7 @@ struct PhoneBrowser {
   }
 
   private endToolbarDrag(e?: GestureEvent): void {
+    if (this.toolbarSwipeSettling) { return; }
     const allowed = this.toolbarDragAllowed();
     const axis = this.toolbarAxis;
     this.toolbarAxis = '';
@@ -3248,7 +3344,7 @@ struct PhoneBrowser {
       this.captureToolbarOutgoingPreview();
       const side = e.offsetX < 0 ? 1 : -1;
       if (this.toolbarSwipePreview && this.toolbarSwipeTarget === next.id && this.toolbarSwipeSide === side) {
-        this.commitToolbarSwipe(next.id);
+        this.commitToolbarSwipe(next.id, e.offsetX, e.velocityX);
       } else {
         this.returnToolbarDrag();
         this.action('select', String(next.id));
@@ -3269,8 +3365,8 @@ struct PhoneBrowser {
           .objectFit(ImageFit.Cover).syncLoad(true)
           .onError(() => { if (!this.toolbarSwipeSettling) { this.dropToolbarSwipePreview(); } })
       }.width('100%').height('100%').backgroundColor(this.browserSurface())
-        .translate({ x: this.toolbarSwipeX }).opacity(this.toolbarSwipeOpacity)
-        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        .translate({ x: this.toolbarSwipeX })
+        .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
     }
   }
 
@@ -5131,7 +5227,9 @@ struct PhoneBrowser {
     }
   }
 
-  private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false): void {
+  private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false,
+                      selectingTab: boolean = false): void {
+    const regularSelection = selectingTab && !toPrivate && !this.privateMode;
     if (toPrivate) { this.cancelDiscover(); this.clearSnackbars('tabs'); }
     if (toPrivate !== this.privateMode) {
       this.resetToolbarSwipe();
@@ -5164,11 +5262,15 @@ struct PhoneBrowser {
     if (toPrivate) {
       if (route === 'new' || this.activePrivate < 0) { this.newPrivatePage(); }
       else { this.presentPrivate(); }
-    } else {
+    } else if (!regularSelection) {
+      // Selecting within the regular grid already requests the new model.
+      // Do not refresh the outgoing tab or request its state ahead of select.
       this.ensureThemeColors();
       this.requestProviderLogo();
-      if (this.regularState) { this.presentRegular(this.regularState); }
-      if (route === 'new') { this.send('new'); } else { this.send('state'); }
+      // The outgoing ID belongs to the private model. Restore the regular
+      // toolbar, but keep the chosen tile until select publishes its model.
+      if (this.regularState) { this.presentRegular(this.regularState, selectingTab); }
+      if (route === 'new') { this.send('new'); } else if (!selectingTab) { this.send('state'); }
     }
     this.syncBarColors();
   }
@@ -5729,11 +5831,12 @@ struct PhoneBrowser {
     const ids = intent.ids || [];
     const priv = this.hubPrivate;
     const opens = ['select', 'newGroup', 'newInGroup'].includes(intent.command);
+    if (opens && this.hubFlying && !this.tabSheet) { return; }
     if (opens) {
       if (intent.command === 'select') { this.expandTab(ids[0]); }
       else if (this.largeScreen) { this.animateTab(false); }
       else { this.resetTabMotion(); }
-      this.changeModel(priv, 'page');
+      this.changeModel(priv, 'page', false, intent.command === 'select');
       this.tabSheet = false;
       this.groupId = '';
     }
@@ -5976,7 +6079,8 @@ struct PhoneBrowser {
         .backgroundColor(this.colors.toolbar)
         // Only a top toolbar can cross-fade into the hub header. On bottom
         // layouts a transparent header would reveal a second copy of the page.
-        .opacity(this.hubFlying && this.flightTab && !this.flightPage.bottomControls ? this.hubOpacity : 1)
+        .opacity(this.hubFlying && this.flightTab && !this.flightPage.bottomControls &&
+          (!this.hubSelection || this.hubSelection.id === this.activeId) ? this.hubOpacity : 1)
       if (!this.choosingTabs) {
         Row() {
           TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
@@ -6000,6 +6104,8 @@ struct PhoneBrowser {
         }
       }.layoutWeight(1).width('100%').clip(true).backgroundColor(this.colors.toolbar)
     }.height('100%').width('100%')
+      .hitTestBehavior(this.tabSheet ? HitTestMode.Default : HitTestMode.Block)
+      .accessibilityLevel(this.tabSheet ? 'auto' : 'no-hide-descendants')
       .opacity(this.largeScreen || this.hubFlying && this.flightTab ? 1 : this.hubOpacity)
       .translate({y: this.largeScreen ? (1 - this.hubOpacity) * this.windowHeight : 0})
   }
@@ -8602,7 +8708,7 @@ struct PhoneBrowser {
           })
         }
       }.id('phoneTabSurface').width('100%').height('100%')
-        .translate({ x: this.toolbarDragX * 0.72, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
+        .translate({ x: this.toolbarDragX, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
         .scale({ x: 1 - this.toolbarDragY / 1800, y: 1 - this.toolbarDragY / 1800 })
         .borderRadius(this.toolbarDragY * 0.16).clip(this.toolbarDragY > 0)
       this.toolbarSwipePlaceholder()
