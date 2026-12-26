@@ -104,7 +104,7 @@
  }
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2181,11 +2181,19 @@
+@@ -2181,11 +2181,20 @@
      sources += [
        "ui/ohos/browser_exit_monitor_ohos.cc",
        "ui/ohos/execute_command_singleton.cc",
@@ -120,6 +120,7 @@
      deps += [
        "//chrome/browser/ui/ohos:browser_integration_headers",
 +      "//chrome/browser/ui/ohos:phone_theme_colors",
++      "//components/paint_preview/player",
 +      "//components/feed/core/v2:feed_core_v2",
        "//chrome/browser/captive_portal",
        "//chrome/browser/indigo/onboarding",
@@ -308,7 +309,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,261 @@
+@@ -2,17 +2,270 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -542,6 +543,15 @@
 +#include "chrome/browser/ui/ohos/phone_autofill_view.h"
 +#include "chrome/browser/ui/ohos/phone_browser.h"
 +#include "chrome/browser/ui/ohos/phone_pdf.h"
++#include "chrome/browser/paint_preview/services/paint_preview_tab_service.h"
++#include "chrome/browser/paint_preview/services/paint_preview_tab_service_factory.h"
++#include "chrome/browser/profiles/profile_key.h"
++#include "components/google/core/common/google_util.h"
++#include "components/paint_preview/browser/paint_preview_file_mixin.h"
++#include "components/paint_preview/player/player_compositor_delegate.h"
++#include "ui/accessibility/ax_tree_update.h"
++#include "base/strings/stringprintf.h"
++#include <cmath>
 +#include "chrome/browser/ui/ohos/phone_passwords.h"
 +#include "chrome/browser/ui/ohos/phone_passkey_policy.h"
 +#include "content/public/browser/phone_passkey_offer.h"
@@ -570,7 +580,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -27,10 +271,30 @@
+@@ -31,10 +284,30 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -601,10 +611,12 @@
 
  using namespace ohos::adapter;
 
-@@ -55,6 +319,5353 @@
+@@ -77,6 +350,5643 @@
+   StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
+       command_line, current_directory, startup_profile_path_info);
  }
- }
-
++}
++
 +namespace {
 +void PublishLibraryRows(int widget, int request, base::ListValue rows,
 +                        std::string next = {}) {
@@ -3470,6 +3482,280 @@
 +  return id->restore_key;
 +}
 +
++// Keep just the last regular foreground page. The numeric directory is private
++// to the phone player. A separate one-use ticket binds it to the full random
++// tab token and URL digest (tab handles are recycled across restarts).
++class PhonePaint final : public base::SupportsUserData::Data,
++                         public paint_preview::PlayerCompositorDelegate {
++  using Service = paint_preview::PaintPreviewTabService;
++  using Response = paint_preview::mojom::PaintPreviewBeginCompositeResponsePtr;
++  using BitmapStatus = paint_preview::mojom::PaintPreviewCompositor::BitmapStatus;
++  static constexpr int kSlot = 1;
++  static inline const char kOwner = 0;
++
++ public:
++  static PhonePaint* Get(Profile* profile, bool capture = false) {
++    if (profile->IsOffTheRecord() || phone_vault::IsVaultProcess())
++      return nullptr;
++    // A compositor is single-use. Never let a previous player's asynchronous
++    // callbacks touch the next background capture.
++    if (capture)
++      profile->RemoveUserData(&kOwner);
++    if (!profile->GetUserData(&kOwner))
++      profile->SetUserData(&kOwner, std::make_unique<PhonePaint>(profile));
++    return static_cast<PhonePaint*>(profile->GetUserData(&kOwner));
++  }
++
++  explicit PhonePaint(Profile* profile)
++      : profile_(profile->GetWeakPtr()),
++        service_(paint_preview::PaintPreviewTabServiceFactory::GetServiceInstance(
++            profile->GetProfileKey())),
++        ticket_(profile->GetPath().AppendASCII("PhonePaintTicket")) {
++    SetCompressOnClose(false);
++  }
++
++  void Release(const std::string& key) {
++    if (!key_.empty() && key_ == key)
++      Forget();
++  }
++
++  void Forget() {
++    weak_.InvalidateWeakPtrs();
++    if (IsInitialized()) {
++      CancelAllBitmapRequests();
++      // Leave the compositor callback stack before tearing down its pipes.
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
++          base::BindOnce([](base::WeakPtr<PhonePaint> self) {
++            if (self && self->profile_)
++              self->profile_->RemoveUserData(&kOwner);
++          }, weak_.GetWeakPtr()));
++    }
++    page_.reset();
++    key_.clear();
++    auto* files = service_->GetFileMixin();
++    auto manager = files->GetFileManager();
++    files->GetTaskRunner()->PostTask(FROM_HERE, base::BindOnce(
++        [](base::FilePath path, scoped_refptr<paint_preview::FileManager> manager) {
++          base::DeleteFile(path);
++          manager->DeleteArtifactSet(manager->CreateKey(kSlot));
++        }, ticket_, manager));
++  }
++
++  void Capture(tabs::TabInterface* tab) {
++    Forget();
++    auto* page = tab->GetContents();
++    const auto& url = page->GetLastCommittedURL();
++    auto* entry = page->GetController().GetLastCommittedEntry();
++    const auto key = PhonePreviewKey(tab);
++    if (key.empty() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
++        url.has_password() || url != page->GetVisibleURL() || !entry ||
++        entry->GetHasPostData() || entry->GetHttpStatusCode() != 200 ||
++        page->IsLoading() || page->GetPrimaryMainFrame()->IsErrorDocument() ||
++        !page->CompletedFirstVisuallyNonEmptyPaint() || page->IsFullscreen() ||
++        !page->GetRenderWidgetHostView() || google_util::IsGoogleSearchUrl(url))
++      return;
++    const auto size = page->GetRenderWidgetHostView()->GetViewBounds().size();
++    if (size.IsEmpty())
++      return;
++    // Use the recorder's own layout offsets. The Android service normally
++    // takes these from Java's RenderCoordinates, which Aura doesn't have.
++    service_->CaptureTab(kSlot, page, false, 1.f, -1, -1, base::BindOnce(
++        &PhonePaint::Captured, weak_.GetWeakPtr(), page->GetWeakPtr(), key, size));
++  }
++
++  void Restore(tabs::TabInterface* tab, int widget) {
++    if (attempted_)
++      return;
++    attempted_ = true;
++    widget_ = widget;
++    page_ = tab->GetContents()->GetWeakPtr();
++    key_ = PhonePreviewKey(tab);
++    if (key_.empty() || !page_->GetVisibleURL().SchemeIsHTTPOrHTTPS()) {
++      Forget();
++      return;
++    }
++    service_->GetFileMixin()->GetTaskRunner()->PostTaskAndReplyWithResult(
++        FROM_HERE, base::BindOnce([](base::FilePath path, std::string key) {
++          std::string bytes;
++          base::File::Info info;
++          if (!base::GetFileInfo(path, &info) || base::Time::Now() < info.last_modified ||
++              base::Time::Now() - info.last_modified > base::Hours(24) ||
++              !base::ReadFileToStringWithMaxSize(path, &bytes, 512) ||
++              !base::DeleteFile(path))
++            return gfx::Size();
++          auto data = base::JSONReader::ReadDict(bytes, base::JSON_PARSE_RFC);
++          if (!data || !data->FindString("key") || *data->FindString("key") != key)
++            return gfx::Size();
++          return gfx::Size(data->FindInt("width").value_or(0),
++                           data->FindInt("height").value_or(0));
++        }, ticket_, key_),
++        base::BindOnce(&PhonePaint::Play, weak_.GetWeakPtr()));
++  }
++
++  void Interact(content::WebContents* page, bool link, const std::string& value) {
++    if (!sent_ || page_.get() != page || !Current() || value.size() > 512)
++      return;
++    auto input = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++    if (!input || !input->FindString("key") || *input->FindString("key") != key_)
++      return;
++    double x = input->FindDouble("x").value_or(-1);
++    double y = input->FindDouble("y").value_or(-1);
++    if (!(x >= 0 && x <= 1 && y >= 0 && y <= region_.height() / double(region_.width())))
++      return;
++    const int px = region_.x() + int(x * region_.width());
++    const int py = region_.y() + int(y * region_.width());
++    if (link) {
++      const auto hits = OnClick(root_, gfx::Rect(px, py, 1, 1));
++      if (hits.size() != 1 || !hits.front()->SchemeIsHTTPOrHTTPS() ||
++          hits.front()->has_username() || hits.front()->has_password())
++        return;
++      const GURL destination = *hits.front();
++      PhoneRestorePreviewKey(page, true);
++      Forget();
++      page->GetController().LoadURL(destination, content::Referrer(),
++                                    ui::PAGE_TRANSITION_LINK, {});
++      return;
++    }
++    const double scale = input->FindDouble("scale").value_or(1);
++    if (!(scale >= 1 && scale <= 3) || page->GetController().IsInitialNavigation() ||
++        page->GetLastCommittedURL() != page->GetVisibleURL() ||
++        page->GetPrimaryMainFrame()->IsErrorDocument())
++      return;
++    // Only bounded coordinates enter the isolated world, never a URL or
++    // string received from the preview. Convert layout pixels to CSS pixels.
++    const auto origin = GetRootFrameOffsets();
++    // Layout and history restoration can still set the scroll position on
++    // the first content frame. Apply the user's position on the next frame,
++    // scoped to this document. Never override a new gesture on the live page.
++    const auto script = base::StringPrintf(R"JS((() => {
++      const cancel = new AbortController();
++      const stop = () => cancel.abort();
++      for (const type of ['pointerdown', 'wheel', 'keydown'])
++        window.addEventListener(type, stop, {capture:true, passive:true, signal:cancel.signal});
++      requestAnimationFrame(() => {
++        if (cancel.signal.aborted) return;
++        stop();
++        window.scrollTo({left:%d/devicePixelRatio,top:%d/devicePixelRatio,
++                         behavior:'instant'});
++      });
++    })())JS", px + origin.x(), py + origin.y());
++    if (scale > 1)
++      page->SetPageScale(scale);
++    page->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
++        base::UTF8ToUTF16(script), base::NullCallback(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
++    Forget();
++  }
++
++ private:
++  void Captured(base::WeakPtr<content::WebContents> page, std::string key,
++                gfx::Size size, Service::Status status) {
++    auto* tab = page ? tabs::TabInterface::MaybeGetFromContents(page.get()) : nullptr;
++    if (status != Service::kOk || !tab || PhonePreviewKey(tab) != key) {
++      Forget();
++      return;
++    }
++    auto bytes = base::WriteJson(base::DictValue().Set("key", key)
++        .Set("width", size.width()).Set("height", size.height()));
++    if (bytes)
++      service_->GetFileMixin()->GetTaskRunner()->PostTask(FROM_HERE,
++          base::BindOnce([](base::FilePath path, std::string bytes) {
++            base::ImportantFileWriter::WriteFileAtomically(path, bytes);
++          }, ticket_, std::move(*bytes)));
++  }
++
++  bool Current() const {
++    auto* tab = page_ ? tabs::TabInterface::MaybeGetFromContents(page_.get()) : nullptr;
++    return tab && tab->IsActivated() && !key_.empty() && PhonePreviewKey(tab) == key_;
++  }
++
++  void Play(gfx::Size size) {
++    if (size.IsEmpty() || !Current() || PhoneRestorePreviewKey(page_.get(), false) != key_) {
++      Forget();
++      return;
++    }
++    viewport_ = double(size.height()) / size.width();
++    if (viewport_ < .2 || viewport_ > 5) {
++      Forget();
++      return;
++    }
++    // Bound lifetime even if the page wins the race, the player disconnects,
++    // or the ArkUI window disappears before it can acknowledge the image.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
++        base::BindOnce(&PhonePaint::Forget, weak_.GetWeakPtr()), base::Seconds(20));
++    Initialize(service_, page_->GetVisibleURL(),
++               service_->GetFileMixin()->GetFileManager()->CreateKey(kSlot),
++               true, base::BindOnce([](base::WeakPtr<PhonePaint> self, int32_t) {
++                 if (self)
++                   self->Forget();
++               }, weak_.GetWeakPtr()), base::Seconds(3), 1);
++  }
++
++  void OnCompositorReady(paint_preview::CompositorStatus status, Response response,
++                         float, std::unique_ptr<ui::AXTreeUpdate>) override {
++    if (status != paint_preview::CompositorStatus::OK || !response ||
++        !Current() || PhoneRestorePreviewKey(page_.get(), false) != key_)
++      return;
++    root_ = response->root_frame_guid;
++    auto it = response->frames.find(root_);
++    if (it == response->frames.end())
++      return;
++    const auto size = it->second->scroll_extents;
++    const auto scroll = it->second->scroll_offsets;
++    if (size.IsEmpty() || size.width() > 16384 || size.height() > 100000 ||
++        scroll.width() || scroll.height() >= size.height())
++      return;
++    // Request at most three viewports around the saved scroll position,
++    // bounded to four million decoded pixels on wide/foldable displays.
++    const int rows = std::max(1, int(size.width() * viewport_));
++    int height = std::min(size.height(), rows * 3);
++    int top = std::clamp(scroll.height() - rows, 0, size.height() - height);
++    region_ = gfx::Rect(0, top, size.width(), height);
++    offset_ = double(scroll.height() - top) / size.width();
++    float factor = std::min({1280.f / size.width(), 4800.f / height,
++        std::sqrt(4000000.f / size.width() / height), 2.f});
++    RequestBitmap(std::nullopt, gfx::Rect(0, int(top * factor),
++                  int(size.width() * factor), int(height * factor)), factor,
++        base::BindOnce(&PhonePaint::Bitmap, weak_.GetWeakPtr()));
++  }
++
++  void Bitmap(BitmapStatus status, const SkBitmap& bitmap) {
++    if (status != BitmapStatus::kSuccess || bitmap.drawsNothing() || !Current())
++      return;
++    SkBitmap pixels = bitmap;
++    pixels.setImmutable();
++    base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE,
++        {base::TaskPriority::USER_VISIBLE}, base::BindOnce([](SkBitmap image) {
++          auto bytes = gfx::JPEGCodec::Encode(image, 90);
++          return bytes && bytes->size() <= 1536 * 1024 ?
++              base::Base64Encode(*bytes) : std::string();
++        }, std::move(pixels)), base::BindOnce(&PhonePaint::Show, weak_.GetWeakPtr()));
++  }
++
++  void Show(std::string image) {
++    if (image.empty() || !Current() || PhoneRestorePreviewKey(page_.get(), false) != key_)
++      return;
++    sent_ = true;
++    SendPhoneMessage(widget_, base::DictValue().Set("paintKey", key_)
++        .Set("paintJpeg", std::move(image))
++        .Set("paintAspect", double(region_.width()) / region_.height())
++        .Set("paintOffset", offset_).Set("paintViewport", viewport_));
++  }
++
++  base::WeakPtr<Profile> profile_;
++  raw_ptr<Service> service_;
++  base::FilePath ticket_;
++  base::WeakPtr<content::WebContents> page_;
++  std::string key_;
++  int widget_ = 0;
++  bool attempted_ = false;
++  bool sent_ = false;
++  base::UnguessableToken root_;
++  gfx::Rect region_;
++  double viewport_ = 0;
++  double offset_ = 0;
++  base::WeakPtrFactory<PhonePaint> weak_{this};
++};
++
 +std::unique_ptr<base::Pickle> SnapshotPhoneTabs(BrowserWindowInterface* browser) {
 +  auto* tabs = browser->GetTabStripModel();
 +  auto checkpoint = std::make_unique<base::Pickle>();
@@ -3635,6 +3921,8 @@
 +      // Restore the preview identity before activation publishes navigation.
 +      before_active = tabs->GetIndexOfWebContents(tab);
 +      tabs->ActivateTabAt(before_active);
++      if (auto* paint = PhonePaint::Get(window->GetProfile()))
++        paint->Restore(tabs::TabInterface::GetFromContents(tab), PhoneWidget(window.get()));
 +    }
 +    if (!entry.group.empty() && !entry.pinned) titles[entry.group] = entry.title;
 +  }
@@ -4567,6 +4855,20 @@
 +  if (!contents)
 +    return;
 +  auto& navigation = contents->GetController();
++  if (action == "paintCapture" || action == "paintForget" ||
++      action == "paintRelease" || action == "paintLink" || action == "paintScroll") {
++    if (auto* paint = PhonePaint::Get(browser->GetProfile(), action == "paintCapture")) {
++      if (action == "paintCapture")
++        paint->Capture(tabs->GetActiveTab());
++      else if (action == "paintRelease")
++        paint->Release(value);
++      else if (action == "paintForget")
++        paint->Forget();
++      else
++        paint->Interact(contents, action == "paintLink", value);
++    }
++    return;
++  }
 +  if (action == "privatePasswords") {
 +    chrome::PhonePrivatePasswords(contents, value, base::BindRepeating(
 +        [](int widget, base::DictValue response) {
@@ -5950,12 +6252,10 @@
 +  state.Set("forward", active->GetController().CanGoForward());
 +  if (auto json = base::WriteJson(state))
 +    ohos::adapter::PublishPhoneBrowserState(widget, std::move(*json));
-+}
-+
+ }
+
  // static
- ExecuteCommandSingleton* ExecuteCommandSingleton::GetInstance() {
-   static base::NoDestructor<ExecuteCommandSingleton> factory;
-@@ -103,12 +5714,49 @@
+@@ -127,12 +6037,49 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -15881,3 +16181,56 @@
    CHECK(plaintext);
    if (ciphertext.empty()) {
      plaintext->clear();
+--- a/chrome/browser/paint_preview/services/paint_preview_tab_service.cc
++++ b/chrome/browser/paint_preview/services/paint_preview_tab_service.cc
+@@ -365,10 +365,13 @@
+   // Override viewport state for root frame.
+   result->proto.mutable_metadata()->set_page_scale_factor(
+       task->page_scale_factor());
+-  result->proto.mutable_root_frame()->set_scroll_offset_x(
+-      task->scroll_offset_x());
+-  result->proto.mutable_root_frame()->set_scroll_offset_y(
+-      task->scroll_offset_y());
++  // The OHOS phone uses the clip-relative offsets from Blink itself.
++  if (task->scroll_offset_x() >= 0 && task->scroll_offset_y() >= 0) {
++    result->proto.mutable_root_frame()->set_scroll_offset_x(
++        task->scroll_offset_x());
++    result->proto.mutable_root_frame()->set_scroll_offset_y(
++        task->scroll_offset_y());
++  }
+   auto file_manager = GetFileMixin()->GetFileManager();
+   GetFileMixin()->GetTaskRunner()->PostTaskAndReplyWithResult(
+       FROM_HERE,
+--- a/components/services/paint_preview_compositor/paint_preview_compositor_collection_impl.cc
++++ b/components/services/paint_preview_compositor/paint_preview_compositor_collection_impl.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+
+ #include "base/features.h"
++#include "base/command_line.h"
+ #include "base/memory/discardable_memory.h"
+ #include "base/memory/discardable_memory_allocator.h"
+ #include "base/system/sys_info.h"
+@@ -57,6 +58,11 @@
+   g_in_shutdown_key.Set("false");
+   if (receiver)
+     receiver_.Bind(std::move(receiver));
++
++  // In phone single-process mode the renderer already owns the process
++  // environment. A short-lived player must not retune the global Skia caches.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("single-process"))
++    return;
+
+   // Adapted from content::InitializeSkia().
+   // TODO(crbug.com/40178027): Tune these limits.
+@@ -112,6 +118,10 @@
+   discardable_shared_memory_manager_ = base::MakeRefCounted<
+       discardable_memory::ClientDiscardableSharedMemoryManager>(
+       std::move(manager_remote), io_task_runner_);
++  // RenderThreadImpl owns the global allocator in the shared process. A
++  // compositor-installed pointer would dangle as soon as playback ends.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("single-process"))
++    return;
+   base::DiscardableMemoryAllocator::SetInstance(
+       discardable_shared_memory_manager_.get());
+ }
