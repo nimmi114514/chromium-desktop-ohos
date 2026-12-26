@@ -1,3 +1,4 @@
+import { previewMemory } from './PhonePreviewMemory';
 import { continuationPage, setContinuationUrl } from '../entryability/ContinuationAbility';
 import { phoneHaptic } from './PhoneHaptics';
 import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
@@ -236,12 +237,22 @@ interface SiteQuery {
   resetZoom?: string;
 }
 
-// An in-memory raster of the cold-start recording. Distances use fractions of
+interface PaintTile {
+  row: number;
+  top: number;
+  height: number;
+  source: string;
+}
+
+// Retain only the visible tiles and neighbours. Distances use fractions of
 // the unzoomed image width, independent of screen density and bitmap downsampling.
 interface StartupPaint {
   key: string;
   tab: number;
-  source: string;
+  columns: number;
+  rows: number;
+  anchor: number;
+  extent: number;
   width: number;
   height: number;
   offset: number;
@@ -258,8 +269,11 @@ interface PaintPoint {
 interface BrowserState extends PhoneSiteDetails {
   paintKey?: string;
   paintJpeg?: string;
-  paintAspect?: number;
-  paintOffset?: number;
+  paintRow?: number;
+  paintRows?: number;
+  paintColumns?: number;
+  paintHeight?: number;
+  paintAnchor?: number;
   paintViewport?: number;
   privatePasswords?: PrivatePasswordReply;
   pendingClosedTabs?: ClosedHubTab[];
@@ -274,6 +288,8 @@ interface BrowserState extends PhoneSiteDetails {
   fullscreenOrigin?: string;
   showStartPage?: boolean;
   startupContentReady?: boolean;
+  paintPending?: boolean;
+  paintUnavailable?: string;
   restorePreviewKey?: string;
   previewReady?: boolean;
   webDocument?: boolean;
@@ -569,18 +585,29 @@ struct PhoneBrowser {
   @State private restorePreviewKey: string = '';
   private restoreTimer: number = -1;
   @State private paint: StartupPaint | undefined = undefined;
+  @State private paintTiles: PaintTile[] = [];
+  private requestedPaintRow?: number;
+  private paintViewportHeight: number = 0;
+  private failedPaintRows: number[] = [];
   @State private paintVisible: boolean = false;
+  @State private paintPending: boolean = false;
+  @State private paintFading: boolean = false;
+  @State private paintOpacity: number = 1;
   @State private paintZoom: number = 1;
-  @State private paintProgress: number = -1;
+  private pendingStartupPaint?: BrowserState;
+  @State private completedPaintTab: number = -1;
+  private completedPaintUrl: string = '';
+  private completedPaintProgress: number = -1;
   private paintScroller: Scroller = new Scroller();
   private paintPinch?: PaintPoint;
   private settledPaintPoint?: PaintPoint;
   private paintTouch: boolean = false;
   private paintScrolling: boolean = false;
   private paintReady: boolean = false;
-  private paintTimer: number = -1;
   private paintRun: number = 0;
   private paintBackgrounded: boolean = false;
+  private paintStage?: window.WindowStage;
+  private pausedPaintKey: string = '';
   @StorageLink('phoneLastSearchEngine') lastSearchEngine: string = '';
   @StorageLink('phoneLastHomeProvider') lastHomeProvider: string = '';
   @StorageLink('phoneBackdrop') savedBackdrop: string = '';
@@ -1017,6 +1044,13 @@ struct PhoneBrowser {
     this.getUIContext().getHostContext()?.eventHub.on(CLIPBOARD_BLOCKED_EVENT, this.clipboardBlocked);
     const context = this.getUIContext().getHostContext();
     if (context) {
+      try {
+        const stage = (context as common.UIAbilityContext).windowStage;
+        stage.on('windowStageEvent', this.onPaintStage);
+        this.paintStage = stage;
+      } catch {
+        // Page hide still handles ordinary backgrounding without a stage.
+      }
       this.previewCache = new PhoneTabPreviews(context.cacheDir, (key: string, preview?: SavedTabPreview) => {
         if (preview) {
           this.savedPreviews.set(key, preview);
@@ -1259,6 +1293,7 @@ struct PhoneBrowser {
           regular.previewReady = state.previewReady;
           regular.restorePreviewKey = state.restorePreviewKey;
           regular.startupContentReady = state.startupContentReady;
+          regular.paintPending = state.paintPending;
         }
         if (!this.privateMode && this.activeId === state.navigationTab) { this.updateNavigation(state); }
         return;
@@ -1537,7 +1572,7 @@ struct PhoneBrowser {
         this.sites = state.sites;
         return;
       }
-      if (state.paintKey !== undefined) {
+      if (state.paintKey !== undefined || state.paintUnavailable !== undefined) {
         this.receivePaint(state);
         return;
       }
@@ -1603,6 +1638,7 @@ struct PhoneBrowser {
         this.maybeOfferNotifications();
       }
       if (!this.privateMode && !this.awaitingRestore) { this.presentRegular(state); }
+      if (this.pendingStartupPaint && !this.awaitingRestore) { this.attachStartupPaint(); }
       if (focusOnRestore && !this.earlyCommand) { this.requestSuggestions(this.address); }
       if (!this.awaitingRestore && this.earlyCommand) {
         const cmd = this.earlyCommand;
@@ -1693,11 +1729,11 @@ struct PhoneBrowser {
     }
     if (this.activeId !== tab.id || this.currentUrl !== tab.url) { this.zoomPanel = false; }
     this.activeId = tab.id;
+    this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
     this.updateNavigation(state);
     this.pageColor = state.pageColor ?? -1;
     this.back = state.back;
     this.forward = state.forward;
-    this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
     this.updateContinuation();
     if (activated && this.nativeScene() === '最近打开的标签页') { this.loadRecentTabs(); }
     if (activated && this.nativeScene() === 'history' && this.visitedManagers.has(tab.id)) { ++this.libraryChange; }
@@ -1760,6 +1796,17 @@ struct PhoneBrowser {
       this.updateWebPull();
     }
     this.loadProgress = state.loadProgress ?? -1;
+    // Completion owns the rest of this load. A new navigation can also
+    // restart the progress counter without an intervening stop event.
+    if (this.completedPaintTab !== -1) {
+      if (!this.loading || this.activeId !== this.completedPaintTab ||
+          this.currentUrl !== this.completedPaintUrl ||
+          (this.loadProgress >= 0 && this.loadProgress < this.completedPaintProgress)) {
+        this.completedPaintTab = -1;
+      } else if (this.loadProgress >= 0) {
+        this.completedPaintProgress = this.loadProgress;
+      }
+    }
     const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
     const restore = !this.showStartPage && !state.startupContentReady && !this.privateMode &&
       !this.signinStage && !this.pageFullscreen && !!tab?.previewKey &&
@@ -1767,7 +1814,8 @@ struct PhoneBrowser {
     if (this.paint) {
       if (!tab || this.paint.tab !== tab.id || this.paint.key !== tab.previewKey ||
           this.privateMode || this.signinStage || this.pageFullscreen || this.showStartPage ||
-          this.pdfPreview || (!restore && !state.startupContentReady)) {
+          this.pdfPreview || (!restore && !state.startupContentReady) ||
+          (this.paintFading && (restore || this.currentUrl !== this.completedPaintUrl))) {
         this.clearPaint();
       } else if (state.startupContentReady) {
         if (this.paintVisible) {
@@ -1779,6 +1827,7 @@ struct PhoneBrowser {
       }
     }
     if (!this.paintReady) { this.updateRestorePreview(restore ? state.restorePreviewKey! : ''); }
+    this.paintPending = restore && !!state.paintPending && this.restoringWebPage && !this.paintVisible;
     // The selected surface now owns its own restore placeholder, if needed.
     // Do not leave a second bitmap over a live page until the network is idle.
     if (this.toolbarSwipePreview || this.toolbarSwipeSettling) {
@@ -1796,32 +1845,131 @@ struct PhoneBrowser {
     if (tab?.previewKey && (state.previewReady || this.isStart(tab.url))) { this.scheduleTabPreview(tab); }
   }
 
+  // StartupPaintPreview attaches to the selected tab. The OHOS player and
+  // the restored tab model arrive separately. Validate against the selected
+  // document only after both are available, before exposing any pixels.
+  private attachStartupPaint(): void {
+    if (this.awaitingRestore || this.windowWidth <= 0) { return; }
+    const pending = this.pendingStartupPaint;
+    this.pendingStartupPaint = undefined;
+    if (pending) { this.receivePaint(pending); }
+  }
+
   private receivePaint(state: BrowserState): void {
+    if (state.paintUnavailable !== undefined) {
+      if (state.paintUnavailable === this.restorePreviewKey) { this.paintPending = false; }
+      if (this.regularState?.restorePreviewKey === state.paintUnavailable) {
+        this.regularState.paintPending = false;
+      }
+      return;
+    }
+    if ((this.awaitingRestore || this.windowWidth <= 0) && state.paintRow === 0 &&
+        !this.paint && this.pageVisible && !this.privateMode && !this.signinStage &&
+        !this.vaultRequest && state.paintKey && state.paintJpeg && !this.pendingStartupPaint) {
+      this.pendingStartupPaint = state;
+      return;
+    }
     const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
-    if (!state.paintKey || this.paint?.key === state.paintKey) { return; }
-    const ratio = state.paintAspect ?? 0;
-    const offset = state.paintOffset ?? -1;
+    if (!state.paintKey) { return; }
+    const row = state.paintRow;
+    const current = this.paint;
+    if (current && current.key === state.paintKey) {
+      if (row === undefined || row !== this.requestedPaintRow || this.paintReady) { return; }
+      this.requestedPaintRow = undefined;
+      if (current.tab !== this.activeId || this.privateMode || !this.pageVisible) {
+        this.clearPaint();
+        return;
+      }
+      if (!state.paintJpeg) { this.paintTileFailed(current, row); return; }
+      this.paintTiles = this.paintTiles.concat([this.makePaintTile(current, row, state.paintJpeg)]);
+      this.updatePaintTiles(current);
+      return;
+    }
+    const columns = state.paintColumns ?? 0;
+    const extent = state.paintHeight ?? 0;
+    const rows = state.paintRows ?? 0;
+    const anchor = state.paintAnchor ?? -1;
     const viewport = state.paintViewport ?? 0;
     if (!this.pageVisible || !this.restoringWebPage || this.awaitingRestore || this.paint ||
         this.privateMode || this.signinStage || this.pageFullscreen || this.showStartPage ||
         this.tabSheet || this.pdfPreview || !tab || tab.url !== this.currentUrl ||
         state.paintKey !== this.restorePreviewKey || tab.previewKey !== state.paintKey ||
-        !state.paintJpeg || !(ratio > 0 && viewport > 0 && offset >= 0) ||
-        !Number.isFinite(viewport + offset + ratio) || this.windowWidth <= 0 ||
-        1 / ratio > 5 * viewport || offset + viewport > 1 / ratio + 0.01) {
+        !state.paintJpeg || row !== 0 || this.windowWidth <= 0 ||
+        !Number.isInteger(columns) || columns < 1 || columns > 16384 ||
+        !Number.isInteger(extent) || extent < 1 || extent > 100000 ||
+        !(viewport >= 0.2 && viewport <= 5) || rows !== Math.max(1, Math.round(columns * viewport)) ||
+        !Number.isInteger(anchor) || anchor < 0 || anchor > Math.max(0, extent - rows)) {
+      if (state.paintKey === this.restorePreviewKey) { this.paintPending = false; }
       this.send('paintRelease', state.paintKey);
       return;
     }
     const width = this.windowWidth;
-    this.paint = { key: state.paintKey, tab: tab.id, source: 'data:image/jpeg;base64,' + state.paintJpeg,
-      width: width, height: width / ratio, offset: offset, viewport: viewport };
+    const frame: StartupPaint = { key:state.paintKey, tab:tab.id, columns:columns, rows:rows,
+      anchor:anchor, extent:extent, width:width, height:width * extent / columns,
+      offset:anchor / columns, viewport:viewport };
+    this.paintViewportHeight = 0;
+    this.failedPaintRows = [];
+    this.paintTiles = [this.makePaintTile(frame, 0, state.paintJpeg)];
+    this.paint = frame;
+  }
+
+  private makePaintTile(frame: StartupPaint, row: number, jpeg: string): PaintTile {
+    const y = frame.anchor + row * frame.rows;
+    const start = Math.max(0, y);
+    const end = Math.min(frame.extent, y + frame.rows);
+    return { row:row, top:start / frame.columns, height:(end - start) / frame.columns,
+      source:'data:image/jpeg;base64,' + jpeg };
+  }
+
+  private layoutPaint(frame: StartupPaint, width: number, height: number): void {
+    if (this.paint?.key !== frame.key || !(width > 0 && height > 0)) { return; }
+    if (Math.abs(width - frame.width) > 2) { this.clearPaint(); return; }
+    // Browser controls change the visible clip, not the recorded tile grid.
+    this.paintViewportHeight = height;
+    this.updatePaintTiles(frame);
+  }
+
+  private paintTileFailed(frame: StartupPaint, row: number): void {
+    if (this.paint?.key !== frame.key || this.paintReady) { return; }
+    if (!this.paintVisible) { this.clearPaint(); return; }
+    if (!this.failedPaintRows.includes(row)) { this.failedPaintRows.push(row); }
+    this.paintTiles = this.paintTiles.filter((tile: PaintTile) => tile.row !== row);
+    this.updatePaintTiles(frame);
+  }
+
+  // PlayerFrameBitmapState prioritizes intersecting tiles over adjacent
+  // ones. Recompute after each reply so a fling cannot queue obsolete rows.
+  private updatePaintTiles(frame: StartupPaint): void {
+    if (this.paint?.key !== frame.key || !this.paintVisible || this.paintReady) { return; }
+    const offset = this.paintScroller.currentOffset()?.yOffset ?? frame.offset * frame.width;
+    const top = Math.max(0, offset * frame.columns / (frame.width * this.paintZoom));
+    const visibleRows = this.paintViewportHeight > 0 ?
+      this.paintViewportHeight * frame.columns / frame.width : frame.rows;
+    const bottom = Math.min(frame.extent, top + visibleRows / this.paintZoom);
+    const first = Math.floor((top - frame.anchor) / frame.rows);
+    const last = Math.max(first, Math.ceil((bottom - frame.anchor) / frame.rows) - 1);
+    const wanted: number[] = [];
+    for (let row = first; row <= last; ++row) {
+      if (this.failedPaintRows.includes(row)) { this.clearPaint(); return; }
+      wanted.push(row);
+    }
+    if (frame.anchor + (last + 1) * frame.rows < frame.extent) { wanted.push(last + 1); }
+    if (frame.anchor + first * frame.rows > 0) { wanted.push(first - 1); }
+    const kept = this.paintTiles.filter((tile: PaintTile) => wanted.includes(tile.row));
+    if (kept.length !== this.paintTiles.length) { this.paintTiles = kept; }
+    if (this.requestedPaintRow !== undefined) { return; }
+    for (const row of wanted) {
+      if (this.failedPaintRows.includes(row) || kept.some((tile: PaintTile) => tile.row === row)) { continue; }
+      this.requestedPaintRow = row;
+      this.send('paintTile', JSON.stringify({key:frame.key, row:row}));
+      break;
+    }
   }
 
   private clearPaint(transferred: boolean = false): void {
     ++this.paintRun;
-    clearTimeout(this.paintTimer);
     this.settledPaintPoint = undefined;
-    if (this.paint && !transferred) {
+    if (this.paint && !transferred && !this.paintFading) {
       // Release only the matching playback. A new background capture may
       // already be underway and must survive this notification.
       this.send('paintRelease', this.paint.key);
@@ -1831,20 +1979,24 @@ struct PhoneBrowser {
       this.restoringWebPage = false;
     }
     this.paintVisible = false;
+    this.paintPending = false;
+    this.paintFading = false;
+    this.paintOpacity = 1;
     this.paintReady = false;
     this.paint = undefined;
+    this.paintTiles = [];
+    this.requestedPaintRow = undefined;
     this.paintPinch = undefined;
     this.paintZoom = 1;
     this.paintTouch = false;
     this.paintScrolling = false;
-    this.paintProgress = -1;
   }
 
   private paintDecoded(frame: StartupPaint): void {
     if (this.paint?.key !== frame.key || this.paintVisible || !this.restoringWebPage) { return; }
-    // Android's TabbedPaintPreview blocks progress updates only while its
-    // player is actually shown. Keep the thumbnail underneath until decode.
+    this.paintPending = false;
     this.paintVisible = true;
+    this.send('paintShown', frame.key);
     clearTimeout(this.restoreTimer);
     this.restoreTimer = setTimeout(() => {
       if (this.paint?.key === frame.key) {
@@ -1862,7 +2014,7 @@ struct PhoneBrowser {
 
   private finishPaint(): void {
     const frame = this.paint;
-    if (!frame || !this.paintReady || this.paintTouch || this.paintScrolling || this.paintPinch) { return; }
+    if (!frame || !this.paintReady || this.paintFading || this.paintTouch || this.paintScrolling || this.paintPinch) { return; }
     // Read the settled position before a live-page layout can reset the
     // ArkUI scroller. A fractional horizontal inset is not horizontal travel.
     const settled = this.settledPaintPoint;
@@ -1871,20 +2023,29 @@ struct PhoneBrowser {
     point.x = point.scale === 1 ? 0 : Math.max(0, Math.min(1, point.x));
     point.y = Math.max(0, Math.min(frame.height / frame.width, point.y));
     const moved = Math.abs(point.y - frame.offset) * frame.width > 1 || point.scale !== 1;
-    // The native handoff consumes the player. A separate release is only
-    // needed when no handoff was sent.
-    if (moved) { this.send('paintScroll', JSON.stringify(point)); }
-    this.getUIContext().animateTo({curve:settingsPageSpring}, () => { this.clearPaint(moved); });
+    // TabbedPaintPreview.remove releases native resources immediately, but
+    // keeps the last decoded frame intact while the document takes input.
+    clearTimeout(this.restoreTimer);
+    this.settledPaintPoint = undefined;
+    this.paintFading = true;
+    this.restoringWebPage = false;
     this.restorePreviewKey = '';
-    // Android LoadProgressSimulator advances ten ticks over about 100ms.
-    // Keep the native loadProgress untouched for stop/reload and later loads.
-    const run = this.paintRun;
-    this.paintProgress = 0;
-    this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
-      if (run !== this.paintRun) { return; }
-      this.getUIContext().animateTo({duration:100,curve:Curve.Linear}, () => { this.paintProgress = 1; });
-      this.paintTimer = setTimeout(() => { if (run === this.paintRun) { this.paintProgress = -1; } }, 130);
-    }));
+    if (moved) { this.send('paintScroll', JSON.stringify(point)); }
+    else { this.send('paintRelease', frame.key); }
+    // Only cross-fade the preview. Keep the same load silent through completion.
+    const run = ++this.paintRun;
+    this.completedPaintTab = this.activeId;
+    this.completedPaintUrl = this.currentUrl;
+    this.completedPaintProgress = this.loadProgress;
+    this.getUIContext().animateTo({duration:500, curve:Curve.EaseInOut, onFinish: () => {
+      if (run === this.paintRun && this.paintFading) { this.clearPaint(true); }
+    }}, () => { this.paintOpacity = 0; });
+  }
+
+  private showWebProgress(): boolean {
+    if (this.privateMode) { return this.loadProgress >= 0; }
+    return !this.paintVisible && !(this.paintPending && this.restoringWebPage) &&
+      this.loadProgress >= 0 && this.completedPaintTab !== this.activeId;
   }
 
   private updateRestorePreview(key: string): void {
@@ -1892,7 +2053,7 @@ struct PhoneBrowser {
     // preview. Only a different tab/URL or a new restore gets another window.
     if (this.restorePreviewKey === key && (key || !this.restoringWebPage)) { return; }
     clearTimeout(this.restoreTimer);
-    if (this.paint || (this.paintProgress >= 0 && key)) { this.clearPaint(); }
+    if (this.paint) { this.clearPaint(); }
     this.restorePreviewKey = key;
     this.restoringWebPage = !!key;
     if (key) {
@@ -2113,6 +2274,7 @@ struct PhoneBrowser {
     if (this.toolbarAxis || this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
     this.windowWidth = width;
     this.windowHeight = height;
+    if (this.pendingStartupPaint) { this.attachStartupPaint(); }
     this.landscape = wide;
     this.largeScreen = tablet;
     this.syncBarColors();
@@ -2502,6 +2664,59 @@ struct PhoneBrowser {
     }
   }
 
+  private onPaintStage = (event: window.WindowStageEventType): void => {
+    if (event === window.WindowStageEventType.PAUSED) {
+      this.pauseStartupPaint();
+    } else if (event === window.WindowStageEventType.RESUMED && this.pageVisible) {
+      this.resumeStartupPaint();
+    }
+  };
+
+  private pauseStartupPaint(): void {
+    // Recents can dismiss the mission before onPageHide gets a turn.
+    // INACTIVE alone (e.g. a dialog taking focus) is not a capture signal.
+    if (!this.pageVisible || this.awaitingRestore || this.privateMode || this.vaultRequest ||
+        this.signinStage || this.loading || this.restoringWebPage || this.pageFullscreen ||
+        this.showStartPage || this.pdfPreview || this.tabSheet) { return; }
+    const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
+    if (!tab?.previewKey || tab.url !== this.currentUrl || !/^https?:\/\//i.test(tab.url) ||
+        this.pausedPaintKey === tab.previewKey || previewMemory.blocksCapture()) { return; }
+    this.pausedPaintKey = tab.previewKey;
+    this.paintBackgrounded = true;
+    this.send('paintCapture');
+  }
+
+  private hideStartupPaint(): void {
+    if (this.privateMode || this.awaitingRestore || this.vaultRequest) { return; }
+    // Capture() removes the previous recording first. Do not interrupt a
+    // pending capture for the same document when PAUSED is followed by HIDDEN.
+    const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
+    if (this.pausedPaintKey && tab?.previewKey === this.pausedPaintKey &&
+        tab.url === this.currentUrl) { return; }
+    this.paintBackgrounded = true;
+    // The user can leave while the startup player still owns the page.
+    // Ask native to keep only that displayed recording, never a thumbnail.
+    const frame = this.paint;
+    const retain = frame && this.paintVisible && this.restoringWebPage && !this.paintReady &&
+      !this.paintFading && !this.signinStage && !this.pageFullscreen && !this.showStartPage &&
+      !this.pdfPreview && !this.tabSheet && tab && frame.tab === tab.id &&
+      frame.key === this.restorePreviewKey && frame.key === tab.previewKey && tab.url === this.currentUrl;
+    // Returning an already displayed recording does not allocate a new one.
+    if (!retain && previewMemory.blocksCapture()) {
+      this.send('paintForget');
+      return;
+    }
+    this.send('paintCapture', retain && frame ? frame.key : '');
+  }
+
+  private resumeStartupPaint(): void {
+    this.pausedPaintKey = '';
+    if (this.paintBackgrounded) {
+      this.paintBackgrounded = false;
+      this.send('paintForget');
+    }
+  }
+
   onPageShow(): void {
     this.pageVisible = true;
     this.updateWindowPrivacy(true);
@@ -2513,10 +2728,7 @@ struct PhoneBrowser {
     }
     // A warm return never plays the background recording. On the first
     // foreground notification leave the previous process's recording alone.
-    if (this.paintBackgrounded) {
-      this.paintBackgrounded = false;
-      this.send('paintForget');
-    }
+    this.resumeStartupPaint();
     this.transferTask?.foreground();
     this.receiveContinuation();
     this.receiveFiles();
@@ -2537,6 +2749,10 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    if (this.pendingStartupPaint?.paintKey) {
+      this.send('paintRelease', this.pendingStartupPaint.paintKey);
+      this.pendingStartupPaint = undefined;
+    }
     this.openingTab = undefined;
     this.dismissPageAction();
     this.googleVerification.cancel();
@@ -2573,14 +2789,9 @@ struct PhoneBrowser {
     this.clearSnackbars();
     if (!this.awaitingRestore) {
       this.send('saveRegular');
-      // Native validates eligibility again and retires any previous recording
-      // even if this tab is no longer capturable.
-      if (!this.privateMode) {
-        this.paintBackgrounded = true;
-        this.send('paintCapture');
-      }
+      this.hideStartupPaint();
     }
-    if (this.paint || this.paintProgress >= 0) { this.clearPaint(); this.restoringWebPage = false; }
+    if (this.paint) { this.clearPaint(); this.restoringWebPage = false; }
     if (!this.privateMode && !this.showStartPage && !this.tabSheet && this.activeId >= 0) { this.send('overview', String(this.activeId)); }
     this.scheduledPreview = '';
     this.pageVisible = false;
@@ -2603,6 +2814,12 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    try {
+      this.paintStage?.off('windowStageEvent', this.onPaintStage);
+    } catch {
+      // The stage may already be gone.
+    }
+    this.paintStage = undefined;
     this.clearPaint();
     this.pageVisible = false;
     this.updateContinuation();
@@ -3120,7 +3337,7 @@ struct PhoneBrowser {
   }
 
   private showTabs(): void {
-    if (this.paint || this.paintProgress >= 0) { this.clearPaint(); }
+    if (this.paint) { this.clearPaint(); }
     if (this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
     this.stopPrivateFill();
     if (this.privateMore) { this.clearPrivateSelection(); }
@@ -3526,11 +3743,14 @@ struct PhoneBrowser {
   toolbarSwipePlaceholder() {
     if (this.toolbarSwipePreview) {
       Stack({ alignContent: Alignment.TopStart }) {
-        Image(this.toolbarSwipePreview.source)
-          .width(this.toolbarSwipeFrame.width).height(this.toolbarSwipeFrame.height)
-          .position({ x: this.toolbarSwipeFrame.x, y: this.toolbarSwipeFrame.y })
-          .objectFit(ImageFit.Cover).syncLoad(true)
-          .onError(() => { if (!this.toolbarSwipeSettling) { this.dropToolbarSwipePreview(); } })
+        Stack({ alignContent: Alignment.TopStart }) {
+          Image(this.toolbarSwipePreview.source)
+            .width('100%').aspectRatio(this.toolbarSwipePreview.aspect)
+            .constraintSize({ maxHeight: 10000 }).position({ x: 0, y: 0 })
+            .objectFit(ImageFit.Contain).syncLoad(true)
+            .onError(() => { if (!this.toolbarSwipeSettling) { this.dropToolbarSwipePreview(); } })
+        }.width(this.toolbarSwipeFrame.width).height(this.toolbarSwipeFrame.height)
+          .position({ x: this.toolbarSwipeFrame.x, y: this.toolbarSwipeFrame.y }).clip(true)
       }.width('100%').height('100%').backgroundColor(this.browserSurface())
         .translate({ x: this.toolbarSwipeX })
         .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
@@ -5398,7 +5618,7 @@ struct PhoneBrowser {
                       selectingTab: boolean = false): void {
     const regularSelection = selectingTab && !toPrivate && !this.privateMode;
     if (toPrivate) {
-      if (this.paint || this.paintProgress >= 0) { this.clearPaint(); this.restoringWebPage = false; }
+      if (this.paint) { this.clearPaint(); this.restoringWebPage = false; }
       this.cancelDiscover(); this.clearSnackbars('tabs');
     }
     if (toPrivate !== this.privateMode) {
@@ -8677,30 +8897,40 @@ struct PhoneBrowser {
   @Builder
   paintPlayer(frame: StartupPaint) {
     Scroll(this.paintScroller) {
-      Image(frame.source).width(frame.width * this.paintZoom).height(frame.height * this.paintZoom)
-        .objectFit(ImageFit.Fill).draggable(false).accessibilityLevel('no')
-        .onComplete((event) => {
-          if (event?.loadingStatus === 1) { this.paintDecoded(frame); }
-        })
-        .onError(() => { if (this.paint?.key === frame.key) { this.clearPaint(); } })
+      Stack({ alignContent: Alignment.TopStart }) {
+        ForEach(this.paintTiles, (tile: PaintTile) => {
+          Image(tile.source).width(frame.width * this.paintZoom)
+            .height(tile.height * frame.width * this.paintZoom)
+            .position({ x:0, y:tile.top * frame.width * this.paintZoom })
+            .objectFit(ImageFit.Fill).draggable(false).accessibilityLevel('no')
+            .onComplete((event) => {
+              if (event?.loadingStatus === 1 && tile.row === 0 && !this.paintVisible) {
+                this.paintDecoded(frame);
+                this.updatePaintTiles(frame);
+              }
+            })
+            .onError(() => { this.paintTileFailed(frame, tile.row); })
+        }, (tile: PaintTile) => frame.key + ':' + tile.row.toString())
+      }.width(frame.width * this.paintZoom).height(frame.height * this.paintZoom)
     }.id('phonePaintPreview').width('100%').height('100%').clip(true)
       .scrollable(ScrollDirection.FREE).edgeEffect(EdgeEffect.None).scrollBar(BarState.Off)
       .initialOffset({xOffset:0, yOffset:frame.width * frame.offset})
       .onAreaChange((_: Area, area: Area) => {
-        // Orientation, fold or split-window changed while the player was starting.
-        if (this.paint?.key === frame.key &&
-            (Math.abs(Number(area.width) - frame.width) > 2 ||
-             Math.abs(Number(area.height) - frame.width * frame.viewport) > 12)) { this.clearPaint(); }
+        this.layoutPaint(frame, Number(area.width), Number(area.height));
       })
       .onDisAppear(() => { if (this.paint?.key === frame.key) { this.clearPaint(); } })
-      .opacity(this.paintVisible ? 1 : 0)
-      .hitTestBehavior(this.paintVisible ? HitTestMode.Block : HitTestMode.None)
+      // Fade one clipped image layer over the live surface. Applying alpha
+      // independently to the tiles and an opaque backing causes a dark pulse.
+      .renderGroup(true)
+      .opacity(this.paintVisible ? this.paintOpacity : 0)
+      .hitTestBehavior(this.paintVisible && !this.paintFading ? HitTestMode.Block : HitTestMode.None)
       .onTouch((event: TouchEvent) => {
         this.paintTouch = event.type !== TouchType.Up && event.type !== TouchType.Cancel;
         if (!this.paintTouch && this.paintReady) {
           this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => this.finishPaint()));
         }
       })
+      .onDidScroll(() => { this.updatePaintTiles(frame); })
       .onScrollStart(() => { this.paintScrolling = true; })
       .onScrollStop(() => {
         if (frame.key !== this.paint?.key) { return; }
@@ -8727,6 +8957,7 @@ struct PhoneBrowser {
           this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
             if (this.paint?.key === anchor.key) {
               this.paintScroller.scrollTo({xOffset:Math.max(0, x), yOffset:Math.max(0, y), animation:false});
+              this.updatePaintTiles(frame);
             }
           }));
         })
@@ -8919,7 +9150,7 @@ struct PhoneBrowser {
               bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0
             })
           }, (source: string) => this.activeId.toString() + ':' + source)
-        } else if (this.restoringWebPage && !this.privateMode && !this.signinStage &&
+        } else if ((this.restoringWebPage || this.paintFading) && !this.privateMode && !this.signinStage &&
             !this.pageFullscreen && !this.nativeScene()) {
           Column() {
             Stack() {
@@ -8932,10 +9163,10 @@ struct PhoneBrowser {
               }
               if (this.paint) { this.paintPlayer(this.paint) }
             }.id('phoneRestorePreview').width('100%').layoutWeight(1).clip(true)
-              .transition(TransitionEffect.asymmetric(TransitionEffect.IDENTITY, TransitionEffect.OPACITY))
-              .backgroundColor(this.colors.page).accessibilityText('正在恢复标签页')
+              .backgroundColor(this.paintFading ? Color.Transparent : this.colors.page)
+              .accessibilityText('正在恢复标签页')
               // Never send a tap on a static preview to the page behind it.
-              .hitTestBehavior(HitTestMode.Default).onClick(() => {
+              .hitTestBehavior(this.paintFading ? HitTestMode.None : HitTestMode.Default).onClick(() => {
                 if (!this.paintVisible) {
                   if (this.paint) { this.clearPaint(); }
                   this.restoringWebPage = false;
@@ -8944,7 +9175,7 @@ struct PhoneBrowser {
           }.width('100%').height('100%').padding({
             top: this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
             bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0
-          })
+          }).hitTestBehavior(this.paintFading ? HitTestMode.None : HitTestMode.Default)
         }
       }.id('phoneTabSurface').width('100%').height('100%')
         .translate({ x: this.toolbarDragX, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
@@ -9008,9 +9239,8 @@ struct PhoneBrowser {
             .backgroundColor(this.colors.tabStrip)
         }
         if (this.translationPhase && !this.passwordNotice && !this.pageActionMessage && this.currentUrl && !this.privateMode && !this.editing && !this.finding) { this.translationMessage() }
-        if (!this.paintVisible && (this.loadProgress >= 0 || this.paintProgress >= 0) &&
-            !this.showStartPage && !this.editing && !this.tabSheet && !this.finding) {
-          Progress({ value: (this.paintProgress >= 0 ? this.paintProgress : this.loadProgress) * 100,
+        if (this.showWebProgress() && !this.showStartPage && !this.editing && !this.tabSheet && !this.finding) {
+          Progress({ value: this.loadProgress * 100,
             total: 100, type: ProgressType.Linear })
             .id('phoneLoadProgress').width('100%').height(2)
             .position({ x: 0, y: this.toolbarAtBottom() ? '100%' : this.toolbarTop() + 56 }).translate({ y: this.toolbarAtBottom() ? -(58 + this.bottomInset) : 0 })

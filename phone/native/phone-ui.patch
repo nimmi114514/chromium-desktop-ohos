@@ -309,11 +309,13 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,270 @@
+@@ -2,17 +2,272 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
++#include <cmath>
 +#include <map>
++#include "net/disk_cache/phone_cache.h"
 +#include <set>
 +#include "device/fido/cable/phone_cable.h"
  #include "chrome/browser/ui/ohos/execute_command_singleton.h"
@@ -580,7 +582,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -31,10 +284,30 @@
+@@ -31,10 +286,30 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -611,7 +613,7 @@
 
  using namespace ohos::adapter;
 
-@@ -77,6 +350,5643 @@
+@@ -77,6 +352,5798 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -1812,6 +1814,10 @@
 +
 +std::string PhoneRestorePreviewKey(content::WebContents* contents, bool finished);
 +const char kPhoneRestoreContentPainted = 0;
++const char kPhoneRestoreMeaningfulPaint = 0;
++bool PhonePlayingPreview(content::WebContents* contents);
++bool PhonePreviewPending(content::WebContents* contents);
++void ArmPhonePreviewFallback(content::Page& page);
 +
 +// An ordinary link also starts life with an empty document. Only an explicit
 +// NTP entry should display the start page.
@@ -1838,13 +1844,24 @@
 +  if (entry && !entry->IsInitialEntry())
 +    state.Set("showStartPage", PhoneStartPage(entry->GetVirtualURL()) || PhoneStartPage(entry->GetURL()));
 +  const bool painted = contents->CompletedFirstVisuallyNonEmptyPaint();
-+  const bool ready = painted ||
-+      contents->GetPrimaryPage().GetUserData(&kPhoneRestoreContentPainted) ||
-+      contents->GetPrimaryMainFrame()->IsErrorDocument() ||
++  // The first text can be just a header. Keep the interactive player
++  // through that frame, but never hold a static thumbnail for this signal.
++  auto& page = contents->GetPrimaryPage();
++  const bool has_content = painted || page.GetUserData(&kPhoneRestoreContentPainted) ||
 +      (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
 +       !contents->GetController().GetLastCommittedEntry()->IsInitialEntry());
++  bool ready = page.GetUserData(&kPhoneRestoreMeaningfulPaint) ||
++               contents->GetPrimaryMainFrame()->IsErrorDocument();
++  if (!ready && has_content) {
++    if (PhonePlayingPreview(contents))
++      ArmPhonePreviewFallback(page);
++    else
++      ready = true;
++  }
 +  state.Set("previewReady", painted);
 +  state.Set("startupContentReady", ready);
++  if (!ready && PhonePreviewPending(contents))
++    state.Set("paintPending", true);
 +  state.Set("restorePreviewKey", PhoneRestorePreviewKey(contents, ready));
 +  state.Set("loading", contents->IsLoading());
 +  state.Set("loadProgress", contents->ShouldShowLoadingUI() ? contents->GetLoadProgress() : -1.0);
@@ -1970,14 +1987,26 @@
 +  void DidStartLoading() override { PublishNavigation(); }
 +  void DidStopLoading() override { PublishNavigation(); }
 +  void OnFirstContentfulPaintInPrimaryMainFrame(base::TimeTicks) override {
-+    // A short first chunk can paint well before parsing ends. Uncover the
-+    // presented document, but keep the stronger threshold for new captures.
++    // A stalled request or a page without meaningful paint metrics must
++    // not leave a preview covering usable controls indefinitely.
 +    if (PhoneRestorePreviewKey(web_contents(), /*finished=*/false).empty())
 +      return;
 +    web_contents()->GetPrimaryPage().SetUserData(
 +        &kPhoneRestoreContentPainted, std::make_unique<base::SupportsUserData::Data>());
-+    PhoneRestorePreviewKey(web_contents(), /*finished=*/true);
 +    PublishNavigation();
++  }
++  static void FinishPreview(base::WeakPtr<content::Page> page) {
++    if (!page || !page->IsPrimary() ||
++        page->GetUserData(&kPhoneRestoreMeaningfulPaint))
++      return;
++    auto* contents = content::WebContents::FromRenderFrameHost(&page->GetMainDocument());
++    if (!contents || PhoneRestorePreviewKey(contents, false).empty())
++      return;
++    page->SetUserData(&kPhoneRestoreMeaningfulPaint,
++                      std::make_unique<base::SupportsUserData::Data>());
++    auto* observer = static_cast<PhonePageColors*>(contents->GetUserData(&kUserDataKey));
++    if (observer)
++      observer->PublishNavigation();
 +  }
 +  void DidFirstVisuallyNonEmptyPaint() override { PublishNavigation(); }
 +  void LoadProgressChanged(double) override { PublishNavigation(); }
@@ -3483,7 +3512,7 @@
 +}
 +
 +// Keep just the last regular foreground page. The numeric directory is private
-+// to the phone player. A separate one-use ticket binds it to the full random
++// to the phone player. A separate foreground ticket binds it to the full random
 +// tab token and URL digest (tab handles are recycled across restarts).
 +class PhonePaint final : public base::SupportsUserData::Data,
 +                         public paint_preview::PlayerCompositorDelegate {
@@ -3514,6 +3543,27 @@
 +    SetCompressOnClose(false);
 +  }
 +
++  // Suppress the toolbar as soon as the startup player owns the restore.
++  // Only a decoded image can delay the handoff to the live document.
++  static bool Pending(content::WebContents* contents) {
++    auto* owner = static_cast<PhonePaint*>(
++        contents->GetBrowserContext()->GetUserData(&kOwner));
++    return owner && !owner->shown_ && !owner->key_.empty() &&
++           owner->page_.get() == contents;
++  }
++
++  static bool Playing(content::WebContents* contents) {
++    auto* owner = static_cast<PhonePaint*>(
++        contents->GetBrowserContext()->GetUserData(&kOwner));
++    return owner && owner->shown_ && owner->page_.get() == contents &&
++           !PhoneRestorePreviewKey(contents, false).empty();
++  }
++
++  void Shown(content::WebContents* page, const std::string& key) {
++    if (sent_ && key_ == key && page_.get() == page && Current())
++      shown_ = true;
++  }
++
 +  void Release(const std::string& key) {
 +    if (!key_.empty() && key_ == key)
 +      Forget();
@@ -3530,6 +3580,8 @@
 +              self->profile_->RemoveUserData(&kOwner);
 +          }, weak_.GetWeakPtr()));
 +    }
++    if (!shown_ && !key_.empty())
++      SendPhoneMessage(widget_, base::DictValue().Set("paintUnavailable", key_));
 +    page_.reset();
 +    key_.clear();
 +    auto* files = service_->GetFileMixin();
@@ -3537,8 +3589,31 @@
 +    files->GetTaskRunner()->PostTask(FROM_HERE, base::BindOnce(
 +        [](base::FilePath path, scoped_refptr<paint_preview::FileManager> manager) {
 +          base::DeleteFile(path);
++          base::DeleteFile(path.AddExtensionASCII("playing"));
 +          manager->DeleteArtifactSet(manager->CreateKey(kSlot));
 +        }, ticket_, manager));
++  }
++
++  // Restore claims the ticket before decoding. Only return it on an
++  // interrupted handoff confirmed by both the UI and the active player.
++  // Rename on the same file sequence so the original expiry is unchanged.
++  static bool RetainOnHide(Profile* profile, content::WebContents* page,
++                           const std::string& key) {
++    if (key.empty() || !Playing(page))
++      return false;
++    auto* player = Get(profile);
++    if (!player || player->key_ != key || !player->Current() ||
++        page->IsFullscreen() || page->GetPrimaryMainFrame()->IsErrorDocument() ||
++        (!page->IsLoading() && page->CompletedFirstVisuallyNonEmptyPaint()))
++      return false;
++    player->service_->GetFileMixin()->GetTaskRunner()->PostTask(FROM_HERE,
++        base::BindOnce([](base::FilePath path) {
++          base::ReplaceFile(path.AddExtensionASCII("playing"), path, nullptr);
++        }, player->ticket_));
++    // Drop the single-use compositor before ArkUI releases the old layer.
++    // Its timeout and late release must not erase the returned ticket.
++    profile->RemoveUserData(&kOwner);
++    return true;
 +  }
 +
 +  void Capture(tabs::TabInterface* tab) {
@@ -3560,7 +3635,8 @@
 +    // Use the recorder's own layout offsets. The Android service normally
 +    // takes these from Java's RenderCoordinates, which Aura doesn't have.
 +    service_->CaptureTab(kSlot, page, false, 1.f, -1, -1, base::BindOnce(
-+        &PhonePaint::Captured, weak_.GetWeakPtr(), page->GetWeakPtr(), key, size));
++        &PhonePaint::Captured, weak_.GetWeakPtr(), page->GetWeakPtr(), key, size),
++        Service::CapturePurpose::kPhoneStartup);
 +  }
 +
 +  void Restore(tabs::TabInterface* tab, int widget) {
@@ -3581,7 +3657,7 @@
 +          if (!base::GetFileInfo(path, &info) || base::Time::Now() < info.last_modified ||
 +              base::Time::Now() - info.last_modified > base::Hours(24) ||
 +              !base::ReadFileToStringWithMaxSize(path, &bytes, 512) ||
-+              !base::DeleteFile(path))
++              !base::ReplaceFile(path, path.AddExtensionASCII("playing"), nullptr))
 +            return gfx::Size();
 +          auto data = base::JSONReader::ReadDict(bytes, base::JSON_PARSE_RFC);
 +          if (!data || !data->FindString("key") || *data->FindString("key") != key)
@@ -3590,6 +3666,18 @@
 +                           data->FindInt("height").value_or(0));
 +        }, ticket_, key_),
 +        base::BindOnce(&PhonePaint::Play, weak_.GetWeakPtr()));
++  }
++
++  // A tile request addresses the current recording only, never a URL.
++  void Tile(content::WebContents* page, const std::string& value) {
++    if (!sent_ || busy_ || page_.get() != page || !Current() || value.size() > 512)
++      return;
++    auto input = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++    if (!input || !input->FindString("key") || *input->FindString("key") != key_)
++      return;
++    auto row = input->FindInt("row");
++    if (row && *row >= -region_.height() && *row <= region_.height())
++      RequestRow(*row);
 +  }
 +
 +  void Interact(content::WebContents* page, bool link, const std::string& value) {
@@ -3694,51 +3782,86 @@
 +                         float, std::unique_ptr<ui::AXTreeUpdate>) override {
 +    if (status != paint_preview::CompositorStatus::OK || !response ||
 +        !Current() || PhoneRestorePreviewKey(page_.get(), false) != key_)
-+      return;
++      return Forget();
 +    root_ = response->root_frame_guid;
 +    auto it = response->frames.find(root_);
 +    if (it == response->frames.end())
-+      return;
++      return Forget();
 +    const auto size = it->second->scroll_extents;
 +    const auto scroll = it->second->scroll_offsets;
 +    if (size.IsEmpty() || size.width() > 16384 || size.height() > 100000 ||
 +        scroll.width() || scroll.height() >= size.height())
-+      return;
-+    // Request at most three viewports around the saved scroll position,
-+    // bounded to four million decoded pixels on wide/foldable displays.
-+    const int rows = std::max(1, int(size.width() * viewport_));
-+    int height = std::min(size.height(), rows * 3);
-+    int top = std::clamp(scroll.height() - rows, 0, size.height() - height);
-+    region_ = gfx::Rect(0, top, size.width(), height);
-+    offset_ = double(scroll.height() - top) / size.width();
-+    float factor = std::min({1280.f / size.width(), 4800.f / height,
-+        std::sqrt(4000000.f / size.width() / height), 2.f});
-+    RequestBitmap(std::nullopt, gfx::Rect(0, int(top * factor),
-+                  int(size.width() * factor), int(height * factor)), factor,
-+        base::BindOnce(&PhonePaint::Bitmap, weak_.GetWeakPtr()));
++      return Forget();
++    // Like Android PlayerFrameBitmapState, request the visible viewport
++    // before its neighbours. Anchor row zero at the saved scroll position
++    // so the initial frame never depends on a second tile.
++    region_ = gfx::Rect(size);
++    rows_ = std::max(1, int(std::lround(size.width() * viewport_)));
++    anchor_ = std::min(scroll.height(), std::max(0, size.height() - rows_));
++    // PlayerManager fits the recording to the host's physical width. Keep
++    // hit-testing and row boundaries in the original recording coordinates.
++    auto* view = page_->GetRenderWidgetHostView();
++    const int width = view ? view->GetVisibleViewportSizeDevicePx().width() : 0;
++    const float target = std::max(1.f, float(width) / size.width());
++    factor_ = std::min({target, 2048.f / size.width(), 4096.f / rows_,
++        std::sqrt(2800000.f / size.width() / rows_)});
++    RequestRow(0);
 +  }
 +
-+  void Bitmap(BitmapStatus status, const SkBitmap& bitmap) {
-+    if (status != BitmapStatus::kSuccess || bitmap.drawsNothing() || !Current())
++  void RequestRow(int row) {
++    const int64_t start = anchor_ + int64_t(row) * rows_;
++    const int top = std::clamp<int64_t>(start, 0, region_.height());
++    const int bottom = std::clamp<int64_t>(start + rows_, 0, region_.height());
++    if (bottom <= top)
 +      return;
++    // Round shared boundaries once; adjacent clips neither overlap nor gap.
++    const int y = std::lround(top * factor_);
++    const int end = std::lround(bottom * factor_);
++    if (end <= y) {
++      Show(row, {});
++      return;
++    }
++    busy_ = true;
++    RequestBitmap(std::nullopt,
++        gfx::Rect(0, y, std::max(1, int(std::lround(region_.width() * factor_))), end - y),
++        factor_, base::BindOnce(&PhonePaint::Bitmap, weak_.GetWeakPtr(), row));
++  }
++
++  void Bitmap(int row, BitmapStatus status, const SkBitmap& bitmap) {
++    if (!Current())
++      return;
++    if (status != BitmapStatus::kSuccess || bitmap.drawsNothing()) {
++      Show(row, {});
++      return;
++    }
 +    SkBitmap pixels = bitmap;
 +    pixels.setImmutable();
 +    base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE,
-+        {base::TaskPriority::USER_VISIBLE}, base::BindOnce([](SkBitmap image) {
++        {sent_ ? base::TaskPriority::USER_VISIBLE : base::TaskPriority::USER_BLOCKING},
++        base::BindOnce([](SkBitmap image) {
 +          auto bytes = gfx::JPEGCodec::Encode(image, 90);
 +          return bytes && bytes->size() <= 1536 * 1024 ?
 +              base::Base64Encode(*bytes) : std::string();
-+        }, std::move(pixels)), base::BindOnce(&PhonePaint::Show, weak_.GetWeakPtr()));
++        }, std::move(pixels)), base::BindOnce(&PhonePaint::Show, weak_.GetWeakPtr(), row));
 +  }
 +
-+  void Show(std::string image) {
-+    if (image.empty() || !Current() || PhoneRestorePreviewKey(page_.get(), false) != key_)
++  void Show(int row, std::string image) {
++    busy_ = false;
++    if (!Current() || PhoneRestorePreviewKey(page_.get(), false) != key_)
 +      return;
++    if (!sent_ && image.empty()) {
++      Forget();
++      return;
++    }
 +    sent_ = true;
 +    SendPhoneMessage(widget_, base::DictValue().Set("paintKey", key_)
 +        .Set("paintJpeg", std::move(image))
-+        .Set("paintAspect", double(region_.width()) / region_.height())
-+        .Set("paintOffset", offset_).Set("paintViewport", viewport_));
++        .Set("paintRow", row)
++        .Set("paintColumns", region_.width())
++        .Set("paintRows", rows_)
++        .Set("paintHeight", region_.height())
++        .Set("paintAnchor", anchor_)
++        .Set("paintViewport", viewport_));
 +  }
 +
 +  base::WeakPtr<Profile> profile_;
@@ -3749,12 +3872,36 @@
 +  int widget_ = 0;
 +  bool attempted_ = false;
 +  bool sent_ = false;
++  bool shown_ = false;
 +  base::UnguessableToken root_;
 +  gfx::Rect region_;
 +  double viewport_ = 0;
-+  double offset_ = 0;
++  int anchor_ = 0;
++  int rows_ = 0;
++  float factor_ = 1;
++  bool busy_ = false;
 +  base::WeakPtrFactory<PhonePaint> weak_{this};
 +};
++
++// FMP may be absent (for example on a page with long-lived requests).
++// Start one watchdog from the first usable content, never from launch.
++void ArmPhonePreviewFallback(content::Page& page) {
++  static const char armed = 0;
++  if (page.GetUserData(&armed))
++    return;
++  page.SetUserData(&armed, std::make_unique<base::SupportsUserData::Data>());
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce(&PhonePageColors::FinishPreview, page.GetWeakPtr()),
++      base::Seconds(1));
++}
++
++bool PhonePreviewPending(content::WebContents* contents) {
++  return PhonePaint::Pending(contents);
++}
++
++bool PhonePlayingPreview(content::WebContents* contents) {
++  return PhonePaint::Playing(contents);
++}
 +
 +std::unique_ptr<base::Pickle> SnapshotPhoneTabs(BrowserWindowInterface* browser) {
 +  auto* tabs = browser->GetTabStripModel();
@@ -3940,7 +4087,10 @@
 +    if (tabs->GetActiveWebContents() != restored[selected])
 +      tabs->ActivateTabAt(tabs->GetIndexOfWebContents(restored[selected]));
 +    CloseWebContents(window.get(), startup, false);
-+    restored[selected]->GetController().LoadIfNecessary();
++    // Match LoadRestoredTabIfVisible. If the window is still hidden,
++    // WebContents activates the controller on its first visible transition.
++    if (restored[selected]->GetVisibility() == content::Visibility::VISIBLE)
++      restored[selected]->GetController().LoadIfNecessary();
 +  }
 +  for (int i = 0; i < count; ++i) {
 +    const auto& group = entries[i].group;
@@ -4857,6 +5007,9 @@
 +  auto& navigation = contents->GetController();
 +  if (action == "paintCapture" || action == "paintForget" ||
 +      action == "paintRelease" || action == "paintLink" || action == "paintScroll") {
++    if (action == "paintCapture" &&
++        PhonePaint::RetainOnHide(browser->GetProfile(), contents, value))
++      return;
 +    if (auto* paint = PhonePaint::Get(browser->GetProfile(), action == "paintCapture")) {
 +      if (action == "paintCapture")
 +        paint->Capture(tabs->GetActiveTab());
@@ -5861,6 +6014,10 @@
 +}
 +}  // namespace
 +
++void PhonePreviewMeaningfulPaint(base::WeakPtr<content::Page> page) {
++  PhonePageColors::FinishPreview(std::move(page));
++}
++
 +namespace phone_gpm {
 +namespace {
 +struct Pending {
@@ -6255,7 +6412,7 @@
  }
 
  // static
-@@ -127,12 +6037,49 @@
+@@ -127,12 +6194,65 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -6277,6 +6434,20 @@
 +          if (PhoneWidget(item) != widget)
 +            return true;
 +          const auto action = param.user_data.substr(split + 1);
++          if (action == "phoneCacheVisibility") {
++            disk_cache::SetPhoneAppBackgrounded(param.url == "background");
++            return false;
++          }
++          if (action == "paintShown") {
++            if (auto* paint = PhonePaint::Get(item->GetProfile()))
++              paint->Shown(item->GetTabStripModel()->GetActiveWebContents(), param.url);
++            return false;
++          }
++          if (action == "paintTile") {
++            if (auto* paint = PhonePaint::Get(item->GetProfile()))
++              paint->Tile(item->GetTabStripModel()->GetActiveWebContents(), param.url);
++            return false;
++          }
 +          if (action == "select" && !item->GetProfile()->IsOffTheRecord() &&
 +              !phone_vault::IsVaultProcess()) {
 +            const auto window = item->GetWeakPtr();
@@ -6291,7 +6462,9 @@
 +          }
 +          RunPhoneAction(item, action, param.url);
 +          // Restore publishes the completed model. Preview and startup queries reply separately.
-+          if (action != "resumeRegular" && action != "overview" && action != "themeInitColorScheme" &&
++          if (action != "paintRelease" && action != "paintForget" &&
++              action != "paintCapture" && action != "paintScroll" &&
++              action != "resumeRegular" && action != "overview" && action != "themeInitColorScheme" &&
 +              !(action == "siteSettings" && param.url.empty()) &&
 +              action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
 +              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
@@ -16181,9 +16354,52 @@
    CHECK(plaintext);
    if (ciphertext.empty()) {
      plaintext->clear();
+--- a/chrome/browser/paint_preview/services/paint_preview_tab_service.h
++++ b/chrome/browser/paint_preview/services/paint_preview_tab_service.h
+@@ -59,6 +59,10 @@
+
+   bool CacheInitialized() const { return cache_ready_; }
+
++  // Only the single foreground recording for OHOS phone startup is required
++  // under pressure. Other captures retain the upstream best-effort policy.
++  enum class CapturePurpose { kBestEffort, kPhoneStartup };
++
+   // Captures a Paint Preview of |contents| which should be associated with
+   // |tab_id| for storage. |callback| is invoked on completion to indicate
+   // status.
+@@ -68,7 +72,8 @@
+                   float page_scale_factor,
+                   int scroll_offset_x,
+                   int scroll_offset_y,
+-                  FinishedCallback callback);
++                  FinishedCallback callback,
++                  CapturePurpose purpose = CapturePurpose::kBestEffort);
+
+   // Destroys the Paint Preview associated with |tab_id|. This MUST be called
+   // when a tab is closed to ensure the captured contents don't outlive the tab.
 --- a/chrome/browser/paint_preview/services/paint_preview_tab_service.cc
 +++ b/chrome/browser/paint_preview/services/paint_preview_tab_service.cc
-@@ -365,10 +365,13 @@
+@@ -138,11 +138,14 @@
+                                         float page_scale_factor,
+                                         int x,
+                                         int y,
+-                                        FinishedCallback callback) {
+-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-
+-  // If the system is under memory pressure don't try to capture.
+-  if (memory_limit() <= base::MemoryLimit::ModeratePressureThreshold()) {
++                                        FinishedCallback callback,
++                                        CapturePurpose purpose) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++  // Preserve the capture and decoded-image budgets below even when the
++  // foreground preview must be attempted under memory pressure.
++  if (purpose != CapturePurpose::kPhoneStartup &&
++      memory_limit() <= base::MemoryLimit::ModeratePressureThreshold()) {
+     return;
+   }
+
+@@ -365,10 +368,13 @@
    // Override viewport state for root frame.
    result->proto.mutable_metadata()->set_page_scale_factor(
        task->page_scale_factor());
@@ -16234,3 +16450,266 @@
    base::DiscardableMemoryAllocator::SetInstance(
        discardable_shared_memory_manager_.get());
  }
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -90,6 +90,7 @@
+ #include "net/cert/asn1_util.h"
+ #include "net/disk_cache/backend_experiment.h"
+ #include "net/disk_cache/buildflags.h"
++#include "net/disk_cache/phone_cache.h"
+ #include "net/http/http_auth_preferences.h"
+ #include "net/http/http_util.h"
+ #include "net/net_buildflags.h"
+@@ -1410,8 +1411,15 @@
+     network_context_params->file_paths =
+         ::network::mojom::NetworkContextFilePaths::New();
+
+-    network_context_params->file_paths->http_cache_directory =
+-        base_cache_path.Append(chrome::kCacheDirname);
++    base::FilePath http_cache_root = base_cache_path.Append(chrome::kCacheDirname);
++    // Keep the profile/partition root. PopulateHttpCacheDirectories adds
++    // Cache_Data and its siblings under the selected backend's root.
++    if (command_line->HasSwitch("ohos-phone-ui") &&
++        !disk_cache::InBackendExperiment()) {
++      http_cache_root =
++          http_cache_root.AppendASCII(disk_cache::kPhoneSimpleCacheDirectory);
++    }
++    network_context_params->file_paths->http_cache_directory = http_cache_root;
+     network_context_params->file_paths->data_directory =
+         path.Append(chrome::kNetworkDataDirname);
+     network_context_params->file_paths->unsandboxed_data_path = path;
+--- /dev/null
++++ b/net/disk_cache/phone_cache.h
+@@ -0,0 +1,22 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef NET_DISK_CACHE_PHONE_CACHE_H_
++#define NET_DISK_CACHE_PHONE_CACHE_H_
++
++#include "net/base/net_export.h"
++
++namespace disk_cache {
++
++// Keep the Simple cache and its auxiliary files separate from the Blockfile
++// cache. A rollback must never interpret one backend's index as the other's.
++inline constexpr char kPhoneSimpleCacheDirectory[] = "PhoneSimple";
++
++// The phone network service runs in process. Notify HTTP indexes on their own
++// sequences without blocking the UI on writes or retaining a profile.
++NET_EXPORT void SetPhoneAppBackgrounded(bool backgrounded);
++
++}  // namespace disk_cache
++
++#endif  // NET_DISK_CACHE_PHONE_CACHE_H_
+--- a/net/disk_cache/simple/simple_index.cc
++++ b/net/disk_cache/simple/simple_index.cc
+@@ -5,6 +5,7 @@
+ #include "net/disk_cache/simple/simple_index.h"
+
+ #include <algorithm>
++#include <atomic>
+ #include <limits>
+ #include <string>
+ #include <utility>
+@@ -12,7 +13,9 @@
+ #include "base/check_op.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/no_destructor.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/observer_list_threadsafe.h"
+ #include "base/pickle.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_tokenizer.h"
+@@ -26,6 +29,7 @@
+ #include "net/base/net_errors.h"
+ #include "net/disk_cache/backend_cleanup_tracker.h"
+ #include "net/disk_cache/memory_entry_data_hints.h"
++#include "net/disk_cache/phone_cache.h"
+ #include "net/disk_cache/simple/simple_entry_format.h"
+ #include "net/disk_cache/simple/simple_histogram_macros.h"
+ #include "net/disk_cache/simple/simple_index_delegate.h"
+@@ -39,6 +43,20 @@
+ #endif
+
+ namespace {
++
++// Only the phone's on-disk HTTP indexes participate. ObserverListThreadSafe
++// posts to the registration sequence and invalidates pending notifications
++// when a NetworkContext or profile is destroyed.
++std::atomic_bool g_phone_backgrounded{false};
++
++base::ObserverListThreadSafe<disk_cache::SimpleIndex>& PhoneHttpIndexes() {
++  static base::NoDestructor<
++      scoped_refptr<base::ObserverListThreadSafe<disk_cache::SimpleIndex>>>
++      indexes(base::MakeRefCounted<
++              base::ObserverListThreadSafe<disk_cache::SimpleIndex>>(
++          base::ObserverListPolicy::EXISTING_ONLY));
++  return **indexes;
++}
+
+ // How many milliseconds we delay writing the index to disk since the last cache
+ // operation has happened.
+@@ -265,8 +283,21 @@
+                                           INDEX_WRITE_REASON_IDLE);
+ }
+
++void SetPhoneAppBackgrounded(bool backgrounded) {
++  if (g_phone_backgrounded.exchange(backgrounded) == backgrounded ||
++      !backgrounded) {
++    return;
++  }
++  // Reuse Android's app-stop write reason and serialized index format.
++  PhoneHttpIndexes().Notify(FROM_HERE, &SimpleIndex::WriteToDisk,
++                            SimpleIndex::INDEX_WRITE_REASON_ANDROID_STOPPED);
++}
++
+ SimpleIndex::~SimpleIndex() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (cache_type_ == net::DISK_CACHE) {
++    PhoneHttpIndexes().RemoveObserver(this);
++  }
+
+   // Fail all callbacks waiting for the index to come up.
+   for (auto& callback : to_run_when_initialized_) {
+@@ -276,6 +307,9 @@
+
+ void SimpleIndex::Initialize(base::Time cache_mtime) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (cache_type_ == net::DISK_CACHE) {
++    PhoneHttpIndexes().AddObserver(this);
++  }
+
+ #if BUILDFLAG(IS_ANDROID)
+   if (app_status_listener_getter_) {
+@@ -615,8 +649,10 @@
+ void SimpleIndex::PostponeWritingToDisk() {
+   if (!initialized_)
+     return;
+-  const int delay = app_on_background_ ? kWriteToDiskOnBackgroundDelayMSecs
+-                                       : kWriteToDiskDelayMSecs;
++  const bool backgrounded = app_on_background_ ||
++      (cache_type_ == net::DISK_CACHE && g_phone_backgrounded.load());
++  const int delay = backgrounded ? kWriteToDiskOnBackgroundDelayMSecs
++                                 : kWriteToDiskDelayMSecs;
+   // If the timer is already active, Start() will just Reset it, postponing it.
+   write_to_disk_timer_.Start(FROM_HERE, base::Milliseconds(delay),
+                              write_to_disk_cb_);
+@@ -679,8 +715,12 @@
+
+   // The actual IO is asynchronous, so calling WriteToDisk() shouldn't slow the
+   // merge down much.
+-  if (load_result->flush_required)
++  if (load_result->flush_required) {
+     WriteToDisk(INDEX_WRITE_REASON_STARTUP_MERGE);
++  } else if (cache_type_ == net::DISK_CACHE && g_phone_backgrounded.load()) {
++    // The stop notification may have arrived before the index was ready.
++    WriteToDisk(INDEX_WRITE_REASON_ANDROID_STOPPED);
++  }
+
+   SIMPLE_CACHE_UMA(CUSTOM_COUNTS, "IndexNumEntriesOnInit2", cache_type_,
+                    entries_set_.size(), 0, 1000000, 50);
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -88,6 +88,7 @@
+ #include "net/device_bound_sessions/session_service.h"
+ #include "net/disk_cache/buildflags.h"
+ #include "net/disk_cache/disk_cache.h"
++#include "net/disk_cache/phone_cache.h"
+ #include "net/dns/context_host_resolver.h"
+ #include "net/dns/host_cache.h"
+ #include "net/dns/mapped_host_resolver.h"
+@@ -3046,7 +3047,13 @@
+         cache_params.logical_invalidation_path =
+             params_->file_paths->logical_invalidation_directory->path();
+       }
+-      cache_params.type = network_session_configurator::ChooseCacheType();
++      // The phone profile selects both the backend and the on-disk format
++      // through its dedicated cache root. Leave other NetworkContexts alone.
++      cache_params.type =
++          cache_params.path.DirName().BaseName().value() ==
++                  disk_cache::kPhoneSimpleCacheDirectory
++              ? net::URLRequestContextBuilder::HttpCacheParams::DISK_SIMPLE
++              : network_session_configurator::ChooseCacheType();
+
+       if (params_->http_cache_file_operations_factory) {
+         cache_params.file_operations_factory =
+--- a/components/paint_preview/common/serial_utils.cc
++++ b/components/paint_preview/common/serial_utils.cc
+@@ -91,7 +91,17 @@
+     return typeface->serialize(SkTypeface::SerializeBehavior::kDontIncludeData);
+   }
+
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_OHOS)
++  // Phone recordings are replayed on this device. OHOS may return a
++  // fallback for an unknown name and report system fonts as local streams.
++  // Omit the font bytes only if playback resolves to this exact typeface.
++  SkString family;
++  typeface->getFamilyName(&family);
++  auto system = skia::MakeTypefaceFromName(family.c_str(), typeface->fontStyle());
++  if (system && system->uniqueID() == typeface->uniqueID()) {
++    return typeface->serialize(SkTypeface::SerializeBehavior::kDontIncludeData);
++  }
++#elif BUILDFLAG(IS_ANDROID)
+   {
+     SkString familyName;
+     typeface->getFamilyName(&familyName);
+--- a/chrome/browser/page_load_metrics/page_load_metrics_initialize.cc
++++ b/chrome/browser/page_load_metrics/page_load_metrics_initialize.cc
+@@ -5,6 +5,8 @@
+ #include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
+
+ #include <memory>
++#include "content/public/browser/page.h"
++#include "content/public/browser/render_frame_host.h"
+ #include <string>
+ #include <utility>
+
+@@ -115,7 +117,34 @@
+ #include "extensions/common/constants.h"
+ #endif
+
++namespace chrome {
++void PhonePreviewMeaningfulPaint(base::WeakPtr<content::Page> page);
++}
++
+ namespace {
++
++// Match Android StartupPaintPreviewHelper. Tie the callback to the committed
++// document so late metrics cannot dismiss another navigation's preview.
++class PhonePreviewObserver final : public page_load_metrics::PageLoadMetricsObserver {
++ public:
++  ObservePolicy OnFencedFramesStart(content::NavigationHandle*, const GURL&) override {
++    return STOP_OBSERVING;
++  }
++  ObservePolicy OnPrerenderStart(content::NavigationHandle*, const GURL&) override {
++    return STOP_OBSERVING;
++  }
++  ObservePolicy OnCommit(content::NavigationHandle* handle) override {
++    page_ = handle->GetRenderFrameHost()->GetPage().GetWeakPtr();
++    return CONTINUE_OBSERVING;
++  }
++  void OnFirstMeaningfulPaintInMainFrameDocument(
++      const page_load_metrics::mojom::PageLoadTiming&) override {
++    chrome::PhonePreviewMeaningfulPaint(page_);
++  }
++
++ private:
++  base::WeakPtr<content::Page> page_;
++};
+ #if !BUILDFLAG(IS_ANDROID)
+ bool IsNonTabWebUI(content::BrowserContext* browser_context, const GURL& url) {
+   return TopChromeWebUIConfig::From(browser_context, url) != nullptr;
+@@ -220,6 +249,9 @@
+
+   // Observers for regular web pages.
+   RegisterCommonObservers(tracker);
++  if (navigation_handle->IsInPrimaryMainFrame() &&
++      navigation_handle->GetRestoreType() == content::RestoreType::kRestored)
++    tracker->AddObserver(std::make_unique<PhonePreviewObserver>());
+
+   if (!IsNoStatePrefetch(web_contents())) {
+     tracker->AddObserver(std::make_unique<AMPPageLoadMetricsObserver>());

@@ -5,43 +5,52 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 
 const source = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
-const methods = ['receivePaint', 'paintDecoded', 'paintPoint', 'finishPaint', 'clearPaint',
+const methods = ['pauseStartupPaint', 'hideStartupPaint', 'resumeStartupPaint', 'makePaintTile', 'layoutPaint', 'paintTileFailed', 'updatePaintTiles', 'attachStartupPaint', 'receivePaint', 'paintDecoded', 'paintPoint', 'finishPaint', 'showWebProgress', 'clearPaint',
   'updateRestorePreview', 'updateNavigation'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
   return source.slice(start, end + 4);
 });
+const stageHook = source.slice(source.indexOf('  private onPaintStage ='), source.indexOf('  private pauseStartupPaint('));
 const code = stripTypeScriptTypes(`
-  const settingsPageSpring = {}, Curve = { Linear: {} };
+  export const previewMemory = { blocksCapture:() => false };
+  const window = { WindowStageEventType: { PAUSED: 6, RESUMED: 5 } };
+  const settingsPageSpring = {}, Curve = { EaseInOut: {} };
   class PhoneMotionFrame { constructor(action) { this.onFrame = action; } }
   export class Browser {
+    ${stageHook}
     ${methods.join('\n')}
   }
 `);
-const { Browser } = await import('data:text/javascript,' + encodeURIComponent(code));
-const capture = { paintKey:'key', paintJpeg:'AA==', paintOffset:1.5, paintAspect:1/6, paintViewport:2 };
+const { Browser, previewMemory } = await import('data:text/javascript,' + encodeURIComponent(code));
+const capture = { paintKey:'key', paintJpeg:'AA==', paintRow:0, paintRows:800, paintColumns:400, paintAnchor:600, paintHeight:2400, paintViewport:2 };
 const loaded = { startupContentReady:true, loadProgress:0.6, loading:true };
 
 function setup(t) {
   t.mock.timers.enable({apis:['setTimeout']});
   const tab = { id:7, url:'https://example.test/path', previewKey:'key' };
-  const sent = [], frames = [], xy = { xOffset:0, yOffset:600 };
-  const ui = { animateTo:(_, action) => action(), postFrameCallback:frame => frames.push(frame) };
+  const shown = [], sent = [], frames = [], xy = { xOffset:0, yOffset:600 };
+  const animations = [];
+  const ui = { animateTo:(options, action) => {
+    animations.push(options);
+    action();
+    if (options.onFinish) frames.push({onFrame:options.onFinish, duration:options.duration});
+  } };
   const page = Object.assign(new Browser(), {
     activeId:tab.id, regularTabs:[tab], currentUrl:tab.url, isStart:() => false, pageVisible:true,
-    windowWidth:400, paintZoom:1, paintVisible:false, paintRun:0, paintProgress:-1,
+    windowWidth:400, paintFading:false, paintOpacity:1, completedPaintTab:-1, paintZoom:1, paintVisible:false, paintRun:0,
     getUIContext:() => ui, paintScroller:{ currentOffset:() => xy },
-    send:(command, value) => sent.push([command, command === 'paintRelease' ? value : JSON.parse(value)])
+    send:(command, value) => command === 'paintShown' ? shown.push(value) : sent.push([command, command === 'paintRelease' ? value : JSON.parse(value)])
   });
   page.updateNavigation({restorePreviewKey:'key', loadProgress:0.1, loading:true});
-  return { page, sent, frames, xy };
+  return { page, shown, sent, frames, xy, animations };
 }
 
 test('rejects stale recordings, hidden content and invalid clip geometry', t => {
   const { page, sent } = setup(t);
-  for (const change of [{paintKey:'other'}, {paintOffset:-2}, {paintOffset:5}, {paintAspect:NaN},
-    {paintAspect:0}, {paintViewport:Infinity}, {paintJpeg:''}]) {
+  for (const change of [{paintKey:'other'}, {paintAnchor:-2}, {paintAnchor:2000}, {paintHeight:NaN},
+    {paintColumns:0}, {paintViewport:Infinity}, {paintJpeg:''}]) {
     page.receivePaint({...capture, ...change});
     assert.equal(page.paint, undefined);
     assert.deepEqual(sent.pop(), ['paintRelease', change.paintKey || 'key']);
@@ -66,13 +75,12 @@ test('first content before decode keeps real progress and ignores late decode', 
   assert.equal(page.paintVisible, false);
   assert.equal(page.loadProgress, 0.6);
   assert.equal(page.restoringWebPage, false);
-  assert.equal(page.paintProgress, -1);
   assert.deepEqual(sent, [['paintRelease', 'key']]);
   assert.deepEqual(frames, []);
 });
 
 test('zoomed link hit testing and scroll handoff use the same image coordinates', t => {
-  const { page, sent, frames, xy } = setup(t);
+  const { page, sent, frames, xy, animations } = setup(t);
   page.receivePaint(capture);
   page.paintDecoded(page.paint);
   t.mock.timers.tick(4600);
@@ -92,12 +100,21 @@ test('zoomed link hit testing and scroll handoff use the same image coordinates'
   page.finishPaint();
   assert.deepEqual(sent, [['paintScroll', {key:'key', x:0.125, y:2, scale:2}]]);
   assert.equal(page.restoringWebPage, false);
-  assert.equal(page.paintVisible, false);
-  assert.equal(page.paintProgress, 0);
+  assert.equal(page.paintVisible, true);
+  assert.equal(page.paintFading, true);
+  assert.equal(page.paintZoom, 2);
+  assert.equal(page.paintTiles.length, 1);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].duration, 500);
+  assert.equal(animations.length, 1);
+  assert.equal(page.showWebProgress(), false);
+  t.mock.timers.tick(500);
+  assert.equal(page.showWebProgress(), false);
   frames.shift().onFrame();
-  assert.equal(page.paintProgress, 1);
-  t.mock.timers.tick(200);
-  assert.equal(page.paintProgress, -1);
+  assert.equal(page.paintVisible, false);
+  assert.equal(page.paintZoom, 1);
+  assert.deepEqual(page.paintTiles, []);
+  assert.equal(sent.length, 1);
   assert.equal(page.loading, true);
   assert.equal(page.loadProgress, 0.6);
 });
@@ -110,7 +127,6 @@ test('unchanged preview never overrides browser restoration or the following tab
   assert.deepEqual(sent, [['paintRelease', 'key']]);
   page.updateRestorePreview('next');
   frames.shift().onFrame();
-  assert.equal(page.paintProgress, -1);
   assert.equal(page.restorePreviewKey, 'next');
   assert.equal(page.restoringWebPage, true);
 });
@@ -140,11 +156,52 @@ test('a stalled restoration eventually uncovers the real page and keeps load sta
   assert.deepEqual(sent, [['paintRelease', 'key']]);
 });
 
-test('only a warm return forgets the capture and private tabs never capture', () => {
-  const start = source.indexOf('  onPageShow():');
-  const hide = source.indexOf('  onPageHide():');
-  assert.match(source.slice(start, hide), /if \(this\.paintBackgrounded\) \{\s*this\.paintBackgrounded = false;\s*this\.send\('paintForget'\)/);
-  assert.match(source.slice(hide), /if \(!this\.privateMode\) \{\s*this\.paintBackgrounded = true;\s*this\.send\('paintCapture'\)/);
+function stagePage(t) {
+  const { page, sent } = setup(t);
+  Object.assign(page, { loading:false, restoringWebPage:false, send:action => sent.push(action) });
+  return {page, sent};
+}
+
+test('recents starts capture before page hide and preserves the same recording', t => {
+  const { page, sent } = stagePage(t);
+  page.onPaintStage(5);
+  page.onPaintStage(3);
+  assert.deepEqual(sent, []);
+  page.onPaintStage(6);
+  assert.deepEqual(sent, ['paintCapture']);
+  page.onPaintStage(6);
+  page.hideStartupPaint();
+  assert.deepEqual(sent, ['paintCapture']);
+  page.onPaintStage(5);
+  page.resumeStartupPaint();
+  assert.deepEqual(sent, ['paintCapture', 'paintForget']);
+  page.onPaintStage(6);
+  assert.equal(sent.at(-1), 'paintCapture');
+});
+
+test('normal hide still captures when paused is absent or the document changed', t => {
+  const {page, sent} = stagePage(t);
+  page.hideStartupPaint();
+  page.resumeStartupPaint();
+  page.onPaintStage(6);
+  page.regularTabs[0].previewKey = 'next';
+  page.hideStartupPaint();
+  assert.deepEqual(sent, ['paintCapture','paintForget','paintCapture','paintCapture']);
+});
+
+test('recents excludes private and incomplete pages and leaves a cold ticket alone', t => {
+  const {page, sent} = stagePage(t);
+  for (const state of [{privateMode:true}, {vaultRequest:'challenge'}, {awaitingRestore:true},
+    {pageVisible:false}, {restoringWebPage:true}, {loading:true}, {activeId:8}, {signinStage:'web'}]) {
+    const other = Object.assign(new Browser(), { regularTabs:page.regularTabs, currentUrl:page.currentUrl,
+      activeId:7, pageVisible:true, send:page.send }, state);
+    other.onPaintStage(6);
+    if (state.privateMode || state.vaultRequest || state.awaitingRestore) other.hideStartupPaint();
+    other.onPaintStage(5);
+  }
+  assert.deepEqual(sent, []);
+  assert.match(source, /stage\.on\('windowStageEvent', this\.onPaintStage\)/);
+  assert.match(source, /paintStage\?\.off\('windowStageEvent', this\.onPaintStage\)/);
 });
 
 test('decode failure releases once and preserves the original thumbnail deadline', t => {
@@ -156,7 +213,6 @@ test('decode failure releases once and preserves the original thumbnail deadline
   page.clearPaint();
   assert.deepEqual(sent, [['paintRelease', 'key']]);
   assert.equal(page.restoringWebPage, true);
-  assert.equal(page.paintProgress, -1);
   t.mock.timers.tick(500);
   assert.equal(page.restoringWebPage, false);
   assert.equal(page.loadProgress, 0.1);
@@ -173,4 +229,271 @@ test('a relayout at first paint preserves the last completed drag without a comp
   page.updateNavigation(loaded);
   assert.deepEqual(sent, [['paintScroll', {key:'key', x:0, y:2.3, scale:1}]]);
   assert.equal(page.settledPaintPoint, undefined);
+});
+
+test('a recording arriving before the model is attached only to the restored tab', t => {
+  const { page, sent } = setup(t);
+  page.awaitingRestore = true;
+  page.receivePaint(capture);
+  assert.equal(page.paint, undefined);
+  assert.deepEqual(sent, []);
+  page.awaitingRestore = false;
+  page.attachStartupPaint();
+  assert.equal(page.pendingStartupPaint, undefined);
+  assert.equal(page.paint.key, capture.paintKey);
+});
+
+test('the selected document is rechecked after waiting for the model', t => {
+  const { page, sent } = setup(t);
+  page.awaitingRestore = true;
+  page.receivePaint(capture);
+  page.activeId = 8;
+  page.awaitingRestore = false;
+  page.attachStartupPaint();
+  assert.equal(page.pendingStartupPaint, undefined);
+  assert.equal(page.paint, undefined);
+  assert.deepEqual(sent, [['paintRelease', 'key']]);
+});
+
+test('handoff suppresses later progress from the same load but allows a restarted counter', t => {
+  const { page, frames } = setup(t);
+  page.receivePaint(capture);
+  page.paintDecoded(page.paint);
+  page.updateNavigation(loaded);
+  frames.shift().onFrame();
+  t.mock.timers.tick(200);
+  page.updateNavigation(loaded);
+  assert.equal(page.completedPaintTab, page.activeId);
+  assert.equal(page.loading, true);
+  assert.equal(page.loadProgress, 0.6);
+  page.updateNavigation({...loaded, loadProgress:0.7});
+  assert.equal(page.completedPaintTab, page.activeId);
+  assert.equal(page.showWebProgress(), false);
+  page.updateNavigation({...loaded, loadProgress:0.1});
+  assert.equal(page.completedPaintTab, -1);
+  assert.equal(page.showWebProgress(), true);
+});
+
+test('the first viewport is independent, adjacent tiles are clipped and bounded', t => {
+  const {page, sent, xy} = setup(t);
+  page.receivePaint(capture);
+  const frame = page.paint;
+  assert.equal(page.paintTiles.length, 1);
+  assert.equal(page.paintTiles[0].top, 1.5);
+  assert.equal(page.paintTiles[0].height, 2);
+  assert.deepEqual(sent, []);
+  page.paintDecoded(frame);
+  page.updatePaintTiles(frame);
+  assert.deepEqual(sent.pop(), ['paintTile', {key:'key', row:1}]);
+  page.receivePaint({...capture, paintRow:1});
+  assert.deepEqual(sent.pop(), ['paintTile', {key:'key', row:-1}]);
+  page.receivePaint({...capture, paintRow:-1});
+  assert.equal(page.paintTiles[2].top, 0);
+  assert.equal(page.paintTiles[2].height, 1.5);
+  assert.deepEqual(sent, []);
+  xy.yOffset = 1600;
+  page.updatePaintTiles(frame);
+  assert.deepEqual(sent.pop(), ['paintTile', {key:'key', row:2}]);
+  page.receivePaint({...capture, paintRow:2});
+  assert.deepEqual(page.paintTiles.map(tile => tile.row), [0, 1, 2]);
+  assert.equal(page.paintTiles[2].height, 0.5);
+  assert.deepEqual(sent, []);
+});
+
+test('a fling drops stale tiles and requests the new visible row before its neighbours', t => {
+  const {page, sent, xy} = setup(t);
+  page.receivePaint({...capture, paintHeight:50000});
+  const frame = page.paint;
+  page.paintDecoded(frame);
+  page.updatePaintTiles(frame);
+  xy.yOffset = 32600;
+  page.updatePaintTiles(frame);
+  assert.equal(sent.length, 1);
+  page.receivePaint({...capture, paintRow:1});
+  assert.deepEqual(sent.at(-1), ['paintTile', {key:'key', row:40}]);
+  page.receivePaint({...capture, paintRow:40});
+  assert.deepEqual(page.paintTiles.map(tile => tile.row), [40]);
+  page.clearPaint();
+  page.receivePaint({...capture, paintRow:41});
+  assert.equal(page.paint, undefined);
+  assert.equal(page.paintTiles.length, 0);
+});
+
+test('short recordings never request an out-of-document neighbour', t => {
+  const {page, sent, xy} = setup(t);
+  xy.yOffset = 0;
+  page.receivePaint({...capture, paintHeight:380, paintAnchor:0});
+  page.paintDecoded(page.paint);
+  page.updatePaintTiles(page.paint);
+  assert.equal(page.paintTiles[0].height, 0.95);
+  assert.deepEqual(sent, []);
+});
+
+test('an early bitmap waits for a measured window and rechecks the selected page', t => {
+  const { page, sent } = setup(t);
+  page.windowWidth = 0;
+  page.receivePaint(capture);
+  page.attachStartupPaint();
+  assert.equal(page.pendingStartupPaint, capture);
+  assert.equal(page.paint, undefined);
+  assert.deepEqual(sent, []);
+  page.windowWidth = 400;
+  page.attachStartupPaint();
+  assert.equal(page.paint.key, capture.paintKey);
+  assert.equal(page.pendingStartupPaint, undefined);
+});
+
+test('zero layout and toolbar height changes keep the player and use the actual clip', t => {
+  const { page, sent } = setup(t);
+  page.receivePaint(capture);
+  const frame = page.paint;
+  page.layoutPaint(frame, 0, 0);
+  page.layoutPaint(frame, 400, 856);
+  page.paintDecoded(frame);
+  page.updatePaintTiles(frame);
+  page.receivePaint({...capture, paintRow:1});
+  assert.equal(page.paintVisible, true);
+  assert.deepEqual(sent.at(-1), ['paintTile', {key:'key', row:2}]);
+  page.layoutPaint(frame, 720, 856);
+  assert.equal(page.paint, undefined);
+  assert.deepEqual(sent.at(-1), ['paintRelease', 'key']);
+});
+
+test('failed adjacent bitmap does not evict the first frame or loop on retries', t => {
+  const { page, sent, xy } = setup(t);
+  page.receivePaint(capture);
+  const frame = page.paint;
+  page.paintDecoded(frame);
+  page.updatePaintTiles(frame);
+  page.receivePaint({...capture, paintRow:1, paintJpeg:''});
+  page.receivePaint({...capture, paintRow:-1});
+  page.paintTileFailed(frame, -1);
+  page.updatePaintTiles(frame);
+  assert.equal(page.paintVisible, true);
+  assert.deepEqual(page.paintTiles.map(tile => tile.row), [0]);
+  assert.equal(sent.length, 2);
+  xy.yOffset += 20;
+  page.updatePaintTiles(frame);
+  assert.deepEqual(sent.at(-1), ['paintRelease', 'key']);
+});
+
+test('only a decoded interactive preview asks to wait for meaningful paint', t => {
+  const { page, shown, frames } = setup(t);
+  page.receivePaint(capture);
+  assert.deepEqual(shown, []);
+  page.paintDecoded({...page.paint, key:'stale'});
+  assert.deepEqual(shown, []);
+  page.paintDecoded(page.paint);
+  page.paintDecoded(page.paint);
+  assert.deepEqual(shown, ['key']);
+  page.updateNavigation(loaded);
+  frames.shift().onFrame();
+  assert.equal(page.paintVisible, false);
+});
+
+test('a live page winning the race never sends the player acknowledgement', t => {
+  const { page, shown } = setup(t);
+  page.receivePaint(capture);
+  const frame = page.paint;
+  page.updateNavigation(loaded);
+  page.paintDecoded(frame);
+  assert.deepEqual(shown, []);
+});
+
+test('only the matching pending preview suppresses initial progress until fallback', t => {
+  const { page } = setup(t);
+  assert.equal(page.showWebProgress(), true);
+  const pending = {restorePreviewKey:'key', paintPending:true, loadProgress:0.1, loading:true};
+  page.regularState = {...pending};
+  page.updateNavigation(pending);
+  assert.equal(page.showWebProgress(), false);
+  page.receivePaint({paintUnavailable:'other'});
+  assert.equal(page.showWebProgress(), false);
+  page.receivePaint({paintUnavailable:'key'});
+  assert.equal(page.showWebProgress(), true);
+  assert.equal(page.regularState.paintPending, false);
+  page.updateNavigation(pending);
+  page.receivePaint({...capture, paintJpeg:''});
+  assert.equal(page.showWebProgress(), true);
+});
+
+test('pending, decoding and visible preview keep the same progress bar hidden', t => {
+  const {page} = setup(t);
+  page.updateNavigation({restorePreviewKey:'key', paintPending:true, loadProgress:0.1, loading:true});
+  page.receivePaint(capture);
+  assert.equal(page.showWebProgress(), false);
+  page.paintDecoded(page.paint);
+  assert.equal(page.showWebProgress(), false);
+  page.clearPaint();
+  assert.equal(page.showWebProgress(), true);
+});
+
+test('the handoff never starts a toolbar bar and the next navigation still shows progress', t => {
+  const {page, frames, animations} = setup(t);
+  page.receivePaint(capture);
+  page.paintDecoded(page.paint);
+  page.updateNavigation(loaded);
+  for (let i = 0; i < 50; i++) {
+    assert.equal(page.showWebProgress(), false);
+    t.mock.timers.tick(10);
+  }
+  assert.equal(animations.length, 1);
+  frames.shift().onFrame();
+  for (const progress of [0.7, 0.9, 1]) {
+    page.updateNavigation({...loaded, loadProgress:progress});
+    assert.equal(page.showWebProgress(), false);
+  }
+  page.updateNavigation({...loaded, loading:false, loadProgress:-1});
+  assert.equal(page.showWebProgress(), false);
+  page.updateNavigation({...loaded, loadProgress:0.1});
+  assert.equal(page.showWebProgress(), true);
+});
+
+test('leaving mid-restore hands the displayed key back before releasing the player', t => {
+  const {page} = setup(t);
+  page.receivePaint(capture);
+  page.paintDecoded(page.paint);
+  const commands = [];
+  page.send = (action, value) => commands.push([action, value]);
+  page.onPaintStage(6);
+  page.hideStartupPaint();
+  page.clearPaint();
+  assert.deepEqual(commands, [['paintCapture', 'key'], ['paintRelease', 'key']]);
+  page.resumeStartupPaint();
+  assert.deepEqual(commands.at(-1), ['paintForget', undefined]);
+});
+
+test('only an acknowledged matching foreground restoration can renew playback', t => {
+  const {page} = setup(t);
+  page.receivePaint(capture);
+  const commands = [];
+  page.send = (action, value) => commands.push([action, value]);
+  page.hideStartupPaint();
+  assert.deepEqual(commands.pop(), ['paintCapture', '']);
+  page.paintDecoded(page.paint);
+  assert.deepEqual(commands.pop(), ['paintShown', 'key']);
+  for (const change of [{activeId:9}, {currentUrl:page.currentUrl + '/next'}, {restorePreviewKey:'next'},
+    {paintReady:true}, {paintFading:true}, {restoringWebPage:false}, {showStartPage:true},
+    {tabSheet:true}, {pageFullscreen:true}, {signinStage:'web'}, {pdfPreview:true}]) {
+    Object.assign(new Browser(), page, change).hideStartupPaint();
+    assert.deepEqual(commands.pop(), ['paintCapture', '']);
+  }
+  for (const change of [{privateMode:true}, {vaultRequest:'pending'}, {awaitingRestore:true}]) {
+    Object.assign(new Browser(), page, change).hideStartupPaint();
+    assert.equal(commands.pop(), undefined);
+  }
+});
+
+test('an active system warning suppresses new work but preserves the interrupted player', t => {
+  const {page, sent} = stagePage(t);
+  t.mock.method(previewMemory, 'blocksCapture', () => true);
+  page.onPaintStage(6);
+  page.hideStartupPaint();
+  assert.deepEqual(sent, ['paintForget']);
+  page.restoringWebPage = true;
+  page.loading = true;
+  page.receivePaint(capture);
+  page.paintDecoded(page.paint);
+  page.hideStartupPaint();
+  assert.equal(sent.at(-1), 'paintCapture');
 });

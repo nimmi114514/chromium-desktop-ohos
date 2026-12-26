@@ -278,3 +278,39 @@ test('a background reply cannot replay an obsolete loading bar when returning to
   assert.equal(page.loading, false);
   assert.equal(page.loadProgress, -1);
 });
+
+test('phone paint recordings omit only an exact system face, never a name fallback', () => {
+  const code = phoneHunks('components/paint_preview/common/serial_utils.cc');
+  const ohos = code.split('#if BUILDFLAG(IS_OHOS)')[1]?.split('#elif BUILDFLAG(IS_ANDROID)')[0];
+  assert.ok(ohos);
+  assert.match(ohos, /skia::MakeTypefaceFromName\(family\.c_str\(\), typeface->fontStyle\(\)\)/);
+  assert.match(ohos, /if \(system && system->uniqueID\(\) == typeface->uniqueID\(\)\) \{\s*return typeface->serialize\(SkTypeface::SerializeBehavior::kDontIncludeData\);\s*\}/);
+  assert.equal(ohos.match(/^\s*return\b/gm)?.length, 1);
+});
+
+test('an interrupted player can return its original ticket without extending the capture lifetime', () => {
+  const code = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
+  const retain = code.slice(code.indexOf('static bool RetainOnHide('), code.indexOf('void Capture(tabs::TabInterface* tab)'));
+  assert.match(retain, /key.empty\(\) \|\| !Playing\(page\)/);
+  assert.match(retain, /player->key_ != key \|\| !player->Current\(\)/);
+  assert.match(retain, /!page->IsLoading\(\) && page->CompletedFirstVisuallyNonEmptyPaint\(\)/);
+  assert.match(retain, /ReplaceFile\(path.AddExtensionASCII\("playing"\), path, nullptr\)/);
+  assert.match(retain, /RemoveUserData\(&kOwner\)/);
+  assert.doesNotMatch(retain, /WriteFile|TouchFile|Forget\(/);
+  assert.match(code, /ReplaceFile\(path, path.AddExtensionASCII\("playing"\), nullptr\)/);
+  assert.match(code, /DeleteFile\(path.AddExtensionASCII\("playing"\)\)/);
+  assert.match(code, /info.last_modified > base::Hours\(24\)/);
+  assert.match(code, /PhonePaint::RetainOnHide[\s\S]*?return;\s+if \(auto\* paint = PhonePaint::Get/);
+});
+
+test('only the foreground phone startup capture opts out of the pressure early return', () => {
+  const path = 'chrome/browser/paint_preview/services/paint_preview_tab_service';
+  const header = phoneHunks(path + '.h');
+  const service = phoneHunks(path + '.cc');
+  const phone = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
+  assert.match(header, /CapturePurpose purpose = CapturePurpose::kBestEffort/);
+  assert.match(service, /if \(purpose != CapturePurpose::kPhoneStartup &&\s*memory_limit\(\) <= base::MemoryLimit::ModeratePressureThreshold\(\)\) \{\s*return;/);
+  assert.match(phone, /service_->CaptureTab\(kSlot,[^;]+Service::CapturePurpose::kPhoneStartup\);/);
+  assert.equal(phone.match(/CapturePurpose::kPhoneStartup/g)?.length, 1);
+  assert.doesNotMatch(native, /PXlife427/);
+});
