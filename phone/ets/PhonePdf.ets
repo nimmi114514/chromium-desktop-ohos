@@ -1,4 +1,5 @@
 import { PdfView, pdfService, pdfViewManager } from '@kit.PDFKit';
+import { StatusBarBackToTop } from 'web_engine/src/main/ets/components/StatusBarBackToTop';
 import { PhoneColors } from './PhoneThemeColors';
 
 // Chromium supplies a random cache ID for the committed document. A URL,
@@ -12,6 +13,7 @@ export function phonePdfPath(tempDir: string, id: string): string {
 export struct PhonePdf {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop source: string;
+  @Prop backToTop: boolean = false;
   retry: () => void = () => {};
   private controller: pdfViewManager.PdfController = new pdfViewManager.PdfController();
   private mounted: boolean = false;
@@ -67,12 +69,21 @@ export struct PhonePdf {
     }
   }
 
+  private returnToTop(): void {
+    if (this.backToTop && this.mounted && this.opened && this.phase === 'ready') {
+      this.controller.goToPage(0);
+    }
+  }
+
   build() {
     Stack() {
       if (this.source !== 'loading' && this.source !== 'error') {
         PdfView({controller:this.controller, pageLayout:pdfService.PageLayout.LAYOUT_SINGLE,
           isContinuous:true, showScroll:true, pageFit:pdfService.PageFit.FIT_WIDTH})
           .width('100%').height('100%').onAppear(() => this.load())
+      }
+      if (this.backToTop && this.phase === 'ready') {
+        StatusBarBackToTop({ onBackToTop: () => this.returnToTop() })
       }
       if (this.phase !== 'ready') {
         Column({space:16}) {

@@ -267,6 +267,7 @@ export struct PhoneEdgeStretch {
 
 @Component
 export struct PhonePageScroll {
+  @Prop backToTop: boolean = true;
   @BuilderParam content: () => void = EmptyContent;
   scroller: Scroller = new Scroller();
   @Prop endInset: number = 0;
@@ -285,6 +286,7 @@ export struct PhonePageScroll {
       this.content()
     }.width('100%').height(this.fit ? 'auto' : '100%').align(this.alignment)
       .contentEndOffset(this.endInset).scrollBar(this.bar).edgeEffect(EdgeEffect.None)
+      .backToTop(this.backToTop)
       .onDidScroll(this.didScroll)
   }
 

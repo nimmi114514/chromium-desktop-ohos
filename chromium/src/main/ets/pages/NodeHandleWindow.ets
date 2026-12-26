@@ -35,6 +35,7 @@ import LogUtil from 'web_engine/src/main/ets/utils/LogUtil';
 import { NativeContext } from 'web_engine/src/main/ets/interface/CommonInterface';
 import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
 import { ContextType } from 'web_engine/src/main/ets/common/Constants';
+import { scrollWebToTop, StatusBarBackToTop } from 'web_engine/src/main/ets/components/StatusBarBackToTop';
  
 const TAG: string = 'NodeHandleWindow';
  
@@ -68,6 +69,9 @@ struct NodeHandleWindow {
   build() {
     Row() {
       WebNodeHandleWindow()
+      if (this.statusBarHeight > 0) {
+        StatusBarBackToTop({ onBackToTop: () => scrollWebToTop(this.nativeContext, this.xComponentId) })
+      }
     }.onKeyEvent((event?: KeyEvent) => {
       if (event) {
         if (event.type == KeyType.Down && event.keyCode == KeyCode.KEYCODE_ESCAPE) {

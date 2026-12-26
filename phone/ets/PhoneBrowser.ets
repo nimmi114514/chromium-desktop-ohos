@@ -67,6 +67,7 @@ import { PhoneLibrary, LibraryReply, LibraryRow, nextLibraryRequest } from './Ph
 import { WebWindow, WebNodeHandleWindow } from 'web_engine';
 import { BrowserStartupState } from 'web_engine/src/main/ets/utils/BrowserStartupRequest';
 import { BrowserStartupNotice } from 'web_engine/src/main/ets/components/BrowserStartupNotice';
+import { scrollWebToTop, StatusBarBackToTop } from 'web_engine/src/main/ets/components/StatusBarBackToTop';
 import { CommandType, ConfigData, ContextType } from 'web_engine/src/main/ets/common/Constants';
 import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
 import { NativeContext, WindowBound } from 'web_engine/src/main/ets/interface/CommonInterface';
@@ -528,7 +529,7 @@ struct PhoneNativeSelection {
         })
     }.width('100%').height(selectionAnchorHeight).clip(true)
       .scrollable(ScrollDirection.Vertical).initialOffset({yOffset: selectionAnchorLineHeight / 2})
-      .scrollBar(BarState.Off).enableScrollInteraction(false)
+      .scrollBar(BarState.Off).enableScrollInteraction(false).backToTop(false)
       .focusable(false).hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).accessibilityLevel('no-hide-descendants')
   }
 }
@@ -5182,7 +5183,7 @@ struct PhoneBrowser {
   privateStartPage() {
     Column() {
       Blank().height(this.toolbarTop() + 56).flexGrow(0)
-      PhonePageScroll({ content: this.privateHomeContent.bind(this) })
+      PhonePageScroll({ content: this.privateHomeContent.bind(this), backToTop: this.tabCanReturnToTop() })
         .width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor(this.colors.ntp)
   }
@@ -5416,7 +5417,7 @@ struct PhoneBrowser {
       }
       Column() {
         PhonePageScroll({ bar: BarState.Off, endInset: this.bottomInset, content: this.homeContent.bind(this),
-          scroller: this.ntpScroller, didScroll: () => {
+          scroller: this.ntpScroller, backToTop: this.tabCanReturnToTop(), didScroll: () => {
             // Avoid invalidating the header on every frame deep in Discover.
             this.ntpScrollY = Math.min(300, this.ntpScroller.currentOffset()?.yOffset ?? 0);
           },
@@ -8389,6 +8390,28 @@ struct PhoneBrowser {
       })
   }
 
+  // A covered tab stays mounted while the overlay handles its own scrolling.
+  private tabCanReturnToTop(): boolean {
+    return this.pageVisible && !this.pageFullscreen && !this.lockCoversTabs() &&
+      !this.tabSheet && !this.hubFlying && !this.openingTab && !this.toolbarSwipePreview &&
+      !this.library && !this.editing && !this.menuOpen && this.stripMenuId < 0 &&
+      !this.signinStage && !this.signinSheet && !this.customizingHome && !this.voiceRequest &&
+      !this.siteSheet && !this.bookmarkSheet && !this.zoomPanel && !this.translationPicker &&
+      !this.imagePreviewOpen && !this.imageFlightOpen && !this.selectionMenu;
+  }
+
+  private regularPageCanReturnToTop(): boolean {
+    return !this.privateMode && this.activeId >= 0 && !this.awaitingRestore &&
+      !this.restoringWebPage && !this.showStartPage && !this.nativeScene() &&
+      !this.pdfPreview && this.tabCanReturnToTop();
+  }
+
+  private returnWebPageToTop(): void {
+    if (this.regularPageCanReturnToTop() && !this.sitePromptId) {
+      scrollWebToTop(this.nativeContext, this.windowId, this.activeId);
+    }
+  }
+
   @Builder
   tabSurfaces() {
     Stack() {
@@ -8399,6 +8422,9 @@ struct PhoneBrowser {
         WebWindow({ phoneUi: true,
           onPhoneStartup: (state: BrowserStartupState, retry: () => void) => this.updateStartup(state, retry) })
       }
+      if (this.regularPageCanReturnToTop()) {
+        StatusBarBackToTop({ onBackToTop: () => this.returnWebPageToTop() })
+      }
     }.width('100%').height('100%').accessibilityLevel(this.editing || this.tabSheet || this.showStartPage || this.nativeScene() ? 'no-hide-descendants' : 'auto')
     .hitTestBehavior(this.nativeScene() ? HitTestMode.None : HitTestMode.Default)
     .visibility(this.privateMode ? Visibility.Hidden : Visibility.Visible)
@@ -8406,6 +8432,8 @@ struct PhoneBrowser {
       Column() {
         Refresh({refreshing:this.privateRefreshId === id}) {
         Web({ src: 'about:blank', controller: this.privatePages.get(id)!.controller, incognitoMode: true })
+          .backToTop(this.privateMode && this.activePrivate === id && !this.showStartPage &&
+            !this.nativeScene() && this.tabCanReturnToTop())
           .javaScriptOnDocumentStart([{script: PRIVATE_LOGIN_SCRIPT, scriptRules: ['*']}])
           .javaScriptAccess(true).domStorageAccess(true).databaseAccess(true).fileAccess(false)
           .onTextSelectionChange((text: string) => {
@@ -8541,7 +8569,7 @@ struct PhoneBrowser {
         } else if (this.pdfPreview && !this.privateMode && !this.signinStage && !this.nativeScene()) {
           ForEach([this.pdfPreview], (source: string) => {
             Column() {
-              PhonePdf({source:source, retry:() => this.action('reload')})
+              PhonePdf({source:source, retry:() => this.action('reload'), backToTop:this.tabCanReturnToTop()})
             }.width('100%').height('100%').padding({
               top: this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
               bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0

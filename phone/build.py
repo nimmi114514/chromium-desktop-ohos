@@ -70,8 +70,9 @@ def stage_shared_sources(project):
             archive.extractall(project, filter='data')
         if process.wait():
             raise RuntimeError('Cannot stage shared sources for the phone build')
-    # Both products must use the current display and JIT capability checks.
-    for path in ('adapter/DisplayAdapter.ets', 'utils/CmdArgsHelper.ets'):
+    # Keep the command IDs and status bar bridge in sync with the shared engine.
+    for path in ('adapter/DisplayAdapter.ets', 'utils/CmdArgsHelper.ets',
+                 'common/Constants.ets', 'components/StatusBarBackToTop.ets'):
         source = Path('web_engine/src/main/ets') / path
         copy(ROOT / source, project / source)
     for source in (Path('chromium/src/main/ets/entryability/ContinuationAbility.ets'),
