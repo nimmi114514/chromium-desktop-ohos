@@ -974,10 +974,23 @@ struct PhoneBrowser {
   private pendingFullscreenBars?: boolean;
   @State private startupState: BrowserStartupState = BrowserStartupState.Ready;
   private retryStartup?: () => void;
+  private launchFrameReady: boolean = false;
+  private launchResultReady: boolean = false;
 
   private updateStartup(state: BrowserStartupState, retry: () => void): void {
     this.startupState = state;
     this.retryStartup = state === BrowserStartupState.Ready ? undefined : retry;
+    this.launchResultReady = true;
+    this.finishLaunch();
+  }
+
+  private finishLaunch(): void {
+    // NodeHandle can report before the first frame and XComponent after it.
+    // During a brief profile handoff keep the existing splash over the host.
+    if (!this.launchVisible || !this.launchFrameReady || !this.launchResultReady) { return; }
+    this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
+      this.launchVisible = false;
+    });
   }
 
   @State desktopSite: boolean = false;
@@ -1867,11 +1880,8 @@ struct PhoneBrowser {
     // on the first build while retaining the existing splash and privacy layers.
     this.mountingEngine = true;
     this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
-      // Hand off the system starting window to the first rendered page.
-      // Engine startup and input never wait for the exit transition.
-      this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
-        this.launchVisible = false;
-      });
+      this.launchFrameReady = true;
+      this.finishLaunch();
     }));
   }
 
@@ -11716,7 +11726,7 @@ struct PhoneBrowser {
               TransitionEffect.scale({ x: 0.86, y: 0.86 })))
         }.width('100%').height('100%').backgroundColor($r('app.color.start_window_background'))
           .transition(TransitionEffect.asymmetric(TransitionEffect.IDENTITY, TransitionEffect.OPACITY))
-          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+          .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no-hide-descendants')
       }
       if (this.lockCoversTabs()) { this.privateLockScreen() }
       if (this.needsWindowPrivacy() && !this.privacyProtected) {

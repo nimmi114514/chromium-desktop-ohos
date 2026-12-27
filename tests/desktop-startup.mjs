@@ -7,17 +7,30 @@ import { runInNewContext } from 'node:vm';
 function setup() {
   const path = '../web_engine/src/main/ets/utils/BrowserStartupRequest.ts';
   const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-  const code = stripTypeScriptTypes(source.replaceAll('export ', ''), { mode: 'transform' });
+  const code = stripTypeScriptTypes(source.replace(/^import .*;$/gm, '').replaceAll('export ', ''), { mode: 'transform' });
   const timers = new Map();
+  let now = 0, serial = 0;
   const Request = runInNewContext(code + '\nBrowserStartupRequest', {
+    systemDateTime: { getUptime: () => now, TimeType: { STARTUP: 0 } },
     setTimeout(callback, delay) {
-      assert.equal(delay, 400);
-      timers.set(1, callback);
-      return 1;
+      assert.ok(delay > 0);
+      timers.set(++serial, { callback, due: now + delay });
+      return serial;
     },
     clearTimeout(id) { timers.delete(id); }
   });
-  return { Request, timers };
+  function advance(milliseconds) {
+    const until = now + milliseconds;
+    for (;;) {
+      const next = [...timers.entries()].sort((a,b) => a[1].due - b[1].due)[0];
+      if (!next || next[1].due > until) break;
+      timers.delete(next[0]);
+      now = next[1].due;
+      next[1].callback();
+    }
+    now = until;
+  }
+  return { Request, timers, advance, clock: () => now };
 }
 
 test('a successful launch waits for its own first presentation and reveals only once', () => {
@@ -48,17 +61,83 @@ test('tearing down a stage removes only that stage’s listener', () => {
   assert.deepEqual(seen, [2]);
 });
 
-test('a profile conflict reveals the waiting notice and keeps the retry active', () => {
-  const { Request, timers } = setup();
-  let revealed = 0;
-  let attempts = 0;
-  Request.onFirstFrame('browser1', () => ++revealed);
-  new Request().start('browser1', () => ++attempts === 1 ? -11 : 0, () => {});
-  assert.equal(revealed, 1);
-  timers.get(1)();
-  assert.equal(attempts, 2);
-  Request.revealWindow('browser1');
-  assert.equal(revealed, 1);
+test('a brief busy owner or EAGAIN is invisible and leaves presentation in charge', () => {
+  for (const busy of [341, -11]) {
+    for (const release of [0, 1, 50, 115, 398, 401, 711, 1199, 1200]) {
+      const {Request, timers, advance, clock} = setup();
+      const seen = [];
+      Request.onFirstFrame('one', () => seen.push('frame'));
+      new Request().start('one', () => clock() >= release ? 0 : busy, state => seen.push([state, clock()]));
+      advance(1500);
+      const limit = release <= 400 ? 50 : 100;
+      assert.deepEqual(seen, [[0, Math.ceil(release/limit)*limit]]);
+      assert.equal(timers.size, 0);
+      Request.revealWindow('one');
+      assert.equal(seen[1], 'frame');
+    }
+  }
+});
+
+test('sustained contention reveals once, backs off and completes the same request', () => {
+  const {Request, timers, advance, clock} = setup();
+  const seen = [], attempts = [];
+  Request.onFirstFrame('one', () => seen.push('frame'));
+  new Request().start('one', () => {
+    attempts.push(clock());
+    return clock() >= 1950 ? 0 : (attempts.length % 2 ? 42 : -11);
+  }, state => seen.push(state));
+  advance(1199);
+  assert.deepEqual(seen, []);
+  advance(1);
+  assert.deepEqual(seen, [1, 'frame']);
+  advance(1600);
+  assert.deepEqual(attempts.slice(-3), [1200, 1600, 2000]);
+  assert.deepEqual(seen, [1, 'frame', 0]);
+  assert.equal(timers.size, 0);
+});
+
+test('a cancelled or superseded retry cannot run a replacement request', () => {
+  const {Request, timers, advance} = setup();
+  const first = new Request();
+  const seen = [];
+  first.start('one', () => 10, state => seen.push(state));
+  const stale = [...timers.values()][0].callback;
+  first.start('one', () => 11, state => seen.push(state));
+  new Request().start('two', () => 12, state => seen.push(state));
+  assert.equal(timers.size, 2);
+  stale();
+  assert.equal(timers.size, 2);
+  Request.cancelWindow('two');
+  new Request().start('one', () => 0, state => seen.push(state));
+  advance(2400);
+  assert.deepEqual(seen, [0]);
+  assert.equal(timers.size, 0);
+});
+
+test('a real error during handoff reveals immediately, with manual retry still usable', () => {
+  const {Request, timers, advance} = setup();
+  const seen = [], results = [-11, -22, 0];
+  Request.onFirstFrame('one', () => seen.push('frame'));
+  const request = new Request();
+  request.start('one', () => results.shift(), state => seen.push(state));
+  advance(50);
+  assert.deepEqual(seen, [2, 'frame']);
+  assert.equal(timers.size, 0);
+  request.retry();
+  assert.deepEqual(seen, [2, 'frame', 0]);
+});
+
+test('a late timer checks the owner again before showing the notice', () => {
+  const {Request, timers, advance} = setup();
+  const seen = [];
+  let free = false;
+  new Request().start('one', () => free ? 0 : 30, state => seen.push(state));
+  const callback = [...timers.values()][0].callback;
+  timers.clear();
+  advance(3000);
+  free = true;
+  callback();
+  assert.deepEqual(seen, [0]);
   assert.equal(timers.size, 0);
 });
 

@@ -70,8 +70,9 @@ def stage_shared_sources(project):
             archive.extractall(project, filter='data')
         if process.wait():
             raise RuntimeError('Cannot stage shared sources for the phone build')
-    # Keep the command IDs and status bar bridge in sync with the shared engine.
+    # Keep launch retries, command IDs and the status bar bridge shared.
     for path in ('adapter/DisplayAdapter.ets', 'utils/CmdArgsHelper.ets',
+                 'utils/BrowserStartupRequest.ts',
                  'common/Constants.ets', 'components/StatusBarBackToTop.ets'):
         source = Path('web_engine/src/main/ets') / path
         copy(ROOT / source, project / source)
