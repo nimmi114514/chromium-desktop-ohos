@@ -471,45 +471,74 @@ export struct PhoneSwipeDismiss {
   @Prop enabledSwipe: boolean = true;
   dismiss: () => void = () => {};
   @State private dragOffset: number = 0;
+  @State private fading: boolean = false;
   private widthVp: number = 1;
   private closing: boolean = false;
+  private crossed: boolean = false;
+  private closeTimer: number = -1;
   private restoreTimer: number = -1;
   private mounted: boolean = false;
 
   aboutToAppear(): void { this.mounted = true; }
-  aboutToDisappear(): void { this.mounted = false; clearTimeout(this.restoreTimer); }
+  aboutToDisappear(): void {
+    this.mounted = false;
+    clearTimeout(this.closeTimer);
+    clearTimeout(this.restoreTimer);
+  }
+
+  private commitDismiss(): void {
+    if (!this.mounted || !this.closing || this.closeTimer === -1) { return; }
+    clearTimeout(this.closeTimer);
+    this.closeTimer = -1;
+    // Only restore a card that survives an asynchronous close (e.g. a veto).
+    this.restoreTimer = setTimeout(() => {
+      if (!this.mounted) { return; }
+      this.closing = false;
+      this.getUIContext().animateTo({curve:settingsPageSpring}, () => {
+        this.dragOffset = 0;
+        this.fading = false;
+      });
+    }, 900);
+    this.dismiss();
+  }
 
   private release(dx: number, speed: number): void {
     if (this.closing) { return; }
     const distance = Math.abs(dx);
     const close = this.enabledSwipe && (distance >= 144 ||
       (distance >= 16 && Math.abs(speed) > 850 && dx * speed > 0));
+    this.crossed = false;
     this.closing = close;
-    const target = close ? Math.sign(dx) * (this.widthVp + 16) : 0;
-    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
-      if (close && this.closing && this.mounted) {
-        this.dismiss();
-        // The native close is asynchronous. A removed card must stay offscreen.
-        // Restore it only if the same card survives (e.g. a canceled beforeunload).
-        this.restoreTimer = setTimeout(() => {
-          if (this.mounted) {
-            this.closing = false;
-            this.getUIContext().animateTo({ curve: settingsPageSpring }, () => { this.dragOffset = 0; });
-          }
-        }, 900);
-      }
-    } }, () => { this.dragOffset = target; });
+    const travel = Math.max(this.widthVp + 16, distance);
+    // TabListItemAnimator gives a removal 200 ms. The spring settles much
+    // later, so don't stall the next tile while the card is already gone.
+    if (close) {
+      this.closeTimer = setTimeout(() => this.commitDismiss(),
+        Math.min(200, Math.ceil(1000 * (travel - distance) / Math.max(1, Math.abs(speed)))));
+    }
+    this.getUIContext().animateTo({ curve: settingsPageSpring,
+      onFinish: () => { if (close) { this.commitDismiss(); } } }, () => {
+      this.dragOffset = close ? Math.sign(dx) * travel : 0;
+      this.fading = close;
+    });
   }
 
   build() {
     Stack() { this.content() }.width('100%')
       .onAreaChange((_old: Area, area: Area) => { this.widthVp = Math.max(1, Number(area.width)); })
-      .translate({ x: this.dragOffset }).opacity(Math.max(0.2, 1 - 0.8 * Math.abs(this.dragOffset) / 144))
+      .translate({ x: this.dragOffset }).opacity(this.fading ? 0 : Math.max(0.2, 1 - 0.8 * Math.abs(this.dragOffset) / 144))
+      // Let the enclosing Grid win horizontal drags after a long press.
+      .onGestureJudgeBegin((info: GestureInfo) => info.type === GestureControl.GestureType.PAN_GESTURE &&
+        (!this.enabledSwipe || this.closing) ? GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE)
       .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
         .onActionUpdate((e: GestureEvent) => {
-          if (this.enabledSwipe && !this.closing) { this.dragOffset = e.offsetX; }
+          if (!this.enabledSwipe || this.closing) { return; }
+          this.dragOffset = e.offsetX;
+          const crossed = Math.abs(e.offsetX) >= 144;
+          if (crossed && !this.crossed) { phoneHaptic('light'); }
+          this.crossed = crossed;
         })
-        .onActionEnd((e: GestureEvent) => { if (this.enabledSwipe) { this.release(e.offsetX, e.velocityX); } })
+        .onActionEnd((e: GestureEvent) => this.release(e.offsetX, e.velocityX))
         .onActionCancel(() => { this.release(0, 0); }))
   }
 }

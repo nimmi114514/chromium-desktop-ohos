@@ -1,6 +1,6 @@
 import { curves } from '@kit.ArkUI';
 import { SettingsGroup, SettingsMatch } from './PhoneSettingsSearch';
-import { PhonePageScroll } from './PhoneMotion';
+import { PhonePageScroll, settingsPageSpring } from './PhoneMotion';
 import { PhoneColors } from './PhoneThemeColors';
 
 // Adapted from Chromium's toolbar_position_top_to_bottom.xml and its reverse.
@@ -132,7 +132,36 @@ export struct PreferenceSwitch {
   @Prop detail: string = '';
   @Prop isOn: boolean;
   @Prop available: boolean = true;
+  @Prop rowStyle: string = 'settings';
+  @State private pressed: boolean = false;
   change: (checked: boolean) => void = () => {};
+
+  private press(type: TouchType): void {
+    if (type === TouchType.Down) { this.pressed = this.available; }
+    if (type === TouchType.Up || type === TouchType.Cancel) { this.pressed = false; }
+  }
+
+  private thumbSize(): number {
+    return this.pressed && this.available ? 28 : (this.isOn ? 24 : 16);
+  }
+
+  // ChromeSwitchPreference's MaterialSwitch. Keep the thumb mounted as the
+  // preference changes, including a native rollback of the optimistic value.
+  @Builder
+  materialSwitch() {
+    Stack() {
+      // Resizing the Circle remeasures it before the Stack recenters it.
+      // Scale around a fixed center to keep the thumb on the track mid-press.
+      Circle().width(28).height(28)
+        .fill(this.isOn ? this.colors.onSelected : this.colors.outline)
+        .scale({ x: this.thumbSize() / 28, y: this.thumbSize() / 28 })
+        .translate({ x: this.isOn ? 10 : -10 }).animation({ curve: settingsPageSpring })
+    }.width(52).height(32).borderRadius(16)
+      .backgroundColor(this.isOn ? this.colors.accent : this.colors.card)
+      .border({ width: 2, color: this.isOn ? this.colors.accent : this.colors.outline })
+      .animation({ curve: settingsPageSpring })
+      .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
+  }
 
   build() {
     Row({ space: 16 }) {
@@ -142,14 +171,17 @@ export struct PreferenceSwitch {
           Text(this.detail).fontSize(14).fontColor(this.highlighted ? this.colors.folderInk : this.colors.subtle).width('100%')
         }
       }.layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: this.isOn }).selectedColor(this.colors.accent)
-        .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
-    }.width('100%').constraintSize({ minHeight: this.detail ? 72 : 56 })
-      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .borderRadius(4).backgroundColor(this.highlighted ? this.colors.folderTile : this.colors.module).enabled(this.available)
+      this.materialSwitch()
+    }.width('100%').constraintSize({ minHeight: this.detail ? 72 : (this.rowStyle === 'custom' ? 64 : 56) })
+      .padding({ left: this.rowStyle === 'site' ? 20 : 16, right: this.rowStyle === 'site' ? 20 : 16,
+        top: 12, bottom: 12 })
+      .borderRadius(this.rowStyle === 'custom' ? 16 : 4)
+      .backgroundColor(this.rowStyle === 'site' ? Color.Transparent :
+        (this.highlighted ? this.colors.folderTile : this.colors.module)).enabled(this.available)
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.SWITCH)
       .accessibilityText(this.detail ? this.label + '，' + this.detail : this.label)
-      .accessibilityChecked(this.isOn).onClick(() => this.change(!this.isOn))
+      .accessibilityChecked(this.isOn).onTouch((event: TouchEvent) => this.press(event.type))
+      .onClick(() => { if (this.available) { this.change(!this.isOn); } })
   }
 }
 

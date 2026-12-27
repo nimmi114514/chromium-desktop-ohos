@@ -234,6 +234,16 @@ export function searchSettings(query: string, state: SettingsSearchState): Setti
   if (!state.largeScreen) { index.rows('地址栏', ['顶部', '底部']); }
   privacySettings(index, state);
   autofillSettings(index, state);
+  index.add('标签页和标签页分组', '移至“闲置”部分', state.summary('已停用'), '已停用');
+  index.add('标签页和标签页分组', '已停用', '选择何时自动将标签页和标签页分组移至“闲置”部分。', '已停用');
+  for (const title of ['一律不', '闲置 7 天后', '闲置 14 天后', '闲置 21 天后']) {
+    index.add('标签页和标签页分组', title, '', '已停用');
+  }
+  index.add('标签页和标签页分组', '归档重复的标签页', '现在，所有重复的标签页也将归档，最近使用的副本除外。', '已停用');
+  index.add('标签页和标签页分组', '自动关闭闲置标签页', '闲置标签页和分组将在 3 个月后关闭', '已停用');
+  if (state.preferences.some((item: SiteSetting) => item.key === 'autoOpenSyncedTabGroups')) {
+    index.add('标签页和标签页分组', '自动打开其他设备的标签页分组');
+  }
   index.rows('标签页和标签页分组', ['标签页组', '最近打开的标签页']);
   if (state.showHome) { index.rows('首页', ['Chromium 首页', '自定义网址']); }
   index.link('外观', '主题', state.summary('主题'));

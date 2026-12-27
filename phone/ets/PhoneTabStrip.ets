@@ -13,10 +13,19 @@ const STRIP_SLIDE_MS = 125;
 const stripCurve = curves.cubicBezierCurve(0.34, 0.8, 0.34, 1);
 
 export interface PhoneTab {
+  privateTab?: boolean;
+  pinned?: boolean;
+  muted?: boolean;
+  lastActive?: number;
+  lastNavigationCommitted?: number;
+  archivedAt?: number;
+  canArchive?: boolean;
   previewKey?: string;
   preview?: string;
   group?: string;
   groupName?: string;
+  groupColor?: number;
+  groupShared?: boolean;
   id: number;
   title: string;
   url: string;

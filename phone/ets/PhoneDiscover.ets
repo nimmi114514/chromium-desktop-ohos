@@ -1,4 +1,4 @@
-import { PhoneColors } from './PhoneThemeColors';
+import { menuBlurOptions, PhoneColors } from './PhoneThemeColors';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 
 export interface DiscoverCard {
@@ -67,7 +67,7 @@ struct DiscoverStory {
       Button({ type: ButtonType.Circle }) {
         Image($r('app.media.phone_more')).width(18).height(18).fillColor(this.colors.subtle)
       }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText($r('app.string.ntp_discover_more')).bindMenu(this.storyMenu())
+        .accessibilityText($r('app.string.ntp_discover_more')).bindMenu(this.storyMenu(), menuBlurOptions(this.colors))
     }.width('100%').height(48)
   }
 
@@ -97,8 +97,7 @@ struct DiscoverStory {
       }.id((this.card.title ? 'phoneDiscoverHeadline' : 'phoneDiscoverLink') + this.positionIndex)
         .width('100%').padding({ left: 16, right: 16, top: 16 })
         .accessibilityGroup(true).onClick(() => this.open(this.card.url, false))
-        .bindContextMenu(this.storyMenu(), ResponseType.LongPress,
-          { hapticFeedbackMode: HapticFeedbackMode.ENABLED })
+        .bindContextMenu(this.storyMenu(), ResponseType.LongPress, menuBlurOptions(this.colors, true))
       this.byline()
     }.width('100%')
   }
@@ -176,7 +175,7 @@ export struct PhoneDiscover {
             .fontColor(this.colors.ink)
           Text(this.statusHint()).width('100%').fontSize(14).lineHeight(20)
             .fontColor(this.colors.subtle)
-        }.width('100%').padding(16).accessibilityGroup(true).bindMenu(this.emptyMenu())
+        }.width('100%').padding(16).accessibilityGroup(true).bindMenu(this.emptyMenu(), menuBlurOptions(this.colors))
       }
     }.id('phoneDiscover').width('100%').margin({ top: 16 }).borderRadius(24).clip(true)
       .backgroundColor(this.colors.module)

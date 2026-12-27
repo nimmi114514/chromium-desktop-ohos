@@ -27,7 +27,7 @@ test('both HUKS operations reserve a turn and release it once the original lock 
   assert.deepEqual([...crypto.matchAll(enter)].map(m => m[1]), ['ciphertext', 'plaintext']);
 });
 
-const methods = ['updateNavigation', 'updateRestorePreview', 'restoreImage', 'cardPreview'].map(name => {
+const methods = ['updateNavigation', 'updateRestorePreview', 'restoreImage', 'cardPreview', 'scanInactive', 'finishInactiveOpen'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start, name);
@@ -53,6 +53,8 @@ const { reply } = await import('data:text/javascript,' + encodeURIComponent(repl
 function session(recover = false) {
   const events = [];
   const page = {
+    scanInactive: Browser.prototype.scanInactive, finishInactiveOpen: Browser.prototype.finishInactiveOpen,
+    lastInactiveScan: 0, openingInactive: -1, inactiveTabs: [],
     awaitingRestore: true, regularTabs: [], previews: new Map(), homePreviews: [],
     dismissedTranslations: new Map(), earlyCommand: 'open', earlyNavigation: 'external',
     send(action, value) { events.push([action, value]); },
@@ -84,9 +86,10 @@ test('restore waits for widget registration, precedes startup queries and runs o
     assert.ok(events.some(([name]) => name === 'siteSettings'));
     assert.equal(events.some(([name]) => name === 'open'), false);
     page.receive({tabs, regularModelReady: true});
-    assert.deepEqual(events.slice(-2), [['present'], ['open', 'external']]);
+    assert.deepEqual(events.filter(([name]) => name !== 'scanPhoneTabs').slice(-2), [['present'], ['open', 'external']]);
     page.receive({tabs, regularModelReady: true});
     assert.equal(events.filter(([name]) => name === 'open').length, 1);
+    assert.equal(events.filter(([name]) => name === 'scanPhoneTabs').length, recover ? 0 : 1);
   }
 });
 
@@ -222,7 +225,7 @@ test('decoding a phone checkpoint does not allocate session IDs for temporary ta
 test('leaving a regular tab consumes the temporary preview, not its persistent thumbnail or discard state', () => {
   const code = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
   const session = code.slice(code.indexOf('class PhoneRegularSession :'));
-  assert.match(session, /if \(selection\.old_contents && selection\.old_tab != selection\.new_tab\)\s+PhoneRestorePreviewKey\(selection\.old_contents, true\);\s+ScheduleSave\(\);/);
+  assert.match(session, /if \(selection\.old_contents && selection\.old_tab != selection\.new_tab\) \{\s+PhoneRestorePreviewKey\(selection\.old_contents, true\);\s+if \(auto\* old[^}]+old->last_used = [^;]+;\s+\}\s+if \(selection\.new_tab[\s\S]+?ScheduleSave\(\);/);
   assert.match(code, /if \(finished \|\| !tab [^{}]*\{\s+id->restore_key\.clear\(\);\s+\}/);
   assert.match(code, /id->restore_key = PhonePreviewKey\(tab\);\s+replacement->SetUserData/);
 });
@@ -325,4 +328,26 @@ test('startup captures use the originating tab and keep the full identity check 
   const service = phoneHunks('chrome/browser/paint_preview/services/paint_preview_tab_service.cc');
   assert.match(service, /kCaptureInProgress\);\s+return;\s+\}\s+if \(purpose == CapturePurpose::kPhoneStartup\)\s+latest_phone_capture_ = tab_id;/);
   assert.match(service, /active_tab_keys.clear\(\);\s+active_tab_keys.insert\(file_manager->CreateKey\(\*latest_phone_capture_\)\);/);
+});
+
+test('parking and restoring a tab retains its thumbnail until that specific tab is closed', () => {
+  const { page } = session();
+  const first = { id: 1, url: 'https://example.test/1', previewKey: 'one' };
+  const second = { id: 2, url: 'https://example.test/2', previewKey: 'two' };
+  let keys;
+  page.previewCache = {retain(current) { keys = current; }};
+  function update(tabs, inactiveTabs) {
+    page.receive({tabs, inactiveTabs, regularModelReady: true});
+  }
+  update([first, second], []);
+  page.previews.set(2, 'preview');
+  update([first], [second]);
+  assert.equal(page.previews.get(2), 'preview');
+  assert.deepEqual([...keys], ['one', 'two']);
+  update([first, second], []);
+  assert.equal(page.previews.get(2), 'preview');
+  update([first], [second]);
+  update([first], []);
+  assert.equal(page.previews.has(2), false);
+  assert.deepEqual([...keys], ['one']);
 });

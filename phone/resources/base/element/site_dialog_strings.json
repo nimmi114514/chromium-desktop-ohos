@@ -109,6 +109,18 @@
       "value": "Tab opened in background."
     },
     {
+      "name": "phone_context_new_tab",
+      "value": "Open in new tab"
+    },
+    {
+      "name": "phone_context_group_tab",
+      "value": "Open in new tab in group"
+    },
+    {
+      "name": "phone_context_new_image",
+      "value": "Open image in new tab"
+    },
+    {
       "name": "phone_context_private_tab",
       "value": "Open in Incognito tab"
     },

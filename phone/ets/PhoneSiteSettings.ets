@@ -37,9 +37,32 @@ export struct PhoneRuleList {
     return this.rules.filter((rule: SiteRule) => this.title(rule).toLowerCase().includes(filter));
   }
 
+  // A location accuracy change updates the open editor in place. A new scope,
+  // policy or permission decision must still invalidate it.
+  private ruleKey(rule: SiteRule): string {
+    if (rule.precise === undefined) { return JSON.stringify(rule); }
+    return JSON.stringify([rule.category, rule.primary, rule.secondary, rule.grant || '',
+      String(rule.editable), String(rule.allowed), String(rule.canAllow), String(rule.value)]);
+  }
+
+  private currentRule(rule: SiteRule): SiteRule | undefined {
+    if (rule.precise === undefined) { return rule; }
+    const key = this.ruleKey(rule);
+    return this.rules.find((item: SiteRule) => item.precise !== undefined && item.primary === rule.primary &&
+      item.secondary === rule.secondary && this.ruleKey(item) === key);
+  }
+
+  private setPrecision(rule: SiteRule, on: boolean): void {
+    const current = this.currentRule(rule);
+    if (current?.editable && current.canAllow && current.allowed && current.precise !== undefined && current.precise !== on) {
+      this.change(current, 1, on);
+    }
+  }
+
   private choose(rule: SiteRule, value: number, precise?: boolean): void {
+    const current = this.currentRule(rule);
     this.selected = '';
-    this.change(rule, value, precise);
+    if (current?.editable) { this.change(current, value, precise); }
   }
 
   @Builder
@@ -48,11 +71,11 @@ export struct PhoneRuleList {
       if (rule.canAllow) {
         PreferenceRadio({ group:'siteRule', value:'allow', isSelected:rule.allowed,
           label:rule.category === 'desktop' ? '桌面版视图' : '允许',
-          choose:() => this.choose(rule, 1, rule.precise) })
+          choose:() => this.choose(rule, 1, this.currentRule(rule)?.precise) })
       }
-      if (rule.allowed && rule.precise !== undefined) {
-        PreferenceSwitch({ label:'精确位置', isOn:!!rule.precise,
-          change:(on:boolean) => this.choose(rule, 1, on) })
+      if (rule.canAllow && rule.allowed && rule.precise !== undefined) {
+        PreferenceSwitch({ label:'精确位置', isOn:!!this.currentRule(rule)?.precise,
+          change:(on:boolean) => this.setPrecision(rule, on) })
       }
       if (rule.grant === undefined && rule.category !== 'storageAccess') {
         PreferenceRadio({ group:'siteRule', value:'block', isSelected:rule.value === 2,
@@ -80,12 +103,12 @@ export struct PhoneRuleList {
       PreferenceGroup() {
         ForEach(this.visible().slice(0, this.limit), (rule: SiteRule) => {
           PreferenceRow({ label:this.title(rule),
-            summary:ruleValueLabel(rule) + (rule.editable ? '' : ' · 由管理员管理'),
+            summary:ruleValueLabel(this.currentRule(rule) || rule) + (rule.editable ? '' : ' · 由管理员管理'),
             open:() => {
-              if (rule.editable) { this.selected = this.selected === JSON.stringify(rule) ? '' : JSON.stringify(rule); }
+              if (rule.editable) { this.selected = this.selected === this.ruleKey(rule) ? '' : this.ruleKey(rule); }
             } })
-          if (rule.editable && this.selected === JSON.stringify(rule)) { this.editor(rule) }
-        }, (rule:SiteRule) => JSON.stringify(rule))
+          if (rule.editable && this.selected === this.ruleKey(rule)) { this.editor(rule) }
+        }, (rule:SiteRule) => this.ruleKey(rule))
       }
       if (!this.visible().length) { description(this.colors.subtle, '未找到匹配的网站') }
       if (this.visible().length > this.limit) {

@@ -42,7 +42,7 @@
       "startWindowBackground": "$color:start_window_background",
       "launchType": "singleton",
       "backgroundModes": ["dataTransfer"],
-      "orientation": "auto_rotation_restricted",
+      "orientation": "auto_rotation_unspecified",
       "exported": true,
       "skills": [
         { "entities": ["entity.system.home"], "actions": ["action.system.home"] },

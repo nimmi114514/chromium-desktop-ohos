@@ -341,3 +341,27 @@ test('settings search keeps window-relative empty states and Android 158 result 
     assert.ok(row.includes(side + ': this.searchResult && !this.summary ? 16 : 12'));
   }
 });
+
+test('inactive tab preferences are discoverable with no archived tabs', () => {
+  for (const largeScreen of [false,true]) {
+    for (const query of ['已停用', '移至“闲置”部分', '闲置 7 天后', '闲置 14 天后', '闲置 21 天后',
+      '一律不', '归档重复的标签页', '自动关闭闲置标签页', '3 个月后关闭']) {
+      assert.equal(matches(query,{largeScreen})[0].page,'已停用',query);
+    }
+    const row = matches('移至“闲置”部分', {largeScreen,summary:p => p === '已停用' ? '一律不' : ''})[0];
+    assert.equal(row.summary,'一律不');
+  }
+  assert.match(ui,/label: '移至“闲置”部分', summary: this\.prefSummary\('已停用'\),\s*open: \(\) => this\.openPreference\('已停用'\)/);
+  assert.match(ui,/if \(name === '已停用'\) \{\s+PhoneInactiveSettings\(/);
+});
+
+test('auto-open synced groups links to the tab settings on both layouts, including when off', () => {
+  const label = '自动打开其他设备的标签页分组';
+  for (const largeScreen of [false, true]) {
+    const preferences = [{key:'autoOpenSyncedTabGroups', enabled:false, editable:true}];
+    const result = matches('其他设备的标签页分组', {largeScreen, preferences})[0];
+    assert.equal(result.title, label);
+    assert.equal(result.page, '标签页和标签页分组');
+    assert.equal(matches(label, {largeScreen, preferences:[]}).length, 0);
+  }
+});

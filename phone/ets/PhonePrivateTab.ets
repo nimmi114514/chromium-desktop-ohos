@@ -12,6 +12,7 @@ export class PhonePrivateTab {
   title: string = '新的无痕式标签页';
   group?: string;
   groupName?: string;
+  groupColor?: number;
   attached: boolean = false;
   pending: string = '';
   nativeUrl: string = '';

@@ -686,35 +686,39 @@ export struct PhoneSites {
     if (!this.busy) { this.scroll.scrollTo({xOffset:0,yOffset:0,animation:false}); }
   }
 
+  private detailSite(): SiteData | undefined {
+    return this.items.find((item: SiteData) => item.host === this.host);
+  }
+
   @Builder
-  detail(site: SiteData) {
+  detail(site: () => SiteData, host: string) {
     PreferenceHeading({ label: '用量' })
-    if (site.cookies || site.bytes) {
+    if (site().cookies || site().bytes) {
       PreferenceGroup() {
-        PreferenceValue({label:site.host,detail:siteUsage(site)})
+        PreferenceValue({label:host,detail:siteUsage(site())})
       }
       Button('删除数据').margin(12).backgroundColor(this.colors.field).fontColor(this.colors.accent)
         .onClick(() => {
           this.getUIContext().showAlertDialog({
             title:'要删除网站数据吗？',
-            message:'将删除 ' + site.host + ' 的 Cookie 和网站数据。您可能会退出该网站的登录状态。',
+            message:'将删除 ' + host + ' 的 Cookie 和网站数据。您可能会退出该网站的登录状态。',
             primaryButton:{value:'取消',action:() => {}},
-            secondaryButton:{value:'删除',action:() => this.clear(site.host)}
+            secondaryButton:{value:'删除',action:() => this.clear(host)}
           });
         })
     } else { note(this.colors.subtle, '未存储任何数据') }
-    if (site.zoom) {
+    if (site().zoom) {
       PreferenceGroup() {
-        PreferenceRow({label:'缩放',summary:site.zoom + '% · 重置为默认值',open:() => this.resetZoom(site.host)})
+        PreferenceRow({label:'缩放',summary:site().zoom + '% · 重置为默认值',open:() => this.resetZoom(host)})
       }
     }
-    PhoneRuleList({rules:site.rules,showCategory:true,change:(rule:SiteRule,value:number,precise?:boolean) =>
+    PhoneRuleList({rules:site().rules,showCategory:true,change:(rule:SiteRule,value:number,precise?:boolean) =>
       this.change(rule,value,precise)})
-    if (site.rules.some((rule:SiteRule) => rule.editable) || site.zoom) {
+    if (site().rules.some((rule:SiteRule) => rule.editable) || site().zoom) {
       Button('重置权限和设置').backgroundColor(Color.Transparent).fontColor(this.colors.accent)
         .onClick(() => this.getUIContext().showAlertDialog({
-          title:'重置网站设置？',message:'将重置 ' + site.host + ' 的权限、网站例外情况和缩放级别。已保存的网站数据会保留。',
-          primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'重置',action:() => this.resetHost(site.host)}
+          title:'重置网站设置？',message:'将重置 ' + host + ' 的权限、网站例外情况和缩放级别。已保存的网站数据会保留。',
+          primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'重置',action:() => this.resetHost(host)}
         }))
     }
   }
@@ -739,10 +743,9 @@ export struct PhoneSites {
           PhonePageScroll({scroller:this.scroll,endInset:this.bottom}) {
             Column() {
               if (this.host) {
-                ForEach(this.items.filter((item:SiteData) => item.host === this.host), (item:SiteData) => {
-                  this.detail(item)
-                }, (item:SiteData) => JSON.stringify(item))
-                if (!this.items.some((item:SiteData) => item.host === this.host)) {
+                if (this.detailSite()) {
+                  this.detail(() => this.detailSite()!, this.host)
+                } else {
                   note(this.colors.subtle, '没有此网站的存储数据或权限例外情况')
                 }
               } else {

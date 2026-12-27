@@ -1,5 +1,5 @@
 import { phoneHaptic } from './PhoneHaptics';
-import { PhoneColors } from './PhoneThemeColors';
+import { menuBlurOptions, PhoneColors } from './PhoneThemeColors';
 import { common } from '@kit.AbilityKit';
 import { ClipboardSuggestion, detectClipboard, readClipboard, requestClipboardRead,
   clipboardLifetime } from 'web_engine/src/main/ets/utils/PhoneClipboard';
@@ -284,7 +284,7 @@ export struct PhoneOmnibox {
         Button({type:ButtonType.Circle}) {
           Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.ink)
         }.id('phoneOmniboxAdd').width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText('添加更多搜索条件').bindMenu(this.attachmentMenu())
+          .accessibilityText('添加更多搜索条件').bindMenu(this.attachmentMenu(), menuBlurOptions(this.colors))
       } else {
         this.leadingIcon()
       }

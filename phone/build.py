@@ -224,7 +224,12 @@ def main():
                        ('ets/PhonePdf.ets', 'chromium/src/main/ets/pages/PhonePdf.ets'),
                        ('ets/PhonePrivacy.ets', 'chromium/src/main/ets/pages/PhonePrivacy.ets'),
                        ('ets/PhoneOmnibox.ets', 'chromium/src/main/ets/pages/PhoneOmnibox.ets'),
+                       ('ets/PhoneGroupBar.ets', 'chromium/src/main/ets/pages/PhoneGroupBar.ets'),
                        ('ets/PhoneTabStrip.ets', 'chromium/src/main/ets/pages/PhoneTabStrip.ets'),
+                       ('ets/PhoneInactivePolicy.ets', 'chromium/src/main/ets/pages/PhoneInactivePolicy.ets'),
+                       ('ets/PhoneInactiveTabs.ets', 'chromium/src/main/ets/pages/PhoneInactiveTabs.ets'),
+                       ('ets/PhoneGroupDialogs.ets', 'chromium/src/main/ets/pages/PhoneGroupDialogs.ets'),
+                       ('ets/PhoneTileMenu.ets', 'chromium/src/main/ets/pages/PhoneTileMenu.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
     stage_domain_suffixes(port, project)
