@@ -72,7 +72,7 @@ def stage_shared_sources(project):
             raise RuntimeError('Cannot stage shared sources for the phone build')
     # Keep launch retries, command IDs and the status bar bridge shared.
     for path in ('adapter/DisplayAdapter.ets', 'utils/CmdArgsHelper.ets',
-                 'utils/BrowserStartupRequest.ts',
+                 'utils/BrowserStartupRequest.ts', 'utils/FileOpen.ets',
                  'common/Constants.ets', 'components/StatusBarBackToTop.ets'):
         source = Path('web_engine/src/main/ets') / path
         copy(ROOT / source, project / source)
@@ -185,7 +185,6 @@ def main():
     prepare_signing_profile(project, args.build_profile)
     for name, dest in [('hvigorfile.ts', 'chromium/hvigorfile.ts'),
                        ('ets/EntryAbility.ets', 'chromium/src/main/ets/entryability/EntryAbility.ets'),
-                       ('ets/PhoneFileOpen.ets', 'chromium/src/main/ets/entryability/PhoneFileOpen.ets'),
                        ('ets/PhonePrivateTab.ets', 'chromium/src/main/ets/pages/PhonePrivateTab.ets'),
                        ('ets/PhonePrivateFill.ets', 'chromium/src/main/ets/pages/PhonePrivateFill.ets'),
                        ('ets/PhonePreference.ets', 'chromium/src/main/ets/pages/PhonePreference.ets'),

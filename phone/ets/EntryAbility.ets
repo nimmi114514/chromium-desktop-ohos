@@ -4,7 +4,7 @@ import { Configuration } from '@ohos.app.ability.Configuration';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import Want from '@ohos.app.ability.Want';
 import { ContinuationAbility } from './ContinuationAbility';
-import { expirePhoneFiles, openPhoneFile } from './PhoneFileOpen';
+import { expireFiles as expirePhoneFiles, openFile as openPhoneFile } from 'web_engine/src/main/ets/utils/FileOpen';
 import { CommandType, ConfigData } from 'web_engine/src/main/ets/common/Constants';
 
 export default class EntryAbility extends ContinuationAbility {

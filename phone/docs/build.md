@@ -98,7 +98,7 @@ python3 -B -m unittest discover -s phone/tests -p 'test*.py'
 c++ -std=c++17 -fsyntax-only phone/tests/passkey_policy.cc
 ```
 
-网络通知测试使用鸿蒙 SDK 的结构体，覆盖相同属性重复上报、网络切换、路由与 DNS 变化和无效数据。把 `STUDIO` 设为 DevEco Studio 的 WSL 路径。只引入网络头文件，避免与主机的标准库冲突。
+两端共用内核仓库的网络通知过滤逻辑。将 `K` 设为已准备好源码的内核仓库根目录。网络通知测试使用鸿蒙 SDK 的结构体，覆盖相同属性重复上报、网络切换、路由与 DNS 变化和无效数据。把 `STUDIO` 设为 DevEco Studio 的 WSL 路径。只引入网络头文件，避免与主机的标准库冲突。
 
 ```bash
 (
@@ -107,7 +107,7 @@ c++ -std=c++17 -fsyntax-only phone/tests/passkey_policy.cc
   trap 'rm -rf "$scratch"' EXIT
   mkdir -p "$scratch/network/netmanager"
   cp "$STUDIO/sdk/default/openharmony/native/sysroot/usr/include/network/netmanager/net_connection_type.h" "$scratch/network/netmanager/"
-  c++ -std=c++20 -I"$scratch" phone/tests/network_change.cc -o "$scratch/network_change"
+  c++ -std=c++20 -I"$scratch" -I"$K/src" "$K/tests/network_change_ohos.cc" -o "$scratch/network_change"
   "$scratch/network_change"
 )
 ```

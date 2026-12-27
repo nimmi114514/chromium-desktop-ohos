@@ -28,10 +28,9 @@
  */
 
 import { inject, injectable } from 'inversify';
-import { Want, wantConstant } from '@kit.AbilityKit';
+import { common, Want, wantConstant } from '@kit.AbilityKit';
 
 import { BaseAdapter } from '../common/BaseAdapter';
-import LogMethod from '../common/LogDecorator';
 import LaunchHelper from '../utils/LaunchHelper';
 import { ContextAdapter } from './ContextAdapter';
 import LogUtil from '../utils/LogUtil';
@@ -47,8 +46,31 @@ export class ExternalProtocolAdapter extends BaseAdapter {
     this.ctxAdapter = ctxAdapter;
   }
 
-  @LogMethod
+  // The native protocol handler resolves supported Android wrappers before
+  // looking up permission and showing the Views dialog. Never interpret raw
+  // intents here (e.g. launches via a policy exemption) or log payment data.
   async openExternal(urlStr: string) {
+    if (/^(intent|android-app):/i.test(urlStr)) { return; }
+    const payment = /^(weixin:\/\/wap\/pay|alipays?:\/\/platformapi\/startapp)\?/i.test(urlStr);
+    if (payment) {
+      if (!/^(weixin:\/\/wap\/pay|alipays:\/\/platformapi\/startapp)\?[^#\s]+$/.test(urlStr)) { return; }
+      const context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
+      if (!context) { return; }
+      const target: Want = {
+        action: 'ohos.want.action.viewData',
+        bundleName: urlStr.startsWith('weixin:') ? 'com.tencent.wechat' : 'com.alipay.mobile.client',
+        flags: wantConstant.Flags.FLAG_START_WITHOUT_TIPS,
+        uri: urlStr
+      };
+      try {
+        await context.startAbility(target);
+      } catch {
+        // Never try a fallback URL, app store or an unrelated handler.
+        const ui = this.ctxAdapter.getActiveProxy()?.getWindow()?.getUIContext();
+        ui?.getPromptAction().showToast({ message: $r('app.string.external_payment_open_failed') });
+      }
+      return;
+    }
     let cleanURL = urlStr;
     const hashIndex = urlStr.indexOf('#');
     if (hashIndex !== -1) {
