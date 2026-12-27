@@ -7548,7 +7548,7 @@
 +              action != "tileDevices" && action != "tileSend" &&
 +              action != "paintRelease" && action != "paintForget" &&
 +              action != "paintCapture" && action != "paintScroll" &&
-+              action != "resumeRegular" && action != "overview" && action != "themeInitColorScheme" &&
++              action != "saveRegular" && action != "resumeRegular" && action != "overview" && action != "themeInitColorScheme" &&
 +              !(action == "siteSettings" && param.url.empty()) &&
 +              action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
 +              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
