@@ -85,6 +85,26 @@ export function themeTints(palette: WallpaperPalette | undefined, source: string
   return dark ? colors?.dark : colors?.light;
 }
 
+function withAlpha(hex: string, alpha: string): string {
+  return '#' + alpha + hex.slice(1).toUpperCase();
+}
+
+// System Menu/bindMenu/bindContextMenu blur + Chrome theme tint and highlight.
+// No immersive material: the standard blur material is kept, only its color
+// overlay and the MenuItem interactive tokens follow the chosen Chrome palette.
+export function menuBlurOptions(colors: PhoneColors): ContextMenuOptions {
+  return {
+    backgroundBlurStyle: BlurStyle.COMPONENT_ULTRA_THICK,
+    backgroundEffect: {
+      radius: 60,
+      saturation: 1,
+      brightness: 1,
+      color: colors.menuTint
+    },
+    colorMode: AnchoredColorMode.FOLLOW_TARGET
+  };
+}
+
 // A late decode or native reply for a replaced wallpaper must not repaint the
 // current theme. A new image can start immediately, without waiting on the old one.
 export class WallpaperRequest {
@@ -159,11 +179,17 @@ export class PhoneColors {
   menuIconDisabled: ResourceColor;
   menuRule: ResourceColor;
   snackbarSurface: ResourceColor;
+  menuTint: ResourceColor;
 
   arkTheme?: CustomTheme;
 
   constructor(tints?: ThemeTints, dark: boolean = false) {
+    this.menuTint = '#00000000';
     if (tints) {
+      const highlight = withAlpha(tints.accent, dark ? '3D' : '26');
+      const hover = withAlpha(tints.accent, dark ? '29' : '14');
+      const backdrop = dark ? tints.surfaceHighest : tints.surface;
+      this.menuTint = withAlpha(backdrop, dark ? 'E6' : 'F2');
       // ArkUI controls that use system tokens (e.g. text carets and
       // checkboxes) must follow the same palette as the browser's Views.
       this.arkTheme = { colors: {
@@ -172,7 +198,8 @@ export class PhoneColors {
         iconPrimary: tints.ink, iconSecondary: tints.subtle, iconEmphasize: tints.accent,
         backgroundPrimary: tints.surface, backgroundSecondary: tints.surfaceLow,
         compBackgroundPrimary: tints.toolbar, compBackgroundSecondary: tints.field,
-        compBackgroundEmphasize: tints.accent, compDivider: tints.outlineVariant
+        compBackgroundEmphasize: tints.accent, compDivider: tints.outlineVariant,
+        interactiveHover: hover, interactiveClick: highlight, interactivePressed: highlight
       } };
     }
     this.toolbar = tints?.toolbar ?? $r('app.color.phone_toolbar');

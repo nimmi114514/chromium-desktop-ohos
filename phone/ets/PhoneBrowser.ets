@@ -1,7 +1,7 @@
 import { previewMemory } from './PhonePreviewMemory';
 import { continuationPage, setContinuationUrl } from '../entryability/ContinuationAbility';
 import { phoneHaptic } from './PhoneHaptics';
-import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
+import { menuBlurOptions, PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
   WallpaperColors, WallpaperPalette, WallpaperRequest } from './PhoneThemeColors';
 import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
@@ -5963,7 +5963,7 @@ struct PhoneBrowser {
             { value: '相机', icon: $r('app.media.phone_permission_camera'), action: () => this.runHomeAction(() => this.chooseSearchImage('camera')) },
             { value: '照片', icon: $r('app.media.phone_dl_image'), action: () => this.runHomeAction(() => this.chooseSearchImage('gallery')) },
             { value: '文件', icon: $r('app.media.phone_dl_file'), action: () => this.runHomeAction(() => this.chooseSearchImage('file')) }
-          ])
+          ], menuBlurOptions(this.colors))
       }
       Button({ type: ButtonType.Normal }) {
         Row({ space: 12 }) {
@@ -6006,7 +6006,10 @@ struct PhoneBrowser {
             }.width(this.shortcutLayout().width).height(118).padding({ top: 24, left: this.shortcutLayout().inset, right: this.shortcutLayout().inset })
               .onClick(() => this.action('open', site.url))
               .bindContextMenu(this.shortcutMenu(site), ResponseType.LongPress,
-                { hapticFeedbackMode: HapticFeedbackMode.ENABLED })
+                { backgroundBlurStyle: BlurStyle.COMPONENT_ULTRA_THICK,
+                  backgroundEffect: { radius: 60, saturation: 1, brightness: 1, color: this.colors.menuTint },
+                  colorMode: AnchoredColorMode.FOLLOW_TARGET,
+                  hapticFeedbackMode: HapticFeedbackMode.ENABLED })
           }, (site: FrequentSite) => site.url)
           Column({ space: 8 }) {
             Stack() { this.icon(() => $r('app.media.phone_add'), 24) }
@@ -6338,7 +6341,7 @@ struct PhoneBrowser {
             .bindMenu([
               { value: '移出标签页组', action: () => this.hubCommand({ command: 'ungroup', ids: [tab.id] }) },
               { value: '关闭标签页', action: () => this.hubCommand({ command: 'close', ids: [tab.id] }) }
-            ])
+            ], menuBlurOptions(this.colors))
         } else {
           Button({ type: ButtonType.Circle }) { Image($r('app.media.phone_close')).width(18).height(18).fillColor(tab.id === this.hubActive() ? this.colors.onSelected : this.colors.ink) }
             .width(32).height(32).padding(0).backgroundColor(Color.Transparent)
@@ -8339,7 +8342,7 @@ struct PhoneBrowser {
       if (mode !== 'preferred' || item.editable) {
         Button({type:ButtonType.Circle}) { this.icon(() => $r('app.media.phone_more'), 24) }
           .padding(0).width(48).height(48).backgroundColor(Color.Transparent).accessibilityText(item.title + '的选项')
-          .bindMenu(this.languageMenu(item, index, mode))
+          .bindMenu(this.languageMenu(item, index, mode), menuBlurOptions(this.colors))
       }
     }.width('100%').height(64).padding({left:16,right:8}).backgroundColor(this.colors.module)
       .translate({y:this.languageDrag === item.id ? this.languageOffset : 0}).zIndex(this.languageDrag === item.id ? 1 : 0)
@@ -9569,7 +9572,7 @@ struct PhoneBrowser {
                 .accessibilityText('密码选项').bindMenu([
                   { value:'一律不保存', action:() => this.finishSiteDialog(model.id, 'never') },
                   { value:'修改密码', action:() => this.editPendingPassword(model) }
-                ])
+                ], menuBlurOptions(this.colors))
             }
             Divider().vertical(true).height(24).color(this.colors.outline)
           }
