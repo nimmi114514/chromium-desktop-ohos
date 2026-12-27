@@ -6229,6 +6229,12 @@ struct PhoneBrowser {
     const priv = this.hubPrivate;
     const opens = ['select', 'newGroup', 'newInGroup'].includes(intent.command);
     if (opens && this.hubFlying && !this.tabSheet) { return; }
+    // HubLayout.selectTabAndHideHubLayout selects before starting the exit
+    // animation. Queue the async selection before measuring the tile and
+    // updating the window. Finish any old-tab commands first when needed.
+    const selectEarly = intent.command === 'select' && !priv && !this.privateMode &&
+      !this.finding && !this.editing;
+    if (selectEarly) { this.send('select', String(ids[0])); }
     if (opens) {
       if (intent.command === 'select') { this.expandTab(ids[0]); }
       else if (this.largeScreen) { this.animateTab(false); }
@@ -6240,7 +6246,9 @@ struct PhoneBrowser {
     const dispatch = (command: string, value: string): void => {
       if (priv) { this.privateCommand(command, value); } else { this.send(command, value); }
     };
-    if (intent.command === 'select') { dispatch('select', String(ids[0])); }
+    if (intent.command === 'select') {
+      if (!selectEarly) { dispatch('select', String(ids[0])); }
+    }
     else if (intent.command === 'close' && !priv) {
       if (ids.length) { this.send('stagePhoneClose', JSON.stringify(ids)); }
     } else if (intent.command === 'close' || intent.command === 'ungroup') {

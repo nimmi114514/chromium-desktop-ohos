@@ -98,6 +98,20 @@ python3 -B -m unittest discover -s phone/tests -p 'test*.py'
 c++ -std=c++17 -fsyntax-only phone/tests/passkey_policy.cc
 ```
 
+网络通知测试使用鸿蒙 SDK 的结构体，覆盖相同属性重复上报、网络切换、路由与 DNS 变化和无效数据。把 `STUDIO` 设为 DevEco Studio 的 WSL 路径。只引入网络头文件，避免与主机的标准库冲突。
+
+```bash
+(
+  set -eu
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  mkdir -p "$scratch/network/netmanager"
+  cp "$STUDIO/sdk/default/openharmony/native/sysroot/usr/include/network/netmanager/net_connection_type.h" "$scratch/network/netmanager/"
+  c++ -std=c++20 -I"$scratch" phone/tests/network_change.cc -o "$scratch/network_change"
+  "$scratch/network_change"
+)
+```
+
 要复测启动时的 Cookie 查询，可在用于测试的临时源码树中依次应用 `phone-ui.patch`、`phone-media.patch` 和 `phone/tests/startup_cookies.patch`。最后一份只添加测试，不参与 HAP 发布构建。`net_unittests` 覆盖按域读取、公共后缀回退、分区、过期清理、恢复时的数据库读取顺序和关闭后重新打开数据库时的持久化结果。`extensions_unittests` 验证查询分流、连接中断和扩展的网站访问权限。下面以已编译上述两个测试目标的主机目录 `out/Default` 为例。
 
 ```bash
