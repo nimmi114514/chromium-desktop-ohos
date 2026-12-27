@@ -310,7 +310,19 @@ test('only the foreground phone startup capture opts out of the pressure early r
   const phone = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
   assert.match(header, /CapturePurpose purpose = CapturePurpose::kBestEffort/);
   assert.match(service, /if \(purpose != CapturePurpose::kPhoneStartup &&\s*memory_limit\(\) <= base::MemoryLimit::ModeratePressureThreshold\(\)\) \{\s*return;/);
-  assert.match(phone, /service_->CaptureTab\(kSlot,[^;]+Service::CapturePurpose::kPhoneStartup\);/);
+  assert.match(phone, /service_->CaptureTab\(recording_id_,[^;]+Service::CapturePurpose::kPhoneStartup\);/);
   assert.equal(phone.match(/CapturePurpose::kPhoneStartup/g)?.length, 1);
   assert.doesNotMatch(native, /PXlife427/);
+});
+
+test('startup captures use the originating tab and keep the full identity check across restarts', () => {
+  const code = phoneHunks('chrome/browser/ui/ohos/execute_command_singleton.cc');
+  assert.match(code, /recording_id_ = tab->GetHandle\(\).raw_value\(\);\s+service_->CaptureTab\(recording_id_,/);
+  assert.match(code, /Set\("key", key\)\s*\.Set\("tab", recording_id_\)/);
+  assert.match(code, /\*data->FindString\("key"\) != key\)\s+return Recording\{\};\s+const int id = data->FindInt\("tab"\).value_or\(kLegacySlot\)/);
+  assert.match(code, /void Play\(Recording recording\)[\s\S]*?recording_id_ = recording.id;[\s\S]*?CreateKey\(recording_id_\)/);
+  assert.match(code, /static constexpr int kLegacySlot = 1;/);
+  const service = phoneHunks('chrome/browser/paint_preview/services/paint_preview_tab_service.cc');
+  assert.match(service, /kCaptureInProgress\);\s+return;\s+\}\s+if \(purpose == CapturePurpose::kPhoneStartup\)\s+latest_phone_capture_ = tab_id;/);
+  assert.match(service, /active_tab_keys.clear\(\);\s+active_tab_keys.insert\(file_manager->CreateKey\(\*latest_phone_capture_\)\);/);
 });

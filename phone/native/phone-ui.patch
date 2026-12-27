@@ -613,7 +613,7 @@
 
  using namespace ohos::adapter;
 
-@@ -77,6 +352,5798 @@
+@@ -77,6 +352,5820 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -3519,7 +3519,14 @@
 +  using Service = paint_preview::PaintPreviewTabService;
 +  using Response = paint_preview::mojom::PaintPreviewBeginCompositeResponsePtr;
 +  using BitmapStatus = paint_preview::mojom::PaintPreviewCompositor::BitmapStatus;
-+  static constexpr int kSlot = 1;
++  // Like Android, let different tabs have different capture tasks. The
++  // recording directory is only a locator. The full token and URL digest
++  // in the ticket must match before opening it, even if a handle is reused.
++  static constexpr int kLegacySlot = 1;
++  struct Recording {
++    gfx::Size size;
++    int id = -1;
++  };
 +  static inline const char kOwner = 0;
 +
 + public:
@@ -3587,11 +3594,19 @@
 +    auto* files = service_->GetFileMixin();
 +    auto manager = files->GetFileManager();
 +    files->GetTaskRunner()->PostTask(FROM_HERE, base::BindOnce(
-+        [](base::FilePath path, scoped_refptr<paint_preview::FileManager> manager) {
++        [](base::FilePath path, scoped_refptr<paint_preview::FileManager> manager, int id) {
 +          base::DeleteFile(path);
 +          base::DeleteFile(path.AddExtensionASCII("playing"));
-+          manager->DeleteArtifactSet(manager->CreateKey(kSlot));
-+        }, ticket_, manager));
++          if (id >= 0) {
++            manager->DeleteArtifactSet(manager->CreateKey(id));
++          } else {
++            // A missing/expired ticket has no trustworthy directory ID.
++            // Sweep the dedicated tab previews on the same file sequence,
++            // before a replacement capture can create its directory.
++            for (const auto& key : manager->ListUsedKeys())
++              manager->DeleteArtifactSet(key);
++          }
++        }, ticket_, manager, recording_id_));
 +  }
 +
 +  // Restore claims the ticket before decoding. Only return it on an
@@ -3634,7 +3649,8 @@
 +      return;
 +    // Use the recorder's own layout offsets. The Android service normally
 +    // takes these from Java's RenderCoordinates, which Aura doesn't have.
-+    service_->CaptureTab(kSlot, page, false, 1.f, -1, -1, base::BindOnce(
++    recording_id_ = tab->GetHandle().raw_value();
++    service_->CaptureTab(recording_id_, page, false, 1.f, -1, -1, base::BindOnce(
 +        &PhonePaint::Captured, weak_.GetWeakPtr(), page->GetWeakPtr(), key, size),
 +        Service::CapturePurpose::kPhoneStartup);
 +  }
@@ -3658,12 +3674,15 @@
 +              base::Time::Now() - info.last_modified > base::Hours(24) ||
 +              !base::ReadFileToStringWithMaxSize(path, &bytes, 512) ||
 +              !base::ReplaceFile(path, path.AddExtensionASCII("playing"), nullptr))
-+            return gfx::Size();
++            return Recording{};
 +          auto data = base::JSONReader::ReadDict(bytes, base::JSON_PARSE_RFC);
 +          if (!data || !data->FindString("key") || *data->FindString("key") != key)
-+            return gfx::Size();
-+          return gfx::Size(data->FindInt("width").value_or(0),
-+                           data->FindInt("height").value_or(0));
++            return Recording{};
++          const int id = data->FindInt("tab").value_or(kLegacySlot);
++          if (id < 0)
++            return Recording{};
++          return Recording{gfx::Size(data->FindInt("width").value_or(0),
++                                     data->FindInt("height").value_or(0)), id};
 +        }, ticket_, key_),
 +        base::BindOnce(&PhonePaint::Play, weak_.GetWeakPtr()));
 +  }
@@ -3743,7 +3762,7 @@
 +      return;
 +    }
 +    auto bytes = base::WriteJson(base::DictValue().Set("key", key)
-+        .Set("width", size.width()).Set("height", size.height()));
++        .Set("tab", recording_id_).Set("width", size.width()).Set("height", size.height()));
 +    if (bytes)
 +      service_->GetFileMixin()->GetTaskRunner()->PostTask(FROM_HERE,
 +          base::BindOnce([](base::FilePath path, std::string bytes) {
@@ -3756,7 +3775,9 @@
 +    return tab && tab->IsActivated() && !key_.empty() && PhonePreviewKey(tab) == key_;
 +  }
 +
-+  void Play(gfx::Size size) {
++  void Play(Recording recording) {
++    recording_id_ = recording.id;
++    const auto size = recording.size;
 +    if (size.IsEmpty() || !Current() || PhoneRestorePreviewKey(page_.get(), false) != key_) {
 +      Forget();
 +      return;
@@ -3771,7 +3792,7 @@
 +    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
 +        base::BindOnce(&PhonePaint::Forget, weak_.GetWeakPtr()), base::Seconds(20));
 +    Initialize(service_, page_->GetVisibleURL(),
-+               service_->GetFileMixin()->GetFileManager()->CreateKey(kSlot),
++               service_->GetFileMixin()->GetFileManager()->CreateKey(recording_id_),
 +               true, base::BindOnce([](base::WeakPtr<PhonePaint> self, int32_t) {
 +                 if (self)
 +                   self->Forget();
@@ -3867,6 +3888,7 @@
 +  base::WeakPtr<Profile> profile_;
 +  raw_ptr<Service> service_;
 +  base::FilePath ticket_;
++  int recording_id_ = -1;
 +  base::WeakPtr<content::WebContents> page_;
 +  std::string key_;
 +  int widget_ = 0;
@@ -6412,7 +6434,7 @@
  }
 
  // static
-@@ -127,12 +6194,65 @@
+@@ -127,12 +6216,65 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -16377,6 +16399,15 @@
 
    // Destroys the Paint Preview associated with |tab_id|. This MUST be called
    // when a tab is closed to ensure the captured contents don't outlive the tab.
+@@ -203,6 +208,8 @@
+   void RunAudit(const std::vector<int>& active_tab_ids,
+                 const base::flat_set<DirectoryKey>& in_use_keys);
+
++  // A slower, superseded capture must not audit away a newer tab.
++  std::optional<int> latest_phone_capture_;
+   bool cache_ready_;
+   base::flat_set<int> captured_tab_ids_;
+   base::flat_map<int, std::unique_ptr<TabServiceTask>> tasks_;
 --- a/chrome/browser/paint_preview/services/paint_preview_tab_service.cc
 +++ b/chrome/browser/paint_preview/services/paint_preview_tab_service.cc
 @@ -138,11 +138,14 @@
@@ -16399,7 +16430,16 @@
      return;
    }
 
-@@ -365,10 +368,13 @@
+@@ -166,6 +169,8 @@
+     std::move(callback).Run(Status::kCaptureInProgress);
+     return;
+   }
++  if (purpose == CapturePurpose::kPhoneStartup)
++    latest_phone_capture_ = tab_id;
+   it.first->second->SetCallback(std::move(callback).Then(
+       base::BindOnce(&PaintPreviewTabService::DeleteTask,
+                      weak_ptr_factory_.GetWeakPtr(), tab_id)));
+@@ -365,10 +370,13 @@
    // Override viewport state for root frame.
    result->proto.mutable_metadata()->set_page_scale_factor(
        task->page_scale_factor());
@@ -16417,6 +16457,20 @@
    auto file_manager = GetFileMixin()->GetFileManager();
    GetFileMixin()->GetTaskRunner()->PostTaskAndReplyWithResult(
        FROM_HERE,
+@@ -405,6 +413,13 @@
+   auto active_tab_keys = base::MakeFlatSet<DirectoryKey>(
+       active_tab_ids, {},
+       [&](const auto& tab_id) { return file_manager->CreateKey(tab_id); });
++
++  // Audit may finish after another tab has started recording. On phones
++  // keep the latest requested tab, not whichever callback finished last.
++  if (latest_phone_capture_ && active_tab_ids.size() == 1u) {
++    active_tab_keys.clear();
++    active_tab_keys.insert(file_manager->CreateKey(*latest_phone_capture_));
++  }
+
+   std::vector<DirectoryKey> keys_to_delete(active_tab_keys.size() +
+                                            in_use_keys.size());
 --- a/components/services/paint_preview_compositor/paint_preview_compositor_collection_impl.cc
 +++ b/components/services/paint_preview_compositor/paint_preview_compositor_collection_impl.cc
 @@ -7,6 +7,7 @@

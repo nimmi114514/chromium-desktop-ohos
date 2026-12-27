@@ -145,6 +145,28 @@ test('a redirect releases the old recording during drag without scrolling the de
   assert.deepEqual(sent, [['paintRelease', 'key']]);
 });
 
+test('switching B to A and back rejects late B tiles without replaying or reloading either tab', t => {
+  const {page, sent} = setup(t);
+  const b = page.regularTabs[0];
+  const a = {id:8, url:b.url, previewKey:'a'};
+  page.regularTabs.push(a);
+  page.receivePaint(capture);
+  page.paintDecoded(page.paint);
+  page.activeId = a.id;
+  page.updateNavigation({restorePreviewKey:'a', loading:true, loadProgress:0.1});
+  assert.equal(page.paintVisible, false);
+  assert.equal(page.restorePreviewKey, 'a');
+  assert.deepEqual(sent, [['paintRelease', 'key']]);
+  page.receivePaint(capture);
+  assert.equal(page.restorePreviewKey, 'a');
+  page.activeId = b.id;
+  page.updateNavigation({...loaded, restorePreviewKey:''});
+  page.receivePaint(capture);
+  assert.equal(page.paintVisible, false);
+  assert.equal(page.restoringWebPage, false);
+  assert.ok(sent.every(([command, key]) => command === 'paintRelease' && key === 'key'));
+});
+
 test('a stalled restoration eventually uncovers the real page and keeps load state', t => {
   const { page, sent } = setup(t);
   page.receivePaint(capture);

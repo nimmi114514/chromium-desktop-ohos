@@ -168,6 +168,27 @@ function hubScene(entering = false, overrides = {}, withTile = true) {
   return {tab, page, tile, frames, animations, timers, resets:() => resets};
 }
 
+test('entering the grid keeps the startup preview until the tab is hidden', () => {
+  assert.doesNotMatch(browserMethod('showTabs'), /clearPaint\(/);
+  for (const withTile of [true, false]) {
+    const paint = {tab:7, key:'b'};
+    const {tab, animations} = hubScene(true, {paint, clearPaint() { this.paint = undefined; }}, withTile);
+    assert.equal(tab.paint, paint);
+    animations[0].onFinish();
+    assert.equal(tab.paint, undefined);
+  }
+});
+
+test('interrupted grid entry never releases the next player', () => {
+  for (const change of [{hubRun:2}, {tabSheet:false}, {activeId:8}, {paint:{tab:7, key:'new'}}]) {
+    const {tab, animations} = hubScene(true, {
+      paint:{tab:7, key:'b'}, clearPaint() { assert.fail('stale entry'); }
+    });
+    Object.assign(tab, change);
+    animations[0].onFinish();
+  }
+});
+
 test('expanding an active tab drops the preview once at coverage or spring completion', () => {
   for (const coverageFirst of [true, false]) {
     const {tab, animations, timers, resets} = hubScene();

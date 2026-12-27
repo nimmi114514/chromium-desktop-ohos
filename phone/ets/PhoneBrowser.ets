@@ -3177,6 +3177,7 @@ struct PhoneBrowser {
 
   private animateTab(entering: boolean, page?: TabPageBounds, tile?: TabBounds): void {
     const run = ++this.hubRun;
+    const enteringPaint = entering ? this.paint : undefined;
     const ui = this.getUIContext();
     const tab = this.flightTab;
     // A wide grid or an offscreen tile may have no flying image. The
@@ -3211,6 +3212,13 @@ struct PhoneBrowser {
         return;
       }
       this.hubFlying = false;
+      // Android HubLayout hides the current tab after the entry animation.
+      // Keep its visible preview for the snapshot and the entire transition.
+      // An interrupted entry must never dismiss the next tab's player.
+      if (enteringPaint && this.tabSheet && this.paint === enteringPaint &&
+          this.activeId === enteringPaint.tab) {
+        this.clearPaint();
+      }
       if (!this.tabSheet) { this.resetTabMotion(); }
     };
     let retries = 0;
@@ -3337,7 +3345,6 @@ struct PhoneBrowser {
   }
 
   private showTabs(): void {
-    if (this.paint) { this.clearPaint(); }
     if (this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
     this.stopPrivateFill();
     if (this.privateMore) { this.clearPrivateSelection(); }
