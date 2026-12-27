@@ -309,7 +309,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,285 @@
+@@ -2,17 +2,286 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -324,6 +324,7 @@
 +#include "components/saved_tab_groups/public/pref_names.h"
 +#include "components/saved_tab_groups/public/saved_tab_group.h"
 +#include "components/saved_tab_groups/public/tab_group_sync_service.h"
++#include "components/saved_tab_groups/public/utils.h"
 +#include "components/send_tab_to_self/send_tab_to_self_model.h"
 +#include "components/send_tab_to_self/send_tab_to_self_sync_service.h"
 +#include "net/disk_cache/phone_cache.h"
@@ -595,7 +596,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -31,10 +299,30 @@
+@@ -31,10 +300,30 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -626,7 +627,7 @@
 
  using namespace ohos::adapter;
 
-@@ -77,6 +365,6504 @@
+@@ -77,6 +366,6865 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -2122,6 +2123,15 @@
 +        auto* settings = service->GetUserSettings();
 +        settings->SetSelectedType(syncer::UserSelectableType::kHistory, true);
 +        settings->SetSelectedType(syncer::UserSelectableType::kTabs, true);
++        // Android bundles groups with tabs. The OHOS backend has the
++        // desktop split, so include groups only on an explicit opt-in.
++        // Never override an earlier opt-out or a managed preference.
++        constexpr auto groups = syncer::UserSelectableType::kSavedTabGroups;
++        if (settings->GetTypePrefStateForAccount(groups) ==
++                syncer::SyncUserSettings::UserSelectableTypePrefState::kEnabledOrDefault &&
++            !settings->GetSelectedTypes().Has(groups)) {
++          Select(*service, syncer::GetUserSelectableTypeName(groups), true);
++        }
 +      }
 +    } else if (action == "phoneSignin") {
 +      auto request = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
@@ -3468,6 +3478,10 @@
 +  const bool was_muted;
 +  bool committing = false;
 +  bool cancellation_posted = false;
++  // A group close must never degrade into per-tab removals after a sync edit.
++  std::optional<tab_groups::TabGroupId> hiding_group;
++  base::Uuid saved_guid;
++  int member_count = 0;
 +};
 +
 +PhonePendingClose* PendingPhoneClose(content::WebContents* tab) {
@@ -3953,6 +3967,8 @@
 +                  tab->GetLastActiveTime().InMillisecondsSinceUnixEpoch());
 +}
 +
++base::Uuid RestoringPhoneGroupGuid(Profile* profile, const tab_groups::TabGroupId& local);
++
 +std::unique_ptr<base::Pickle> SnapshotPhoneTabs(BrowserWindowInterface* browser) {
 +  auto* tabs = browser->GetTabStripModel();
 +  auto checkpoint = std::make_unique<base::Pickle>();
@@ -4017,8 +4033,10 @@
 +      colors.emplace(*group, tabs->group_model()->GetTabGroup(*group)->visual_data()->color());
 +      if (!sync) continue;
 +      const auto saved = sync->GetGroup(*group);
++      // A model still loading its members has no local mapping yet. Preserve
++      // the original GUID even when the first tab moved or was closed.
 +      identities.emplace(*group, saved ? saved->saved_guid() :
-+          PhonePreviewId::Get(tab)->pending_group_sync_id);
++          RestoringPhoneGroupGuid(browser->GetProfile(), *group));
 +    }
 +  }
 +  std::erase_if(identities, [](const auto& pair) { return !pair.second.is_valid(); });
@@ -4257,13 +4275,43 @@
 +// Attached only after the saved model has been read. The temporary startup
 +// tab must never replace the last good session while restoration is in flight.
 +const char kPhoneRegularModelReady = 0;
++base::Time PhoneGroupUpdateTime(const tab_groups::SavedTabGroup& group) {
++  base::Time updated = group.update_time();
++  for (const auto& tab : group.saved_tabs())
++    updated = std::max(updated, tab.update_time());
++  return updated;
++}
++
++// GroupWindowChecker.IN_CURRENT_CLOSING: use the comprehensive model, not
++// the visible card list. Never treat a different window's mapping as closed.
++bool PhoneGroupClosing(TabStripModel* tabs, const tab_groups::SavedTabGroup& saved) {
++  const auto id = saved.local_group_id();
++  if (!id || !tabs->group_model()->ContainsTabGroup(*id)) return false;
++  const auto range = tabs->group_model()->GetTabGroup(*id)->ListTabs();
++  for (auto i = range.start(); i < range.end(); ++i) {
++    auto* pending = PendingPhoneClose(tabs->GetWebContentsAt(i));
++    if (!pending || pending->committing || pending->hiding_group != id ||
++        pending->saved_guid != saved.saved_guid()) return false;
++  }
++  return !range.is_empty();
++}
++
 +class PhoneRegularSession : public base::SupportsUserData::Data,
 +                           public TabStripModelObserver,
 +                           public tab_groups::TabGroupSyncService::Observer {
 + public:
 +  explicit PhoneRegularSession(BrowserWindowInterface* window)
 +      : window_(window->GetWeakPtr()) {
-+    window->GetTabStripModel()->AddObserver(this);
++    auto* strip = window->GetTabStripModel();
++    strip->AddObserver(this);
++    // AddObserver can synchronously invoke OnInitialized.
++    if (strip->SupportsTabGroups()) {
++      for (const auto& local : strip->group_model()->ListTabGroups()) {
++        auto* first = strip->group_model()->GetTabGroup(local)->GetFirstTab();
++        const auto& guid = PhonePreviewId::Get(first)->pending_group_sync_id;
++        if (guid.is_valid()) restoring_groups_.emplace(local, guid);
++      }
++    }
 +    if (auto* sync = tab_groups::TabGroupSyncServiceFactory::GetForProfile(window->GetProfile()))
 +      group_sync_.Observe(sync);
 +    ScheduleSave();
@@ -4278,32 +4326,74 @@
 +    if (!sync || !strip->SupportsTabGroups()) return;
 +    groups_ready_ = true;
 +    SavedGroupsChanged();
-+    // Connect only complete, unchanged restorations. The desktop reconciler
-+    // may otherwise close extra tabs or navigate a partially restored group.
-+    for (const auto& local : strip->group_model()->ListTabGroups()) {
-+      auto* group = strip->group_model()->GetTabGroup(local);
-+      auto* state = PhonePreviewId::Get(group->GetFirstTab());
-+      const auto guid = std::exchange(state->pending_group_sync_id, base::Uuid());
-+      if (!guid.is_valid() || sync->GetGroup(local) || sync->WasTabGroupClosedLocally(guid))
++    // Allow group actions again even if the remote model is incomplete.
++    for (auto* tab : *strip) {
++      if (tab->GetGroup()) PhonePreviewId::Get(tab)->pending_group_sync_id = base::Uuid();
++    }
++    ReconnectRestoredGroups();
++  }
++
++  base::Uuid RestoringGroupGuid(const tab_groups::TabGroupId& local) const {
++    auto it = restoring_groups_.find(local);
++    return it == restoring_groups_.end() ? base::Uuid() : it->second;
++  }
++
++  void ReconnectRestoredGroups() {
++    auto* sync = group_sync_.GetSource();
++    if (!sync || restoring_groups_.empty() || !window_ || window_->IsDeleteScheduled()) return;
++    auto* strip = window_->GetTabStripModel();
++    if (!strip->SupportsTabGroups() || strip->closing_all()) return;
++    const auto deleted = sync->GetDeletedGroupIds();
++    // Connecting can synchronously publish model changes. Iterate a snapshot
++    // and never infer a missing GUID from a matching title or set of URLs.
++    const auto pending = restoring_groups_;
++    for (const auto& [local, guid] : pending) {
++      if (!restoring_groups_.contains(local)) continue;
++      if (!strip->group_model()->ContainsTabGroup(local) || sync->GetGroup(local) ||
++          std::ranges::contains(deleted, local) || sync->WasTabGroupClosedLocally(guid)) {
++        restoring_groups_.erase(local);
 +        continue;
++      }
 +      const auto saved = sync->GetGroup(guid);
-+      const auto range = group->ListTabs();
-+      if (!saved || saved->local_group_id() || saved->saved_tabs().size() != range.length())
++      if (!saved) continue;  // Initial download can follow service initialization.
++      if (saved->local_group_id() || saved->is_shared_tab_group() ||
++          saved->is_hidden() || saved->archival_time()) {
++        restoring_groups_.erase(local);
 +        continue;
++      }
++      // The desktop reconciler may close extra tabs or navigate differing
++      // ones. Only reconnect a complete group with the same ordered members.
++      const auto range = strip->group_model()->GetTabGroup(local)->ListTabs();
++      if (saved->saved_tabs().size() != range.length() || range.is_empty()) continue;
 +      bool matches = true;
 +      for (size_t i = 0; i < range.length(); ++i) {
 +        auto* contents = strip->GetWebContentsAt(range.start() + i);
-+        if (PendingPhoneClose(contents) || contents->GetURL() != saved->saved_tabs()[i].url()) {
++        const auto& saved_tab = saved->saved_tabs()[i];
++        // The bridge replaces unsupported URLs on upload. The desktop
++        // listener never navigates to this sentinel. Only accept our NTP.
++        const bool placeholder = PhoneStartPage(contents->GetURL()) &&
++            saved_tab.url() == GURL(tab_groups::kChromeSavedTabGroupUnsupportedURL);
++        if (PendingPhoneClose(contents) || !saved_tab.saved_tab_guid().is_valid() ||
++            (!placeholder && contents->GetURL() != saved->saved_tabs()[i].url())) {
 +          matches = false;
 +          break;
 +        }
 +      }
 +      if (matches)
 +        sync->ConnectLocalTabGroup(guid, local, tab_groups::OpeningSource::kConnectOnSessionRestore);
++      if (matches) restoring_groups_.erase(local);
 +    }
 +  }
 +
-+  // Observers only invalidate the list. The UI requests metadata while the
++  void ScheduleReconnect(const base::Uuid& guid) {
++    if (!groups_ready_ || reconnect_.IsRunning() ||
++        !std::ranges::any_of(restoring_groups_, [&](const auto& entry) { return entry.second == guid; }))
++      return;
++    // Never modify the saved model while inside its add/update notification.
++    reconnect_.Start(FROM_HERE, base::TimeDelta(), this, &PhoneRegularSession::ReconnectRestoredGroups);
++  }
++
++  // The UI requests group metadata while the
 +  // ordinary group pane is visible, never as a background sync side effect.
 +  void SavedGroupsChanged() {
 +    if (!window_ || saved_groups_changed_.IsRunning())
@@ -4317,16 +4407,21 @@
 +  }
 +
 +  using TabStripModelObserver::OnTabGroupAdded;
-+  void OnTabGroupAdded(const tab_groups::SavedTabGroup&, tab_groups::TriggerSource) override {
++  void OnTabGroupAdded(const tab_groups::SavedTabGroup& group, tab_groups::TriggerSource) override {
++    ScheduleReconnect(group.saved_guid());
 +    SavedGroupsChanged();
 +  }
-+  void OnTabGroupUpdated(const tab_groups::SavedTabGroup&, tab_groups::TriggerSource) override {
++  void OnTabGroupUpdated(const tab_groups::SavedTabGroup& group, tab_groups::TriggerSource) override {
++    ScheduleReconnect(group.saved_guid());
 +    SavedGroupsChanged();
 +  }
-+  void OnTabGroupRemoved(const base::Uuid&, tab_groups::TriggerSource) override {
++  void OnTabGroupRemoved(const base::Uuid& guid, tab_groups::TriggerSource) override {
++    if (std::erase_if(restoring_groups_, [&](const auto& entry) { return entry.second == guid; }))
++      ScheduleSave();
 +    SavedGroupsChanged();
 +  }
-+  void OnTabGroupRemoved(const tab_groups::LocalTabGroupID&, tab_groups::TriggerSource) override {
++  void OnTabGroupRemoved(const tab_groups::LocalTabGroupID& local, tab_groups::TriggerSource) override {
++    if (restoring_groups_.erase(local)) ScheduleSave();
 +    SavedGroupsChanged();
 +  }
 +  void OnTabGroupLocalIdChanged(const base::Uuid&,
@@ -4336,30 +4431,101 @@
 +
 +  // Use ReadAllGroups, not GetGroup(guid), to respect hidden groups and
 +  // ongoing shared group migrations even when the UI holds an older list.
-+  void SavedGroupAction(BrowserWindowInterface* window, bool reopen,
++  void SavedGroupAction(BrowserWindowInterface* window, const std::string& action,
 +                        const std::string& value) {
 +    if (window_.get() != window || window->IsDeleteScheduled() ||
 +        window->GetProfile()->IsOffTheRecord())
 +      return;
 +    auto* sync = group_sync_.GetSource();
++    auto* tabs = window->GetTabStripModel();
++    base::ListValue local_times;
 +    std::vector<const tab_groups::SavedTabGroup*> groups;
 +    if (groups_ready_ && sync && window->GetTabStripModel()->SupportsTabGroups()) {
 +      groups = sync->ReadAllGroups();
-+      std::erase_if(groups, [](const auto* group) {
-+        return !group || group->local_group_id() || group->archival_time() ||
-+               group->is_shared_tab_group() || group->saved_tabs().empty() ||
-+               !group->saved_guid().is_valid();
++      if (action == "listSavedGroups") {
++        for (const auto* group : groups) {
++          if (group && group->local_group_id() && !PhoneGroupClosing(tabs, *group)) {
++            local_times.Append(base::DictValue()
++                .Set("group", group->local_group_id()->ToString())
++                .Set("title", base::UTF16ToUTF8(group->title()))
++                .Set("updated", static_cast<double>(
++                    PhoneGroupUpdateTime(*group).InMillisecondsSinceUnixEpoch())));
++          }
++        }
++      }
++      std::erase_if(groups, [&](const auto* group) {
++        return !group || group->is_hidden() || group->saved_tabs().empty() ||
++               !group->saved_guid().is_valid() ||
++               (group->local_group_id() && !PhoneGroupClosing(tabs, *group)) ||
++               std::ranges::any_of(restoring_groups_, [&](const auto& item) {
++                 return item.second == group->saved_guid() &&
++                        tabs->group_model()->ContainsTabGroup(item.first);
++               });
 +      });
 +    }
-+    if (reopen) {
++    if (action == "deleteSavedGroup") {
++      // A remote edit or an intervening local open invalidates confirmation.
++      const auto request = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++      const auto* key = request ? request->FindString("guid") : nullptr;
++      const auto* revision = request ? request->FindString("revision") : nullptr;
++      if (key && revision) {
++        const auto guid = base::Uuid::ParseLowercase(*key);
++        const auto it = std::ranges::find(groups, guid, &tab_groups::SavedTabGroup::saved_guid);
++        if (it != groups.end() && !(*it)->is_shared_tab_group() &&
++            *revision == base::NumberToString(
++                PhoneGroupUpdateTime(**it).ToDeltaSinceWindowsEpoch().InMicroseconds())) {
++          if (const auto local = (*it)->local_group_id()) {
++            // Commit a pending hide first. Only remove a detached, unchanged
++            // sync record. A cancelled beforeunload must not lose the group.
++            const auto range = tabs->group_model()->GetTabGroup(*local)->ListTabs();
++            base::ListValue ids;
++            for (auto i = range.start(); i < range.end(); ++i) {
++              if (!(*it)->GetTab(tabs->GetTabAtIndex(i)->GetHandle().raw_value())) return;
++              ids.Append(static_cast<int>(tabs->GetTabAtIndex(i)->GetHandle().raw_value()));
++            }
++            if (ids.size() != (*it)->saved_tabs().size()) return;
++            for (auto i = range.start(); i < range.end(); ++i)
++              PendingPhoneClose(tabs->GetWebContentsAt(i))->committing = true;
++            SendPhoneMessage(PhoneWidget(window),
++                base::DictValue().Set("phoneResolvedClosures", std::move(ids)));
++            tabs->CloseAllTabsInGroup(*local);
++            if (tabs->group_model()->ContainsTabGroup(*local)) return;
++          }
++          const auto current = sync->GetGroup(guid);
++          if (current && !current->local_group_id() && !current->is_shared_tab_group() &&
++              !current->is_hidden() && *revision == base::NumberToString(
++                  PhoneGroupUpdateTime(*current).ToDeltaSinceWindowsEpoch().InMicroseconds()))
++            sync->RemoveGroup(guid);
++        }
++      }
++      SavedGroupsChanged();
++      return;
++    }
++    if (action == "reopenSavedGroup") {
 +      const auto guid = base::Uuid::ParseLowercase(value);
-+      if (guid.is_valid() && std::ranges::contains(groups, guid, &tab_groups::SavedTabGroup::saved_guid)) {
++      const auto it = std::ranges::find(groups, guid, &tab_groups::SavedTabGroup::saved_guid);
++      if (it != groups.end() && (*it)->local_group_id()) {
++        // Cancel the pending closures in place. Reopening by URL would
++        // duplicate the tabs and discard their navigation and form state.
++        const auto local = *(*it)->local_group_id();
++        const auto range = tabs->group_model()->GetTabGroup(local)->ListTabs();
++        base::ListValue ids;
++        for (auto i = range.start(); i < range.end(); ++i) {
++          auto* page = tabs->GetWebContentsAt(i);
++          page->SetAudioMuted(PendingPhoneClose(page)->was_muted);
++          page->RemoveUserData(&PhonePendingClose::kKey);
++          ids.Append(static_cast<int>(tabs->GetTabAtIndex(i)->GetHandle().raw_value()));
++        }
++        SendPhoneMessage(PhoneWidget(window),
++            base::DictValue().Set("phoneResolvedClosures", std::move(ids)));
++        reopened_group_ = local;
++        ScheduleSave();
++      } else if (it != groups.end()) {
 +        // Opening mutates the model. No group pointer may be used afterwards.
 +        reopened_group_ = sync->OpenTabGroup(guid,
 +            std::make_unique<tab_groups::TabGroupActionContextDesktop>(
 +                window, tab_groups::OpeningSource::kOpenedFromRevisitUi));
-+        if (reopened_group_)
-+          ScheduleSave();
++        if (reopened_group_) ScheduleSave();
 +      }
 +      SavedGroupsChanged();
 +      return;
@@ -4367,15 +4533,30 @@
 +    std::ranges::stable_sort(groups, std::greater<>(), &tab_groups::SavedTabGroup::update_time);
 +    base::ListValue list;
 +    for (const auto* group : groups) {
++      // The favicon service can look up a host locally. Do not forward
++      // synced page paths, queries, credentials or unsupported URLs.
++      base::ListValue icons;
++      for (const auto& member : group->saved_tabs()) {
++        if (icons.size() == 4) break;
++        const auto& url = member.url();
++        icons.Append(url.SchemeIsHTTPOrHTTPS() && !url.has_username() && !url.has_password()
++                         ? url.GetWithEmptyPath().spec() : std::string());
++      }
 +      list.Append(base::DictValue().Set("guid", group->saved_guid().AsLowercaseString())
++                      .Set("urls", std::move(icons))
++                      .Set("shared", group->is_shared_tab_group())
++                      .Set("closing", group->local_group_id().has_value())
++                      .Set("revision", base::NumberToString(
++                          PhoneGroupUpdateTime(*group).ToDeltaSinceWindowsEpoch().InMicroseconds()))
 +                      .Set("title", base::UTF16ToUTF8(group->title()))
 +                      .Set("color", static_cast<int>(group->color()))
 +                      .Set("count", static_cast<int>(group->saved_tabs().size()))
 +                      .Set("updated", static_cast<double>(
-+                          group->update_time().InMillisecondsSinceUnixEpoch())));
++                          PhoneGroupUpdateTime(*group).InMillisecondsSinceUnixEpoch())));
 +    }
 +    SendPhoneMessage(PhoneWidget(window),
-+                     base::DictValue().Set("phoneSavedGroups", std::move(list)));
++                     base::DictValue().Set("phoneSavedGroups", std::move(list))
++                         .Set("phoneGroupUpdates", std::move(local_times)));
 +  }
 +
 +  void CreatedGroup(const tab_groups::TabGroupId& id) { created_group_ = id; }
@@ -4383,6 +4564,7 @@
 +  void AppendGroupEvents(BrowserWindowInterface* window, base::DictValue& state) {
 +    if (window_.get() != window || window->GetProfile()->IsOffTheRecord())
 +      return;
++    state.Set("phoneCanSaveGroups", group_sync_.IsObserving());
 +    auto* model = window->GetTabStripModel()->group_model();
 +    if (model && created_group_ && model->ContainsTabGroup(*created_group_))
 +      state.Set("phoneCreatedGroup", created_group_->ToString());
@@ -4449,7 +4631,9 @@
 +      pending->CloseCancelled();
 +  }
 +  void OnTabPinnedStateChanged(tabs::TabInterface*, int) override { ScheduleSave(); }
-+  void OnTabGroupChanged(const TabGroupChange&) override {
++  void OnTabGroupChanged(const TabGroupChange& change) override {
++    if (change.type == TabGroupChange::Type::kClosed && restoring_groups_.erase(change.group))
++      SavedGroupsChanged();
 +    ScheduleSave();
 +    // Background sync has no foreground navigation to refresh the ArkUI hub.
 +    if (!group_refresh_.IsRunning()) {
@@ -4463,6 +4647,7 @@
 +    group_sync_.Reset();
 +    group_refresh_.Stop();
 +    saved_groups_changed_.Stop();
++    reconnect_.Stop();
 +    timer_.Stop();
 +    window_.reset();
 +  }
@@ -4472,12 +4657,19 @@
 +  base::OneShotTimer timer_;
 +  base::OneShotTimer group_refresh_;
 +  bool groups_ready_ = false;
++  std::map<tab_groups::TabGroupId, base::Uuid> restoring_groups_;
++  base::OneShotTimer reconnect_;
 +  base::OneShotTimer saved_groups_changed_;
 +  std::optional<tab_groups::TabGroupId> created_group_;
 +  std::optional<tab_groups::TabGroupId> reopened_group_;
 +  base::ScopedObservation<tab_groups::TabGroupSyncService,
 +                          tab_groups::TabGroupSyncService::Observer> group_sync_{this};
 +};
++
++base::Uuid RestoringPhoneGroupGuid(Profile* profile, const tab_groups::TabGroupId& local) {
++  auto* session = PhoneRegularSession::Get(profile);
++  return session ? session->RestoringGroupGuid(local) : base::Uuid();
++}
 +
 +void SchedulePhoneNavigationSave(content::WebContents* contents) {
 +  if (auto* session = PhoneRegularSession::Get(
@@ -4646,6 +4838,7 @@
 +  if (browser->GetProfile()->IsOffTheRecord())
 +    return;
 +  const bool all = action == "stagePhoneCloseAll";
++  const bool staging = all || action == "stagePhoneClose";
 +  std::set<int> requested;
 +  if (!all) {
 +    auto parsed = base::JSONReader::ReadList(value, base::JSON_PARSE_RFC);
@@ -4656,6 +4849,51 @@
 +  }
 +  auto* tabs = browser->GetTabStripModel();
 +  base::ListValue closed;
++  auto* sync = tab_groups::TabGroupSyncServiceFactory::GetForProfile(browser->GetProfile());
++  std::map<tab_groups::TabGroupId, base::Uuid> hiding;
++  std::set<tab_groups::TabGroupId> changed;
++  if (staging && tabs->SupportsTabGroups()) {
++    for (const auto& group : tabs->group_model()->ListTabGroups()) {
++      const auto range = tabs->group_model()->GetTabGroup(group)->ListTabs();
++      bool complete = true;
++      for (auto i = range.start(); i < range.end(); ++i) {
++        auto* item = tabs->GetTabAtIndex(i);
++        if (PendingPhoneClose(item->GetContents()) ||
++            (all ? PhoneArchived(item) : !requested.contains(item->GetHandle().raw_value()))) {
++          complete = false;
++          break;
++        }
++      }
++      if (!complete) continue;
++      const auto saved = sync ? sync->GetGroup(group) : std::nullopt;
++      hiding.emplace(group, saved && !saved->is_hidden() ? saved->saved_guid() : base::Uuid());
++    }
++  } else if (action == "commitPhoneClose") {
++    // Revalidate against the current membership before changing any flags.
++    for (auto* item : *tabs) {
++      auto* pending = PendingPhoneClose(item->GetContents());
++      if (!pending || !pending->hiding_group ||
++          !requested.contains(item->GetHandle().raw_value())) continue;
++      const auto& group = *pending->hiding_group;
++      if (item->GetGroup() != group ||
++          tabs->group_model()->GetTabGroup(group)->tab_count() != pending->member_count) {
++        changed.insert(group);
++        continue;
++      }
++      if (hiding.contains(group)) continue;
++      hiding.emplace(group, pending->saved_guid);
++      const auto saved = sync ? sync->GetGroup(group) : std::nullopt;
++      if (pending->saved_guid.is_valid() && (!saved || saved->saved_guid() != pending->saved_guid))
++        changed.insert(group);
++      const auto range = tabs->group_model()->GetTabGroup(group)->ListTabs();
++      for (auto i = range.start(); i < range.end(); ++i) {
++        auto* member = tabs->GetTabAtIndex(i);
++        auto* other = PendingPhoneClose(member->GetContents());
++        if (!other || other->hiding_group != group ||
++            !requested.contains(member->GetHandle().raw_value())) changed.insert(group);
++      }
++    }
++  }
 +  std::vector<base::WeakPtr<content::WebContents>> committing;
 +  int first_restored = -1;
 +  for (int i = 0; i < tabs->count(); ++i) {
@@ -4665,19 +4903,34 @@
 +        IsEmptyPhoneHubSlot(tab))
 +      continue;
 +    auto* pending = PendingPhoneClose(tab);
-+    if (all || action == "stagePhoneClose") {
++    if (staging) {
 +      if (pending)
 +        continue;
 +      tab->SetUserData(&PhonePendingClose::kKey,
 +                       std::make_unique<PhonePendingClose>(browser, tab));
 +      tab->SetAudioMuted(true);
 +      const auto* page = GetPhoneNativePage(tab->GetVisibleURL());
-+      closed.Append(base::DictValue().Set("id", id)
-+                        .Set("title", page ? page->title : base::UTF16ToUTF8(tab->GetTitle()))
-+                        .Set("start", !page && (PhoneStartPage(tab->GetVisibleURL()) ||
-+                                               tab->GetVisibleURL().IsAboutBlank())));
++      base::DictValue entry;
++      entry.Set("id", id);
++      entry.Set("title", page ? page->title : base::UTF16ToUTF8(tab->GetTitle()));
++      entry.Set("start", !page && (PhoneStartPage(tab->GetVisibleURL()) ||
++                                    tab->GetVisibleURL().IsAboutBlank()));
++      if (auto group = tabs->GetTabGroupForTab(i)) {
++        entry.Set("group", group->ToString());
++        if (hiding.contains(*group)) {
++          auto* local = tabs->group_model()->GetTabGroup(*group);
++          pending = PendingPhoneClose(tab);
++          pending->hiding_group = group;
++          pending->saved_guid = hiding.at(*group);
++          pending->member_count = local->tab_count();
++          entry.Set("groupTitle", base::UTF16ToUTF8(local->visual_data()->title()));
++          entry.Set("saved", pending->saved_guid.is_valid());
++        }
++      }
++      closed.Append(std::move(entry));
 +    } else if (pending && !pending->committing) {
-+      if (action == "commitPhoneClose") {
++      if (action == "commitPhoneClose" &&
++          !(pending->hiding_group && changed.contains(*pending->hiding_group))) {
 +        // A beforeunload handler may defer the physical removal. Keep the
 +        // tab out of the hub and session file until it detaches or cancels.
 +        pending->committing = true;
@@ -4713,7 +4966,7 @@
 +      session->Save();
 +    SendPhoneMessage(PhoneWidget(browser),
 +                     base::DictValue().Set("pendingClosedTabs", std::move(closed)));
-+  } else if (action == "undoPhoneClose") {
++  } else if (action == "undoPhoneClose" || !changed.empty()) {
 +    // Undo can restore only archived items. Save them without including
 +    // them in the regular selection or consuming the empty hub slot.
 +    if (first_restored >= 0)
@@ -4721,6 +4974,8 @@
 +    if (auto* session = PhoneRegularSession::Get(browser->GetProfile()))
 +      session->Save();
 +  }
++  if (auto* session = PhoneRegularSession::Get(browser->GetProfile()))
++    session->SavedGroupsChanged();
 +  // Close a complete group through the model so the sync listener detaches
 +  // before the tabs disappear. Removing each member would edit the cloud copy.
 +  std::map<tab_groups::TabGroupId, int> counts;
@@ -4893,7 +5148,7 @@
 +      group = tabs->AddToNewGroup({index});
 +    FinishPhoneTabReopen(tabs, page);
 +  } else if (action == "groupTabs") {
-+    // A toolbar move is one TabStripModel operation. Never ungroup first:
++    // A group move is one TabStripModel operation. Never ungroup first:
 +    // a stale destination must leave the source (including a singleton) intact.
 +    std::optional<tab_groups::TabGroupId> source;
 +    if (params && params->contains("sourceGroup")) {
@@ -4925,9 +5180,53 @@
 +          return;
 +      }
 +    }
-+    const auto indices = PhoneGroupIndices(tabs, ids, source);
++    auto indices = PhoneGroupIndices(tabs, ids, source);
++    if (params && params->contains("selectionGroups")) {
++      // A grouped editor selection consists of complete cards. Validate
++      // every source against the snapshot again before moving any member.
++      const auto* sources = params->FindList("selectionGroups");
++      if (!ids || !sources || ids->size() != sources->size() || source ||
++          params->contains("target")) return;
++      std::map<int, std::string> expected;
++      for (size_t i = 0; i < ids->size(); ++i) {
++        if (!(*ids)[i].is_int() || !(*sources)[i].is_string() ||
++            !expected.emplace((*ids)[i].GetInt(), (*sources)[i].GetString()).second)
++          return;
++      }
++      indices.clear();
++      std::map<tab_groups::TabGroupId, size_t> counts;
++      auto* sync = tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
++      for (int i = 0; i < tabs->count(); ++i) {
++        auto* tab = tabs->GetTabAtIndex(i);
++        const int id = static_cast<int>(tab->GetHandle().raw_value());
++        const auto it = expected.find(id);
++        if (it == expected.end()) continue;
++        const auto local = tab->GetGroup();
++        if (it->second != (local ? local->ToString() : std::string()) ||
++            !PhoneActionTab(tabs, id)) return;
++        expected.erase(it);
++        if (local) {
++          if (local == group) continue;
++          if (PhonePreviewId::Get(tab)->pending_group_sync_id.is_valid()) return;
++          ++counts[*local];
++        }
++        indices.push_back(i);
++      }
++      if (!expected.empty()) return;
++      for (const auto& [local, count] : counts) {
++        const auto range = tabs->group_model()->GetTabGroup(local)->ListTabs();
++        if (range.length() != count) return;
++        if (auto saved = sync ? sync->GetGroup(local) : std::nullopt) {
++          if (saved->is_shared_tab_group() || saved->saved_tabs().size() != count) return;
++          for (auto i = range.start(); i < range.end(); ++i) {
++            if (!saved->GetTab(tabs->GetTabAtIndex(i)->GetHandle().raw_value())) return;
++          }
++        }
++      }
++    }
 +    if (indices.empty() ||
-+        (source && tabs->GetTabAtIndex(indices.front()) != tabs->GetActiveTab()))
++        (source && !params->FindBool("fromGroupDialog").value_or(false) &&
++         tabs->GetTabAtIndex(indices.front()) != tabs->GetActiveTab()))
 +      return;
 +    if (group) {
 +      tabs->AddToExistingGroup(indices, *group, /*add_to_end=*/true);
@@ -5064,9 +5363,10 @@
 +      auto* identity = PhonePreviewId::Get(item);
 +      if (identity->archived_at)
 +        tab.Set("archivedAt", static_cast<double>(identity->archived_at));
++      if (check_eligibility || item->GetGroup())
++        tab.Set("lastActive", static_cast<double>(PhoneLastUsed(item)));
 +      if (check_eligibility) {
 +        tab.Set("canArchive", CanArchivePhoneTab(item));
-+        tab.Set("lastActive", static_cast<double>(PhoneLastUsed(item)));
 +        if (auto* entry = contents->GetController().GetLastCommittedEntry())
 +          tab.Set("lastNavigationCommitted", static_cast<double>(
 +              entry->GetTimestamp().InMillisecondsSinceUnixEpoch()));
@@ -5670,11 +5970,12 @@
 +  if (!contents)
 +    return;
 +  auto& navigation = contents->GetController();
-+  if (action == "listSavedGroups" || action == "reopenSavedGroup") {
++  if (action == "listSavedGroups" || action == "reopenSavedGroup" ||
++      action == "deleteSavedGroup") {
 +    if (browser->GetProfile()->IsOffTheRecord()) return;
 +    auto* session = PhoneRegularSession::Get(browser->GetProfile());
 +    if (session)
-+      session->SavedGroupAction(browser, action == "reopenSavedGroup", value);
++      session->SavedGroupAction(browser, action, value);
 +    else if (action == "listSavedGroups")
 +      SendPhoneMessage(PhoneWidget(browser),
 +                       base::DictValue().Set("phoneSavedGroups", base::ListValue()));
@@ -5713,7 +6014,11 @@
 +      if (!item->GetGroup()) tabs->SetTabPinned(index, !item->IsPinned());
 +    } else if (action == "tileOptions") {
 +      auto* bookmarks = BookmarkModelFactory::GetForBrowserContext(browser->GetProfile());
++      auto* send = SendTabToSelfSyncServiceFactory::GetForProfile(browser->GetProfile());
 +      SendPhoneMessage(PhoneWidget(browser), base::DictValue()
++          .Set("tileCanSend", send && url.SchemeIsHTTPOrHTTPS() && !url.has_username() &&
++                               !url.has_password() && send->GetEntryPointDisplayReason(url) ==
++                                   send_tab_to_self::EntryPointDisplayReason::kOfferFeature)
 +          .Set("tileOptionsId", *id)
 +          .Set("tileMuted", url.SchemeIsHTTPOrHTTPS() && IsSiteMuted(*tabs, index))
 +          .Set("tileBookmarked", bookmarks && bookmarks->loaded() && bookmarks->IsBookmarked(url)));
@@ -6577,6 +6882,59 @@
 +    auto command = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
 +    if (!command)
 +      return;
++    if (command->contains("selected")) {
++      // BookmarkUtils.addTabsToBookmarksFolder creates one dated folder.
++      // Resolve all live handles first so a stale grid cannot create a partial folder.
++      const auto* selected = command->FindList("selected");
++      const auto* name = command->FindString("title");
++      const auto save_selection = [&]() -> int {
++        if (!selected || selected->size() < 2 || !name || name->empty() ||
++            !CanBookmarkCurrentTab(browser))
++          return 0;
++        std::vector<std::pair<GURL, std::u16string>> entries;
++        for (const auto& item : *selected) {
++          const auto* params = item.GetIfDict();
++          if (!params)
++            return 0;
++          GURL address;
++          std::u16string title;
++          if (const auto* url = params->FindString("privateUrl")) {
++            address = GURL(*url);
++            if (const auto* label = params->FindString("title"))
++              title = base::UTF8ToUTF16(*label);
++          } else {
++            const auto id = params->FindInt("tile");
++            const auto* key = params->FindString("key");
++            auto* page = id ? PhoneActionTab(tabs, *id) : nullptr;
++            if (!page || !key || PhonePreviewKey(tabs::TabInterface::GetFromContents(page)) != *key)
++              return 0;
++            address = page->GetVisibleURL();
++            title = page->GetTitle();
++          }
++          if (!address.SchemeIsHTTPOrHTTPS() || address.has_username() || address.has_password())
++            return 0;
++          entries.emplace_back(address, std::move(title));
++        }
++        auto* model = BookmarkModelFactory::GetForBrowserContext(browser->GetProfile());
++        const auto* parent = model->account_mobile_node();
++        if (!parent)
++          parent = model->mobile_node();
++        if (!parent)
++          return 0;
++        const auto* folder = model->AddFolder(parent, 0, base::UTF8ToUTF16(*name));
++        if (!folder)
++          return 0;
++        int added = 0;
++        for (const auto& [url, title] : entries) {
++          if (model->AddURL(folder, folder->children().size(), title, url))
++            ++added;
++        }
++        return added;
++      };
++      SendPhoneMessage(PhoneWidget(browser),
++                       base::DictValue().Set("bookmarkedTabs", save_selection()));
++      return;
++    }
 +    GURL url = contents->GetPrimaryMainFrame()->GetLastCommittedURL();
 +    std::u16string title = contents->GetTitle();
 +    if (const auto* address = command->FindString("privateUrl")) {
@@ -6718,7 +7076,9 @@
 +    if (!tabs->ContainsIndex(index))
 +      return;
 +    if (action == "select") {
++      const bool from_empty = IsEmptyPhoneHubSlot(tabs->GetActiveWebContents());
 +      tabs->ActivateTabAt(index);
++      if (from_empty) FinishPhoneTabReopen(tabs, tabs->GetActiveWebContents());
 +    } else {
 +      auto* closing = tabs->GetWebContentsAt(index);
 +      if (tabs->count() == 1)
@@ -7121,7 +7481,9 @@
 +      pending_previews.Append(PhonePreviewKey(tab));
 +  }
 +  state.Set("pendingPreviews", std::move(pending_previews));
-+  state.Set("emptyOverview", entries.empty() && IsEmptyPhoneHubSlot(active));
++  // A background group can repopulate an empty hub without selecting a
++  // page. Keep all cards and the group dialog until a real tab is selected.
++  state.Set("emptyOverview", IsEmptyPhoneHubSlot(active));
 +  state.Set("tabs", std::move(entries));
 +  state.Set("active", visible_active);
 +  state.Set("back", active->GetController().CanGoBack());
@@ -7131,7 +7493,7 @@
  }
 
  // static
-@@ -127,12 +6913,68 @@
+@@ -127,12 +7275,68 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -7181,7 +7543,7 @@
 +          }
 +          RunPhoneAction(item, action, param.url);
 +          // Restore publishes the completed model. Preview and startup queries reply separately.
-+          if (action != "listSavedGroups" &&
++          if (action != "listSavedGroups" && action != "deleteSavedGroup" &&
 +              action != "scanPhoneTabs" && action != "tileOptions" &&
 +              action != "tileDevices" && action != "tileSend" &&
 +              action != "paintRelease" && action != "paintForget" &&
@@ -17665,8 +18027,8 @@
 +  // navigation. A repeated click must not activate a tab in another window.
 +  auto* desktop_context = static_cast<TabGroupActionContextDesktop*>(context.get());
 +  if (desktop_context && desktop_context->opening_source == OpeningSource::kOpenedFromRevisitUi) {
-+    if (group->is_shared_tab_group() || group->archival_time())
-+      return std::nullopt;
++    // Read-only reopen is allowed for shared groups, unlike ordinary delete.
++    if (group->is_hidden()) return std::nullopt;
 +    return OpenGroupInBackground(desktop_context->browser, *group, /*from_revisit_ui=*/true);
 +  }
 +
@@ -17682,7 +18044,7 @@
    CHECK(desktop_context);
    BrowserWindowInterface* const browser = desktop_context->browser;
 
-@@ -197,15 +211,91 @@
+@@ -197,15 +211,93 @@
    // Add the tabs to a new group in the tabstrip and link it to `group`.
    return AddOpenedTabsToGroup(
        browser->GetTabStripModel(), std::move(tab_guid_mapping), group.value(),
@@ -17773,9 +18135,11 @@
 +    }
 +    return std::nullopt;
 +  }
-+  return AddOpenedTabsToGroup(strip, mapping, group,
++  const auto opened = AddOpenedTabsToGroup(strip, mapping, group,
 +      from_revisit_ui ? OpeningSource::kOpenedFromRevisitUi
 +                      : OpeningSource::kAutoOpenedFromSync);
++  if (group.archival_time()) service_->UpdateArchivalStatus(group.saved_guid(), false);
++  return opened;
  }
 
  void TabGroupSyncDelegateDesktop::CloseLocalTabGroup(

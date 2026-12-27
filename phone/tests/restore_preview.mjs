@@ -43,6 +43,7 @@ const begin = source.indexOf('      if (!state.tabs) { return; }');
 const end = source.indexOf('\n    });', begin);
 assert.ok(navigation >= 0 && navigationEnd > navigation && begin > navigationEnd && end > begin);
 const replyCode = stripTypeScriptTypes(`
+  const settingsPageSpring = {};
   export function reply(state, AppStorage, cableAvailable) {
     ${source.slice(navigation, navigationEnd + 8)}
     ${source.slice(begin, end)}
@@ -91,6 +92,48 @@ test('restore waits for widget registration, precedes startup queries and runs o
     assert.equal(events.filter(([name]) => name === 'open').length, 1);
     assert.equal(events.filter(([name]) => name === 'scanPhoneTabs').length, recover ? 0 : 1);
   }
+});
+
+test('closing the selected tab keeps the grid, strip and previews on one complete snapshot', () => {
+  const {page} = session();
+  const tabs = [1, 2, 3].map(id => ({id, url: 'about:blank#newtab', previewKey: String(id)}));
+  const retained = [];
+  page.previewCache = {retain(keys) { retained.push([...keys].sort()); }};
+  page.presentRegular = function(state) {
+    if (state.emptyOverview || state.tabs[state.active]) this.tabs = state.tabs;
+  };
+  page.receive({tabs, active: 2, regularModelReady: true});
+  page.tabSheet = true;
+  page.getUIContext = () => ({animateTo: (_, update) => update()});
+  page.previews.set(3, 'third');
+  // Muting a pending WebContents may publish before its successor is active.
+  const pending = {tabs: tabs.slice(0, 2), active: -1, pendingPreviews: ['3'], regularModelReady: true};
+  page.receive(pending);
+  assert.equal(page.regularTabs, tabs);
+  assert.equal(page.tabs, tabs);
+  assert.equal(page.regularState.active, 2);
+  assert.equal(page.previews.get(3), 'third');
+  assert.equal(retained.length, 1);
+
+  page.receive({...pending, active: 1});
+  assert.equal(page.regularTabs, page.tabs);
+  assert.equal(page.tabs, pending.tabs);
+  assert.equal(page.previews.has(3), false);
+  assert.deepEqual(retained.at(-1), ['1', '2', '3']);
+  page.receive({...pending, tabs: [tabs[0]], pendingPreviews: ['2', '3'], active: 0});
+  page.receive(pending); // A partial snapshot must not bring the second card back.
+  assert.deepEqual(page.regularTabs, [tabs[0]]);
+  assert.equal(page.regularTabs, page.tabs);
+
+  page.receive({...pending, tabs: [], pendingPreviews: ['1', '2', '3']});
+  assert.equal(page.tabs.length, 1);
+  page.receive({...pending, tabs: [], pendingPreviews: ['1', '2', '3'], emptyOverview: true});
+  assert.equal(page.regularTabs, page.tabs);
+  assert.equal(page.tabs.length, 0);
+  // Undo is a complete snapshot and must still be honored.
+  page.receive({...pending, tabs: [tabs[0]], active: 0, pendingPreviews: ['2', '3']});
+  assert.deepEqual(page.regularTabs, [tabs[0]]);
+  assert.equal(page.regularTabs, page.tabs);
 });
 
 test('an existing model skips restore and only keeps previews for unchanged tab URLs', () => {

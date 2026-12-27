@@ -7,6 +7,24 @@ import { PhoneEdgeStretch, PhonePageScroll, PhoneSwipeDismiss, menuTransition, p
   settingsSearchTransition } from './PhoneMotion';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 import { tabColumns, WIDE_CONTENT_WIDTH } from './PhoneLayout';
+import { image } from '@kit.ImageKit';
+import { SavedTabPreview } from './PhoneTabPreviews';
+
+// Android TabUtils scales by max(cardWidth/imageWidth, cardHeight/imageHeight).
+// Cover centers the horizontal crop. For tall pages keep the image at its
+// full scaled height so the card clips the bottom, not the top of the page.
+@Builder
+export function PhoneGridThumbnail(source: string | image.PixelMap, aspect: number, cardAspect: number,
+  sync: boolean, failed?: () => void) {
+  if (aspect > 0 && aspect < cardAspect) {
+    Image(source).width('100%').aspectRatio(aspect).constraintSize({ maxHeight: 10000 })
+      .position({ x: 0, y: 0 }).objectFit(ImageFit.Cover).draggable(false).syncLoad(sync)
+      .onError(() => { failed?.(); })
+  } else {
+    Image(source).width('100%').height('100%').objectFit(ImageFit.Cover).draggable(false).syncLoad(sync)
+      .onError(() => { failed?.(); })
+  }
+}
 
 interface InactiveCard {
   key: string;
@@ -55,7 +73,7 @@ export struct PhoneInactiveTabs {
   @Prop largeScreen: boolean = false;
   icons: SiteIcons = new SiteIcons();
   fetch: (url: string) => void = () => {};
-  preview: (tab: PhoneTab) => string = () => '';
+  preview: (tab: PhoneTab) => SavedTabPreview | undefined = () => undefined;
   onAction: (action: string, ids: number[]) => void = () => {};
   onSetting: (key: string, value: number) => void = () => {};
   @State private cards: InactiveCard[] = [];
@@ -160,7 +178,7 @@ export struct PhoneInactiveTabs {
   thumbnail(tab: PhoneTab) {
     Stack() {
       if (this.preview(tab)) {
-        Image(this.preview(tab)).width('100%').height('100%').objectFit(ImageFit.Cover)
+        PhoneGridThumbnail(this.preview(tab)!.source, this.preview(tab)!.aspect, this.thumbnailRatio, false)
       } else {
         PhoneSiteIcon({ url: tab.url, diameter: 32, icons: this.icons, fetch: this.fetch })
       }

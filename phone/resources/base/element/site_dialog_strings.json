@@ -161,6 +161,22 @@
       "value": "Closed %s"
     },
     {
+      "name": "phone_group_closed_saved",
+      "value": "“%s” tab group closed and saved"
+    },
+    {
+      "name": "phone_group_closed",
+      "value": "“%s” tab group closed"
+    },
+    {
+      "name": "phone_groups_closed_saved",
+      "value": "%s closed and saved"
+    },
+    {
+      "name": "phone_groups_closed",
+      "value": "%s closed"
+    },
+    {
       "name": "phone_tabs_closed",
       "value": "%d tabs closed"
     },

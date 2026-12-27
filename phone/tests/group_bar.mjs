@@ -90,7 +90,7 @@ test('group shortcuts use the visible model, open the group and return to the pa
   for (const priv of [false,true]) {
     const log = [];
     const p = Object.assign(new Page(), {tabs,activeId:2,privateMode:priv,stripHeight:() => 0,
-      lockCoversTabs:() => false, action:(a,id)=>log.push([a,id]),
+      commitGroupName() {}, lockCoversTabs:() => false, action:(a,id)=>log.push([a,id]),
       pageCommand:(a,data)=>log.push([a,JSON.parse(data).group]), closeStripTab:id=>log.push(['close',id])});
     p.groupBarAction('select',5);
     p.groupBarAction('close',3);

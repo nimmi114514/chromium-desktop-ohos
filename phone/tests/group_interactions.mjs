@@ -11,7 +11,7 @@ const extract = (source, name) => {
   assert.ok(start >= 0, name);
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 };
-const methods = ['toolbarAction', 'toolbarGroupLabel', 'placeToolbarTab', 'dismissToolbarPopup', 'openToolbarMenu',
+const methods = ['useSelectedPages', 'selectedMembers', 'selectedWebMembers', 'finishMemberSelection', 'stripGroupAction', 'commitGroupName', 'newGroupMember', 'toolbarAction', 'toolbarGroupLabel', 'placeToolbarTab', 'dismissToolbarPopup', 'openToolbarMenu',
   'tabCanReturnToTop', 'groupModel', 'chooseGroup', 'nextGroupColor', 'addToGroup', 'mergeHubTabs', 'createdGroup',
   'promptGroup', 'confirmationKey', 'finishGroupAction', 'applyGroupAction', 'lastMemberAction',
   'privateGroupCommand', 'privateTabList', 'refreshPrivateTabs', 'preferenceEnabled', 'writePhoneSwitch',
@@ -118,7 +118,7 @@ test('private drag, rename, recolor, join and ungroup keep the target order and 
 
 test('the same group menu serves the card and long press, with a different toolbar and shared permissions', () => {
   const menu = runInNewContext(stripTypeScriptTypes('new class {\n'+extract(read('PhoneTileMenu'),'actions')+'\n}'),{$r:s=>s});
-  Object.assign(menu,{grouped:true,tab:group()[0]});
+  Object.assign(menu,{grouped:true,tab:group()[0],canSaveGroups:true});
   const actions = () => Array.from(menu.actions(),item => item.action);
   assert.deepEqual(actions(),['close','rename','ungroup','delete']);
   menu.incognito=true;
@@ -285,4 +285,111 @@ test('close and new-tab actions stay bound to the menu owner and fire once', () 
     page.toolbarAction(popup,action);
     assert.deepEqual(calls,[action==='close'?1:action==='private']);
   }
+});
+
+test('group panel does not intercept input and moves a background member, not the current page', () => {
+  assert.doesNotMatch(browser,/\.overlay\(this\.memberDropBar/);
+  assert.match(browser,/this\.memberDropBar\(\)\s*\}\.id\('phoneGroupPanel'\)/);
+  const {page,events} = model([...group(),{id:3,group:'y'}]);
+  Object.assign(page,{groupId:'x',activeId:1,tileMenu:page.regularTabs[1]});
+  page.tileAction('select');
+  assert.equal(page.selectingMembers,true);
+  assert.deepEqual([...page.chosenTabs],[2]);
+  page.selectingMembers=false;
+  page.tileMenu=page.regularTabs[1];
+  page.tileAction('group');
+  assert.equal(page.groupPicker.fromGroupDialog,true);
+  page.groupId='y';
+  page.placeToolbarTab(page.groupPicker,'y');
+  assert.equal(events.length,0);
+  page.groupId='x';
+  page.placeToolbarTab(page.groupPicker,'y');
+  assert.deepEqual(events,[['groupTabs',{ids:[2],sourceGroup:'x',sourceCount:2,group:'y',fromGroupDialog:true}]]);
+  assert.equal(page.groupId,'');
+});
+
+test('member menu matches the available destinations and selects the pressed member', () => {
+  const menu = runInNewContext(stripTypeScriptTypes('new class {\n'+extract(read('PhoneTileMenu'),'actions')+'\n}'),{$r:s=>s});
+  Object.assign(menu,{grouped:false,tab:{id:2,group:'x',url:'about:blank'}});
+  assert.equal(menu.actions()[0].label,'添加到新标签页组');
+  menu.hasGroups=true;
+  assert.equal(menu.actions()[0].label,'将标签页移至分组');
+  assert.deepEqual(Array.from(menu.actions(),item=>item.action),['group','select','close']);
+});
+
+test('group plus preserves the original group even after the panel closes and saves edits first', () => {
+  const {page,events} = model(group());
+  Object.assign(page,{groupId:'x',groupFromPage:true,editingGroup:{group:'x',title:' Updated '},
+    editingGroupPrivate:false,hideVisibleKeyboard(){},resetTabMotion(){},changeModel(){}});
+  page.newGroupMember();
+  assert.equal(page.tabSheet,false);
+  assert.deepEqual(events,[['nameGroup',{group:'x',title:'Updated'}],['newInGroup',{group:'x'}]]);
+  page.newGroupMember();
+  assert.equal(events.length,2);
+});
+
+test('strip group menu actions stay on the pressed group and cancel stale operations', () => {
+  const {page,events} = model([...group(),{id:3,group:'y'}]);
+  Object.assign(page,{tabSheet:false,stripMenuPrivate:false,stripMenuId:1,stripMenuGroup:'x',
+    pageCommand(command,value){this.send(command,value);}});
+  page.stripGroupAction(page.regularTabs[2],'new');
+  assert.equal(events.length,0);
+  page.stripGroupAction(page.regularTabs[0],'edit','Edited');
+  page.stripGroupAction(page.regularTabs[0],'new');
+  page.stripGroupAction(page.regularTabs[0],'close');
+  assert.deepEqual(events,[['nameGroup',{group:'x',title:'Edited'}],['newInGroup',{group:'x'}]]);
+  page.stripMenuId=1;
+  page.stripGroupAction(page.regularTabs[0],'close');
+  assert.deepEqual(events.at(-1),['stagePhoneClose',[1,2]]);
+});
+
+test('member selection menu operates only on selected members of this group, in model order', () => {
+  const tabs = [
+    {id:2,group:'x',url:'https://example.org/2',previewKey:'k2'},
+    {id:3,group:'x',url:'about:blank'},
+    {id:1,group:'x',url:'https://example.org/1',previewKey:'k1'},
+    {id:4,group:'y',url:'https://example.org/4'}
+  ];
+  const {page,events} = model(tabs);
+  Object.assign(page,{groupId:'x',activeId:4,selectingMembers:true,chosenTabs:[1,4],shareSelection:value=>events.push(value)});
+  page.selectedMembers('toggleAll');
+  assert.deepEqual([...page.chosenTabs],[2,3,1]);
+  page.selectedMembers('toggleAll');
+  assert.equal(page.chosenTabs.length,0);
+  page.chosenTabs=[4,1,2,3];
+  page.selectedMembers('share');
+  assert.equal(events.shift(),'1. https://example.org/2\n2. https://example.org/1');
+  assert.equal(page.selectingMembers,true);
+  page.selectedMembers('bookmark');
+  const [command,params]=events.shift();
+  assert.equal(command,'bookmark');
+  assert.deepEqual(params.selected,[{tile:2,key:'k2'},{tile:1,key:'k1'}]);
+  assert.match(params.title,/^新建文件夹 - /);
+  assert.equal(page.selectingMembers,false);
+});
+
+test('selection toolbar disables commands without a usable selection', () => {
+  const src=read('PhoneTileMenu');
+  const menu=runInNewContext(stripTypeScriptTypes('new class {\n'+extract(src,'actions')+'\n'+extract(src,'available')+'\n}'),{$r:s=>s});
+  Object.assign(menu,{groupToolbar:true,selecting:true,selected:0,webSelected:false});
+  assert.deepEqual(Array.from(menu.actions(),item=>item.action),['toggleAll','close','ungroup','bookmark','share']);
+  assert.deepEqual(Array.from(menu.actions(),item=>menu.available(item.action)),[true,false,false,false,false]);
+  menu.selected=2;
+  menu.allSelected=true;
+  assert.equal(menu.actions()[0].label,'取消全选');
+  assert.deepEqual(Array.from(menu.actions(),item=>menu.available(item.action)),[true,true,true,false,false]);
+});
+
+test('the group removal target follows the bottom of the actual grid, even during entrance', () => {
+  assert.match(browser,/@State private draggedTileId/);
+  const {page} = model(group());
+  Object.assign(page,{groupId:'x',tileMoved:true,draggedTileId:2,tileSceneMatches:()=>true,
+    getUIContext:()=>({px2vp:n=>n/2,getComponentUtils:()=>({getRectangleById:key=>{
+      assert.equal(key,'phoneGroupGrid');
+      return {windowOffset:{x:20,y:120},size:{width:600,height:1200}};
+    }})})});
+  assert.equal(page.memberDropTarget({x:80,y:603}),false);
+  assert.equal(page.memberDropTarget({x:80,y:604}),true);
+  assert.equal(page.memberDropTarget({x:80,y:661}),false);
+  assert.equal(page.memberDropTarget({x:311,y:650}),false);
 });

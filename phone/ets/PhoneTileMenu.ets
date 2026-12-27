@@ -1,4 +1,5 @@
-import { groupColorHex } from './PhoneGroupDialogs';
+import { PhoneGroupListRow } from './PhoneGroupListRow';
+import { SiteIcons } from './PhoneSiteIcon';
 import { popupTransition, fadeSurface, settingsPageSpring } from './PhoneMotion';
 import { PhoneColors } from './PhoneThemeColors';
 import type { PhoneTab } from './PhoneTabStrip';
@@ -22,8 +23,14 @@ export struct PhoneTileMenu {
   @Prop tab: PhoneTab;
   @Prop grouped: boolean;
   @Prop groupToolbar: boolean = false;
+  @Prop selecting: boolean = false;
+  @Prop selected: number = 0;
+  @Prop allSelected: boolean = false;
+  @Prop webSelected: boolean = false;
   @Prop hasGroups: boolean = false;
   @Prop incognito: boolean;
+  @Prop canSaveGroups: boolean = false;
+  @Prop canSend: boolean = false;
   @Prop bookmarked: boolean = false;
   @Prop left: number;
   @Prop top: number;
@@ -36,6 +43,16 @@ export struct PhoneTileMenu {
   onAction: (action: string) => void = () => {};
 
   private actions(): TileAction[] {
+    if (this.groupToolbar && this.selecting && !this.tab?.groupShared) {
+      const selection: TileAction[] = [
+        { action: 'toggleAll', label: this.allSelected ? '取消全选' : '全选', icon: $r('app.media.phone_menu_select') },
+        { action: 'close', label: '关闭标签页', icon: $r('app.media.phone_close') },
+        { action: 'ungroup', label: '从分组中移除标签页', icon: $r('app.media.phone_tile_ungroup') },
+        { action: 'bookmark', label: '为所选标签页添加书签', icon: $r('app.media.phone_menu_star') },
+        { action: 'share', label: '分享标签页', icon: $r('app.media.phone_tile_share') }
+      ];
+      return selection;
+    }
     if (this.grouped || this.groupToolbar) {
       const groupItems: TileAction[] = [];
       if (this.groupToolbar && !this.tab.groupShared) {
@@ -43,29 +60,31 @@ export struct PhoneTileMenu {
         groupItems.push({ action: 'rename', label: '修改组名称', icon: $r('app.media.phone_omnibox_edit') });
         groupItems.push({ action: 'color', label: '修改分组颜色', icon: $r('app.media.phone_theme_colors') });
       }
-      groupItems.push({ action: 'close', label: '关闭标签页组', icon: $r('app.media.phone_tile_close_group') });
+      // The group card uses the short menu strings. The group dialog toolbar
+      // spells out that the command applies to the whole group.
+      groupItems.push({ action: 'close', label: this.groupToolbar ? '关闭标签页组' : '关闭',
+        icon: $r('app.media.phone_tile_close_group') });
       if (!this.groupToolbar && !this.tab.groupShared) {
         groupItems.push({ action: 'rename', label: '重命名', icon: $r('app.media.phone_omnibox_edit') });
         groupItems.push({ action: 'ungroup', label: '取消分组', icon: $r('app.media.phone_tile_ungroup') });
       }
-      if (!this.incognito && !this.tab.groupShared) {
-        groupItems.push({ action: 'delete', label: '删除标签页组', icon: $r('app.media.phone_history_delete') });
+      if (!this.incognito && !this.tab.groupShared && this.canSaveGroups) {
+        groupItems.push({ action: 'delete', label: this.groupToolbar ? '删除标签页组' : '删除',
+          icon: $r('app.media.phone_history_delete') });
       }
       return groupItems;
     }
     const items: TileAction[] = [];
     const web = /^https?:\/\//i.test(this.tab.url);
-    if (this.tab.group && !this.tab.groupShared) {
-      items.push({ action: 'ungroup', label: '从分组中移除标签页', icon: $r('app.media.phone_tile_ungroup') });
-    } else if (!this.tab.group && !this.tab.pinned) {
-      items.push({ action: 'group', label: this.hasGroups ? '向分组添加标签页' : '添加到新标签页组',
-        icon: $r('app.media.phone_menu_group') });
+    if (!this.tab.groupShared && !this.tab.pinned) {
+      const label = !this.hasGroups ? '添加到新标签页组' : this.tab.group ? '将标签页移至分组' : '向分组添加标签页';
+      items.push({ action: 'group', label: label, icon: $r('app.media.phone_menu_group') });
     }
     if (web) {
       items.push({ action: 'bookmark', label: this.bookmarked ? '编辑书签' : '添加到书签',
         icon: this.bookmarked ? $r('app.media.phone_menu_star_filled') : $r('app.media.phone_menu_star') });
       items.push({ action: 'share', label: '分享', icon: $r('app.media.phone_tile_share') });
-      if (!this.incognito) {
+      if (!this.incognito && this.canSend) {
         items.push({ action: 'send', label: '发送到设备', icon: $r('app.media.phone_tile_send') });
       }
     }
@@ -77,15 +96,24 @@ export struct PhoneTileMenu {
       items.push({ action: 'mute', label: this.tab.muted ? '将单个网站取消静音' : '将单个网站静音',
         icon: this.tab.muted ? $r('app.media.phone_tile_unmute') : $r('app.media.phone_tile_mute') });
     }
-    if (!this.tab.group) {
+    if (!this.tab.groupShared) {
       items.push({ action: 'select', label: '选择标签页', icon: $r('app.media.phone_omnibox_edit') });
     }
     items.push({ action: 'close', label: '关闭标签页', icon: $r('app.media.phone_close') });
     return items;
   }
 
+  private available(action: string): boolean {
+    if (!this.selecting || this.tab?.groupShared || action === 'toggleAll') { return true; }
+    return action === 'bookmark' || action === 'share' ? this.webSelected : this.selected > 0;
+  }
+
   private menuWidth(): number {
-    return Math.max(1, Math.min(this.windowWidth, this.grouped || !!this.tab.group ? 225 : 250) - SHADOW * 2);
+    // TabGridContextMenuCoordinator switches width for *all* cards once
+    // the model has groups. TabGridDialogMenuCoordinator uses menu_width.
+    const hasOpenGroup = this.grouped || !!this.tab.group || this.hasGroups;
+    const width = this.groupToolbar ? 258 : hasOpenGroup ? 225 : 250;
+    return Math.max(1, Math.min(this.windowWidth, width) - SHADOW * 2);
   }
 
   private alignEnd(): boolean {
@@ -143,6 +171,7 @@ export struct PhoneTileMenu {
             }.id('phoneTileAction_' + item.action).width('100%').constraintSize({ minHeight: ROW_HEIGHT })
               .padding({ left: 16, right: 16, top: 8, bottom: 8 }).borderRadius(0)
               .backgroundColor(Color.Transparent).accessibilityText(item.label)
+              .enabled(this.available(item.action)).opacity(this.available(item.action) ? 1 : 0.38)
               .onClick(() => this.onAction(item.action))
           }, (item: TileAction) => item.action + item.label)
         }.width('100%').padding({ top: VERTICAL_PADDING, bottom: VERTICAL_PADDING })
@@ -155,6 +184,15 @@ export struct PhoneTileMenu {
   }
 }
 
+interface GroupDestination {
+  group: string;
+  title: string;
+  color: number;
+  count: number;
+  updated: number;
+  urls: string[];
+}
+
 // TabGroupListBottomSheetMediator puts the create action above eligible groups.
 @Component
 export struct PhoneGroupPicker {
@@ -163,16 +201,30 @@ export struct PhoneGroupPicker {
   @Prop tabs: PhoneTab[];
   @Prop bottomInset: number;
   @Prop dark: boolean;
+  @Prop incognito: boolean = false;
+  icons: SiteIcons = new SiteIcons();
+  fetchIcon: (url: string) => void = () => {};
+  private privateIcons: SiteIcons = new SiteIcons();
   select: (group?: string) => void = () => {};
   dismiss: () => void = () => {};
 
-  private groups(): PhoneTab[] {
-    const seen = new Set<string>();
-    return this.tabs.filter((tab: PhoneTab) => {
-      if (!tab.group || tab.group === this.exclude || tab.groupShared || seen.has(tab.group)) { return false; }
-      seen.add(tab.group);
-      return true;
-    });
+  private groups(): GroupDestination[] {
+    // GroupWindowChecker orders open groups by the newest member timestamp.
+    // Remote-only targets are disabled by default in Android 158.
+    const groups = new Map<string, GroupDestination>();
+    for (const tab of this.tabs) {
+      if (!tab.group || tab.group === this.exclude || tab.groupShared) { continue; }
+      let group = groups.get(tab.group);
+      if (!group) {
+        group = { group: tab.group, title: tab.groupName || '', color: tab.groupColor ?? 0,
+          count: 0, updated: 0, urls: [] };
+        groups.set(tab.group, group);
+      }
+      group.count++;
+      group.updated = Math.max(group.updated, tab.lastActive ?? 0);
+      if (group.urls.length < 4) { group.urls.push(tab.url); }
+    }
+    return Array.from(groups.values()).sort((a: GroupDestination, b: GroupDestination) => b.updated - a.updated);
   }
 
   build() {
@@ -180,37 +232,32 @@ export struct PhoneGroupPicker {
       Column().width('100%').height('100%').backgroundColor('#66000000')
         .onClick(() => this.dismiss()).accessibilityLevel('no').transition(fadeSurface())
       Column() {
-        Column().width(32).height(4).borderRadius(2).backgroundColor(this.colors.outline).margin(12)
+        Column().width(32).height(4).borderRadius(2).backgroundColor(this.colors.outline).margin({ top: 12 })
         .gesture(PanGesture({ direction: PanDirection.Down }).onActionEnd((e: GestureEvent) => {
           if (e.offsetY > 60) { this.dismiss(); }
         }))
-        Text('选择标签页分组').fontSize(20).fontColor(this.colors.ink).margin({ bottom: 12 })
+        Text('选择标签页分组').width('100%').fontSize(18).lineHeight(24).fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.ink).padding({ left: 24, right: 24 }).margin({ top: 14, bottom: 8 })
         Scroll() {
           Column() {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 16 }) {
-                Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.accent)
-                Text('新标签页分组').fontSize(16).fontColor(this.colors.accent)
-              }.width('100%').padding({ left: 20, right: 20 })
-            }.width('100%').height(56).backgroundColor(Color.Transparent).onClick(() => this.select())
-            ForEach(this.groups(), (tab: PhoneTab) => {
+                Stack() {
+                  Image($r('app.media.phone_add')).width(30).height(30).fillColor(this.colors.menuIcon)
+                }.width(80).height(44).borderRadius(16).backgroundColor(this.colors.menuTool)
+                Text('新标签页分组').fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+              }.width('100%').padding({ left: 16, right: 16 })
+            }.width('100%').height(60).padding(0).borderRadius(0)
+              .backgroundColor(Color.Transparent).onClick(() => this.select())
+            ForEach(this.groups(), (row: GroupDestination) => {
               Button({ type: ButtonType.Normal }) {
-                Row({ space: 16 }) {
-                  Stack() {
-                    Circle().width(16).height(16).fill(groupColorHex(tab.groupColor ?? 0, this.dark))
-                  }.width(24).height(24)
-                  Column({ space: 3 }) {
-                    Text(tab.groupName || this.tabs.filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页')
-                      .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .fontSize(16).fontColor(this.colors.ink)
-                    if (tab.groupName) {
-                      Text(this.tabs.filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页')
-                        .width('100%').fontSize(14).fontColor(this.colors.subtle)
-                    }
-                  }.layoutWeight(1)
-                }.width('100%').padding({ left: 20, right: 20 })
-              }.width('100%').height(64).backgroundColor(Color.Transparent).onClick(() => this.select(tab.group))
-            }, (tab: PhoneTab) => tab.group + ':' + tab.groupName + ':' + tab.groupColor)
+                PhoneGroupListRow({ picker: true, first: false, last: false, title: row.title, color: row.color,
+                  dark: this.dark, count: row.count, updated: row.updated, urls: row.urls,
+                  icons: this.incognito ? this.privateIcons : this.icons,
+                  fetchIcon: (url: string) => { if (!this.incognito) { this.fetchIcon(url); } } })
+              }.width('100%').height(96).padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+                .onClick(() => this.select(row.group))
+            }, (row: GroupDestination) => JSON.stringify(row))
           }.width('100%')
         }.flexShrink(1).width('100%')
       }.width('100%').constraintSize({ maxHeight: '82%', maxWidth: 640 })

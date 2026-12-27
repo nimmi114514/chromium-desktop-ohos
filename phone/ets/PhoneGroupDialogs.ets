@@ -5,7 +5,7 @@ import { fadeSurface, popupTransition, settingsPageSpring } from './PhoneMotion'
 
 // TabGroupColorId order, with kUpdateTabGroupColors off. Keep the stored IDs
 // independent of theme. Android's picker uses the light swatches in dark mode.
-const COLOR_NAMES: string[] = ['灰色', '蓝色', '红色', '黄色', '绿色', '粉色', '紫色', '青色', '橙色'];
+export const COLOR_NAMES: string[] = ['灰色', '蓝色', '红色', '黄色', '绿色', '粉色', '紫色', '青色', '橙色'];
 const LIGHT_THEME: string[] = ['#5F6368', '#1A73E8', '#D93025', '#F9AB00', '#188038',
   '#D01884', '#A142F4', '#007B83', '#E8710A'];
 const DARK_THEME: string[] = ['#DADCE0', '#8AB4F8', '#F28B82', '#FDD663', '#81C995',

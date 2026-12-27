@@ -37,7 +37,7 @@ function overview(tabs) {
 
 test('the eight ordinary actions are in Android order and use the pressed tab', () => {
   const tile = tab(2);
-  const menu = Object.assign(new Menu(), {tab:tile});
+  const menu = Object.assign(new Menu(), {tab:tile,canSend:true});
   assert.deepEqual(menu.actions().map(item => item.action),
     ['group','bookmark','share','send','pin','mute','select','close']);
   const {page, events} = overview([tab(1),tile]);
@@ -105,7 +105,10 @@ test('opening a parked group restores all members before opening its dialog', ()
 test('archived tabs survive ordinary close-all, undo and session restoration', () => {
   const native = readFileSync(new URL('../native/phone-ui.patch', import.meta.url), 'utf8');
   assert.match(native,/all \? PhoneArchived\(tabs->GetTabAtIndex\(i\)\)/);
-  assert.match(native,/action == "undoPhoneClose"\) \{[^}]+if \(first_restored >= 0\)[^}]+session->Save\(\);/);
+  assert.match(native,/first_restored < 0 && !PhoneArchived\(tabs->GetTabAtIndex\(i\)\)\) first_restored = i;/);
+  // An archived-only rollback must still be saved, both for explicit undo
+  // and when the closing group's membership changed during the undo window.
+  assert.match(native,/action == "undoPhoneClose" \|\| !changed\.empty\(\)\) \{[^}]+if \(first_restored >= 0\)\s*\+\s*FinishPhoneTabReopen\([^;]+;[^}]+session->Save\(\);/);
   assert.match(native,/WriteInt64\(PhonePreviewId::Get\(tab\)->archived_at\)/);
   assert.match(native,/id->archived_at = entry.archived_at/);
   assert.match(native,/replace_blank && archived_only/);

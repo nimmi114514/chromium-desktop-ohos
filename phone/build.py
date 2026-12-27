@@ -229,6 +229,8 @@ def main():
                        ('ets/PhoneInactivePolicy.ets', 'chromium/src/main/ets/pages/PhoneInactivePolicy.ets'),
                        ('ets/PhoneInactiveTabs.ets', 'chromium/src/main/ets/pages/PhoneInactiveTabs.ets'),
                        ('ets/PhoneGroupDialogs.ets', 'chromium/src/main/ets/pages/PhoneGroupDialogs.ets'),
+                       ('ets/PhoneGroupListRow.ets', 'chromium/src/main/ets/pages/PhoneGroupListRow.ets'),
+                       ('ets/PhoneHubSelection.ets', 'chromium/src/main/ets/pages/PhoneHubSelection.ets'),
                        ('ets/PhoneTileMenu.ets', 'chromium/src/main/ets/pages/PhoneTileMenu.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)

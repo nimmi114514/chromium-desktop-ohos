@@ -166,3 +166,16 @@ test('a grid detached just as drag begins cancels both hold and reorder', () => 
   assert.equal(page.heldTileId, -1);
   assert.deepEqual(events, []);
 });
+
+test('a stationary drag shows the context menu while held, and moving away dismisses it', () => {
+  const {page,touch,fire}=scene();
+  touch('down');
+  fire(400);
+  page.openTileMenu=tab=>{page.tileMenu=tab;};
+  page.startTileDrag(0);
+  fire(500);
+  assert.equal(page.tileMenu.id,1);
+  page.trackTileMovement(21,0);
+  assert.equal(page.tileMenu,undefined);
+  assert.equal(page.draggedTileId,1);
+});
