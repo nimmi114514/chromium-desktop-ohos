@@ -28,8 +28,16 @@
  */
 
 import { WebAbilityStage } from 'web_engine';
+import Want from '@ohos.app.ability.Want';
 
 export default class MyAbilityStage extends WebAbilityStage {
+  onAcceptWant(want: Want): string {
+    // Route FileOpen to the regular active-window selection. Never let
+    // sender-supplied window commands navigate an unchecked URI here.
+    const empty: Want = {};
+    return super.onAcceptWant(want.uri && /^\s*file:/i.test(want.uri) ? empty : want);
+  }
+
   onCreate(): void {
     super.onCreate();
   }

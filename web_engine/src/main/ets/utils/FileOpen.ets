@@ -57,9 +57,9 @@ export function fileExtension(name: string, hint: string): string {
 
 // Temporary snapshots belong only to FileOpen. Forget old copies on the
 // next launch, and never follow paths supplied by another application.
-export async function expirePhoneFiles(tempDir: string): Promise<void> {
+export async function expireFiles(tempDir: string, desktop: boolean = false): Promise<void> {
   if (!tempDir) { return; }
-  const directory = tempDir + '/phone-open';
+  const directory = tempDir + (desktop ? '/desktop-open' : '/phone-open');
   try {
     if (!await fileIo.access(directory)) { return; }
     for (const name of await fileIo.listFile(directory)) {
@@ -73,7 +73,8 @@ export async function expirePhoneFiles(tempDir: string): Promise<void> {
 
 // Return a decoded path only for document-manager files. Other providers
 // grant access to a URI, never to an equivalent path in our own sandbox.
-export async function openPhoneFile(uri: string, hint: string, bundle: string, tempDir: string): Promise<string> {
+export async function openFile(uri: string, hint: string, bundle: string, tempDir: string,
+  desktop: boolean = false): Promise<string> {
   const match = /^file:\/\/([a-zA-Z0-9_.-]+)(\/[^?#]+)$/.exec(uri);
   if (!match || match[1].toLowerCase() === bundle.toLowerCase() ||
       /%2f|%5c/i.test(match[2])) { return ''; }
@@ -94,7 +95,7 @@ export async function openPhoneFile(uri: string, hint: string, bundle: string, t
     if (docs) { return path; }
     if (!tempDir || info.size > 512 * 1024 * 1024 ||
         info.size + 64 * 1024 * 1024 > await statfs.getFreeSize(tempDir)) { return ''; }
-    const directory = tempDir + '/phone-open';
+    const directory = tempDir + (desktop ? '/desktop-open' : '/phone-open');
     if (!await fileIo.access(directory)) { await fileIo.mkdir(directory, true); }
     const target = directory + '/' + util.generateRandomUUID(true) + '.' + extension;
     try {

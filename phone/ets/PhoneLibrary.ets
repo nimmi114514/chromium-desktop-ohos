@@ -1,5 +1,5 @@
 import { internalAddressLabel } from './PhoneLayout';
-import { PhoneColors } from './PhoneThemeColors';
+import { menuBlurOptions, PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, PhoneEdgeStretch } from './PhoneMotion';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
@@ -511,7 +511,7 @@ struct PhoneLibraryPage {
                 { value: '按名称升序', action: () => { this.order = 'az'; } },
                 { value: '按名称降序', action: () => { this.order = 'za'; } },
                 { value: this.compact ? '切换为视觉视图' : '切换为紧凑视图', action: () => { this.compact = !this.compact; } }
-              ])
+              ], menuBlurOptions(this.colors))
           }
           if (this.page === 'bookmarks' && this.folders.length && this.folders[this.folders.length - 1].id === 'reading') {
             this.iconButton($r('app.media.phone_add'), '将当前网页添加到阅读清单', () => {
@@ -616,7 +616,7 @@ struct PhoneLibraryPage {
                           { value: row.paused || row.status !== 0 ? '继续下载' : '暂停下载', action: () =>
                             this.command(row.paused || row.status !== 0 ? 'resumeDownload' : 'pauseDownload', row.id || '') },
                           { value: '取消下载', enabled: row.status === 0, action: () => this.command('cancelDownload', row.id || '') }
-                        ])
+                        ], menuBlurOptions(this.colors))
                     } else if (row.read !== undefined) {
                       Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
                         .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('阅读清单选项')
@@ -624,7 +624,7 @@ struct PhoneLibraryPage {
                           { value: row.read ? '标记为未读' : '标记为已读', action: () =>
                             this.command(row.read ? 'readingUnread' : 'readingRead', row.url || '') },
                           { value: '从阅读清单中移除', action: () => this.command('readingRemove', row.url || '') }
-                        ])
+                        ], menuBlurOptions(this.colors))
                     } else if (row.editable && this.page === 'bookmarks') {
                       Button({ type: ButtonType.Circle }) { this.imageIcon($r('app.media.phone_more'), 24) }
                         .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText('书签选项')
@@ -633,7 +633,7 @@ struct PhoneLibraryPage {
                             if (row.url) { this.push({kind:'bookmark',bookmark:row}); } else { this.edit('rename', row.id || '', row.title); }
                           } },
                           { value: '删除', action: () => this.confirmDelete(row) }
-                        ])
+                        ], menuBlurOptions(this.colors))
                     }
                   }.width(this.page === 'bookmarks' ? 'calc(100% - 20vp)' : '100%').padding({ right: 4 })
                     .margin({ top: this.page === 'bookmarks' ? 1 : 0, bottom: this.page === 'bookmarks' ? 1 : 0 })

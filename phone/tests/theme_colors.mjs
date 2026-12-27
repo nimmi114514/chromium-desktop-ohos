@@ -99,6 +99,46 @@ test('every resource role is themed, with matching tabs, menus, selections, fiel
   }
 });
 
+test('system menus tint the native surface without recoloring unrelated controls', () => {
+  globalThis.AnchoredColorMode = {FOLLOW_TARGET: 1};
+  globalThis.HapticFeedbackMode = {ENABLED: 2};
+  try {
+    for (const tints of [light, dark]) {
+      const colors = new theme.PhoneColors(tints, tints === dark);
+      const tap = theme.menuBlurOptions(colors);
+      const hold = theme.menuBlurOptions(colors, true);
+      assert.equal(tap.colorMode, AnchoredColorMode.FOLLOW_TARGET);
+      assert.equal(tap.backgroundEffect.color, (tints === dark ? '#E6' : '#F2') + colors.menu.slice(1));
+      assert.equal(tap.hapticFeedbackMode, undefined);
+      assert.deepEqual(hold, {...tap, hapticFeedbackMode: HapticFeedbackMode.ENABLED});
+      for (const key of ['interactiveHover', 'interactiveClick', 'interactivePressed']) {
+        assert.equal(colors.arkTheme.colors[key], undefined);
+      }
+      // The caller may add placement or callbacks to an individual menu.
+      hold.offset = {x: -16, y: 0};
+      assert.equal(theme.menuBlurOptions(colors, true).offset, undefined);
+    }
+  } finally {
+    delete globalThis.HapticFeedbackMode;
+    delete globalThis.AnchoredColorMode;
+  }
+});
+
+test('default and private menus retain platform colors and optional haptics', () => {
+  globalThis.$r = name => ({name});
+  globalThis.HapticFeedbackMode = {ENABLED: 2};
+  try {
+    for (const tints of [undefined, theme.themeTints(palette, 'day1', true, true)]) {
+      const colors = new theme.PhoneColors(tints);
+      assert.deepEqual(theme.menuBlurOptions(colors), {});
+      assert.deepEqual(theme.menuBlurOptions(colors, true), {hapticFeedbackMode: HapticFeedbackMode.ENABLED});
+    }
+  } finally {
+    delete globalThis.HapticFeedbackMode;
+    delete globalThis.$r;
+  }
+});
+
 test('default and private surfaces retain resource references for all original day/night roles', () => {
   globalThis.$r = name => ({name});
   try {

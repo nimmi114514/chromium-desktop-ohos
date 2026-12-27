@@ -351,7 +351,11 @@ export struct PhoneSiteDialog {
     const actions = this.model.actions ?? [];
     if (this.thumbnailFailed || !phoneImageContext(this.model.imageUrl, this.previewSource)) { return actions; }
     const preview: PhoneMenuAction = { key: PHONE_IMAGE_PREVIEW_COMMAND, label: '预览图片' };
-    return actions.length ? [actions[0], preview].concat(actions.slice(1)) : [preview];
+    // A linked image has two sections. Keep the link actions together,
+    // even when the image preview arrives after the dialog is visible.
+    const image = actions.findIndex((action: PhoneMenuAction) => action.key === 'newImage');
+    const at = image < 0 ? Math.min(1, actions.length) : image + 1;
+    return actions.slice(0, at).concat([preview], actions.slice(at));
   }
 
   @Builder
@@ -393,7 +397,10 @@ export struct PhoneSiteDialog {
         Column() {
           ForEach(this.pageActions(), (action: PhoneMenuAction) => {
             Button({ type: ButtonType.Normal }) {
-              Text(action.key === 'shareLink' ? $r('app.string.phone_context_share_link') :
+              Text(action.key === 'newLink' ? $r('app.string.phone_context_new_tab') :
+                action.key === 'groupLink' ? $r('app.string.phone_context_group_tab') :
+                action.key === 'newImage' ? $r('app.string.phone_context_new_image') :
+                action.key === 'shareLink' ? $r('app.string.phone_context_share_link') :
                 action.key === 'privateLink' ? $r('app.string.phone_context_private_tab') : action.label)
                 .width('100%').fontSize(16).fontColor(this.colors.ink)
             }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 24, right: 24 })

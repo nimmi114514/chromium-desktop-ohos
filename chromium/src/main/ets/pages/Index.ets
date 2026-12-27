@@ -35,6 +35,7 @@ import { uiObserver } from '@kit.ArkUI';
 import { NativeContext } from 'web_engine/src/main/ets/interface/CommonInterface';
 import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
 import { ContextType } from 'web_engine/src/main/ets/common/Constants';
+import { scrollWebToTop, StatusBarBackToTop } from 'web_engine/src/main/ets/components/StatusBarBackToTop';
 
 const TAG: string = 'Index';
 
@@ -68,6 +69,9 @@ struct Index {
   build() {
     Row() {
       WebWindow()
+      if (this.statusBarHeight > 0) {
+        StatusBarBackToTop({ onBackToTop: () => scrollWebToTop(this.nativeContext, this.xComponentId) })
+      }
     }.onKeyEvent((event?: KeyEvent) => {
       if (event) {
         if (event.type == KeyType.Down && event.keyCode == KeyCode.KEYCODE_ESCAPE) {

@@ -42,13 +42,16 @@ function device(kind, id = 1) {
   const source = [phone ? '' : startup, shared, entry, 'class Page {', method('updateContinuation'), method('receiveContinuation'),
     method('send'), method('hubCommand'), '}']
     .join('\n').replace(/^import .*;$/gm, '').replace(/export (default )?/g, '');
-  const storage = new Map(), states = [], opened = [], bindings = new Map();
+  const storage = new Map(), states = [], opened = [], cacheVisibility = [], bindings = new Map();
   const timers = new Map();
   let nextTimer = 0;
   class WebAbility {
     context = {getApplicationContext: () => ({tempDir: "/tmp"}), setMissionContinueState: async state => states.push(state)};
     xcomponentId = 'browser' + id;
-    nativeContext = {ExecuteCommand: (cmd, args) => opened.push([cmd, args.url, args.user_data])};
+    nativeContext = {ExecuteCommand: (cmd, args) => {
+      const messages = args.user_data === id + '/phoneCacheVisibility' ? cacheVisibility : opened;
+      messages.push([cmd, args.url, args.user_data]);
+    }};
     onCreate(want) { this.initial = want; }
     onWindowStageCreate(stage) { this.windowStage = stage; }
     onForeground() {}
@@ -61,6 +64,7 @@ function device(kind, id = 1) {
   }
   const {EntryAbility, Page, setContinuationUrl} = runInNewContext(
     stripTypeScriptTypes(source + '\n;({EntryAbility, Page, setContinuationUrl})', { mode:'transform' }), {
+      previewMemory:{setForeground(){}, reset(){}},
       window:{WindowStageEventType:events},
       setTimeout: fn => { timers.set(++nextTimer,fn); return nextTimer; },
       clearTimeout: id => timers.delete(id),
@@ -103,7 +107,7 @@ function device(kind, id = 1) {
     timers.delete(id);
     fn();
   }
-  return {ability, bindings, states, opened, page, receive, setContinuationUrl, main, start, show, timers, retry};
+  return {ability, bindings, states, opened, cacheVisibility, page, receive, setContinuationUrl, main, start, show, timers, retry};
 }
 
 test('desktop cold continuation dismisses only its own launch window on presentation', () => {
@@ -466,5 +470,19 @@ test('switch between two loaded tabs without toggling discovery, including the s
     assert.equal(params.chromiumPageV1,url);
     assert.deepEqual(d.states,[]);
     assert.equal(d.timers.size,0);
+  }
+});
+
+test('phone cache follows the ability lifecycle, independently of focus or continuation', () => {
+  for (const kind of ['phone', 'desktop']) {
+    const d = device(kind, 7);
+    d.start();
+    d.main.emit(events.INACTIVE);
+    d.main.emit(events.ACTIVE);
+    d.ability.onBackground();
+    d.ability.onForeground();
+    assert.deepEqual(d.cacheVisibility, kind === 'phone' ?
+      ['foreground', 'background', 'foreground'].map(v => [6, v, '7/phoneCacheVisibility']) : []);
+    assert.deepEqual(d.opened, []);
   }
 });

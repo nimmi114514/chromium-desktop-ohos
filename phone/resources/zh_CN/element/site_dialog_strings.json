@@ -109,6 +109,18 @@
       "value": "标签页已在后台打开。"
     },
     {
+      "name": "phone_context_new_tab",
+      "value": "在新标签页中打开"
+    },
+    {
+      "name": "phone_context_group_tab",
+      "value": "在分组内的新标签页中打开"
+    },
+    {
+      "name": "phone_context_new_image",
+      "value": "在新标签页中打开图片"
+    },
+    {
       "name": "phone_context_private_tab",
       "value": "在无痕式标签页中打开"
     },
@@ -147,6 +159,22 @@
     {
       "name": "phone_tab_closed",
       "value": "已关闭“%s”"
+    },
+    {
+      "name": "phone_group_closed_saved",
+      "value": "已关闭并保存“%s”标签页分组"
+    },
+    {
+      "name": "phone_group_closed",
+      "value": "已关闭“%s”标签页分组"
+    },
+    {
+      "name": "phone_groups_closed_saved",
+      "value": "已关闭并保存%s"
+    },
+    {
+      "name": "phone_groups_closed",
+      "value": "已关闭%s"
     },
     {
       "name": "phone_tabs_closed",

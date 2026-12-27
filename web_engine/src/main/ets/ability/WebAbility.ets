@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 import { BrowserStartupRequest } from '../utils/BrowserStartupRequest';
+import { openFile, expireFiles } from '../utils/FileOpen';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import CheckEmptyUtils from '../utils/CheckEmptyUtils';
 import Inject from '../common/InjectModule';
@@ -34,6 +35,9 @@ export class WebAbility extends WebBaseAbility {
   private closingBeforeStartup: boolean = false;
   private deferredWants: (() => void)[] = [];
   private wantTimer: number = -1;
+  private static filesExpired: boolean = false;
+  private files: Promise<void> = Promise.resolve();
+  private filesClosed: boolean = false;
 
   private cancelWaitingStart(): boolean {
     if (!this.closingBeforeStartup && this.nativeContext.hasBrowserMainStarted()) {
@@ -162,7 +166,10 @@ export class WebAbility extends WebBaseAbility {
  
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam) {
     LogUtil.info(TAG, '[ohoswindow] in WebAbility onCreate.');    
-    super.onCreate(want, launchParam);
+    // Never let an external file URI or its parameters reach startup flags.
+    const file = !!want.uri && /^\s*file:/i.test(want.uri);
+    const empty: Want = {};
+    super.onCreate(file ? empty : want, launchParam);
     kvManager.init(this.context);
     this.updateWebAppIcon();
 
@@ -173,8 +180,14 @@ export class WebAbility extends WebBaseAbility {
     this.appLifecycleAdapter = Inject.get(AppLifecycleAdapter);
     if (this.appLifecycleAdapter?.getWebStatus() === WebStatus.kDestroy) {
       LogUtil.warn(TAG, 'app already exit and close this window widget_id:' + this.xcomponentId);
-      this.closeWindow()
+      this.closeWindow();
+      return;
     }
+    if (!WebAbility.filesExpired) {
+      WebAbility.filesExpired = true;
+      expireFiles(this.context.getApplicationContext().tempDir, true);
+    }
+    if (file) { this.onNewWant(want, launchParam); }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage) {
@@ -438,26 +451,43 @@ export class WebAbility extends WebBaseAbility {
     return this.nativeContext.hasBrowserMainStarted() && this.nativeContext.GetLastActiveWidgetId() !== 0;
   }
 
-  protected handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    const params = want?.parameters;    
-    let uriNotNull = want["uri"] !== undefined && want["uri"] !== '';
-    if (want!== undefined && want !== null) {
-      LogUtil.info(TAG, 'onNewWant begin, want: ' +
-        'bundleName: ' + JSON.stringify(want.bundleName) +
-        ', abilityName: ' + JSON.stringify(want.abilityName) +
-        ', deviceId: ' + JSON.stringify(want.deviceId) +
-        ', uri not null: ' + JSON.stringify(uriNotNull) +
-        ', type: ' + JSON.stringify(want.type) +
-        ', flags: ' + JSON.stringify(want.flags) +
-        ', action: ' + JSON.stringify(want.action) +
-        ', parameters: ' + JSON.stringify(want.parameters) +
-        ', entities: ' + JSON.stringify(want.entities) +
-        ', moduleName: ' + JSON.stringify(want.moduleName) +
-        ', LaunchParam: ' + JSON.stringify(launchParam));
+  private async receiveFile(uri: string, type: string): Promise<void> {
+    if (this.filesClosed) { return; }
+    try {
+      const path = await openFile(uri, type, this.context.abilityInfo.bundleName,
+        this.context.getApplicationContext().tempDir, true);
+      if (this.filesClosed) { return; }
+      if (path) {
+        // Preserve the receiving window even if focus changed during a copy.
+        const widget = this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length);
+        this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {
+          url: path, user_data: widget + '/openFile', is_webapp: false, is_sync: false
+        });
+        return;
+      }
+    } catch {
+      // A provider can revoke the transient grant during a read.
     }
-    if (uriNotNull) {
-      let uri = want['uri'] as string;
-      this.openNewWindow(uri.replace("file://docs/", "file:///"), false);
+    if (!this.filesClosed) {
+      try {
+        this.getWindow()?.getUIContext().getPromptAction().showToast({ message: $r('app.string.file_open_failed') });
+      } catch {}
+    }
+  }
+
+  protected handleNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    const uri = want.uri || '';
+    if (/^\s*file:/i.test(uri)) {
+      if (want.action === 'ohos.want.action.viewData' &&
+          launchParam.launchReason !== AbilityConstant.LaunchReason.CONTINUATION) {
+        const type = want.type || '';
+        this.files = this.files.then(() => this.receiveFile(uri, type));
+      }
+      return;
+    }
+    const params = want.parameters;
+    if (uri) {
+      this.openNewWindow(uri, false);
     } else if (params !== undefined && params["appId"] !== undefined) {
       LogUtil.info(TAG, 'else if params !== undefined');
       let appId = params["appId"] as string;
@@ -522,6 +552,7 @@ export class WebAbility extends WebBaseAbility {
   }
 
   async onDestroy(): Promise<void> {
+    this.filesClosed = true;
     this.unregisterDisplayBrightnessObserver();
     this.clearDeferredWants();
     if (this.cancelWaitingStart()) {

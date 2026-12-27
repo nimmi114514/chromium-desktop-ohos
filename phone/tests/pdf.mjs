@@ -31,6 +31,22 @@ test('only native document IDs resolve inside the preview cache', () => {
   }
 });
 
+test('a status bar tap returns only a visible, ready PDF to page zero', async () => {
+  const view = create(() => 0);
+  const targets = [];
+  view.controller.goToPage = index => targets.push(index);
+  view.backToTop = true;
+  view.returnToTop();
+  await view.load();
+  view.returnToTop();
+  view.backToTop = false;
+  view.returnToTop();
+  view.aboutToDisappear();
+  view.backToTop = true;
+  view.returnToTop();
+  assert.deepEqual(targets, [0]);
+});
+
 test('wait until the response body completes and keep errors local to the viewer', async () => {
   let calls = 0;
   for (const source of ['loading', 'error']) {

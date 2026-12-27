@@ -1,3 +1,4 @@
+import { PreferenceSwitch } from './PhonePreference';
 import { PhoneColors } from './PhoneThemeColors';
 import { PhonePageScroll, PhoneEdgeStretch, PhoneMotionFrame, settingsPageSpring } from './PhoneMotion';
 // Phone counterpart of chrome/browser/ntp_customization's Android bottom sheets.
@@ -156,12 +157,14 @@ export struct PhoneCustomization {
   }
 
   @Builder
-  switchRow(title: () => ResourceStr, value: () => boolean, onChange: (enabled: boolean) => void, enabled: boolean = true) {
-    Row({space:12}) {
-      Text(title()).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
-      Toggle({type:ToggleType.Switch,isOn:value()}).selectedColor(this.colors.accent).enabled(enabled).onChange(onChange)
-    }.width('100%').padding({left:16,right:16}).height(64)
-      .backgroundColor(this.colors.module).borderRadius(16)
+  switchRow(title: () => ResourceStr, value: () => boolean, onChange: (enabled: boolean) => void,
+    enabled: () => boolean = () => true) {
+    PreferenceSwitch({ label: this.switchTitle(title()), isOn: value(), available: enabled(), rowStyle: 'custom',
+      change: onChange })
+  }
+
+  private switchTitle(title: ResourceStr): string {
+    return typeof title === 'string' ? title : this.getUIContext().getHostContext()!.resourceManager.getStringSync(title.id);
   }
 
   @Builder
@@ -232,7 +235,7 @@ export struct PhoneCustomization {
   @Builder
   tilePage(pane: ThemePane) {
     if (pane === 'images') {
-      this.switchRow(() => $r('app.string.ntp_custom_daily'), () => !!this.theme.daily && this.theme.collection === this.selected.id, (on: boolean) => { if (on) { this.request('themeDaily', this.selected.id); } else { this.reset(); } }, !this.pendingDaily)
+      this.switchRow(() => $r('app.string.ntp_custom_daily'), () => !!this.theme.daily && this.theme.collection === this.selected.id, (on: boolean) => { if (on) { this.request('themeDaily', this.selected.id); } else { this.reset(); } }, () => !this.pendingDaily)
     }
     if (this.busy || this.pendingDaily) {
       LoadingProgress().width(32).height(32).margin(20).accessibilityText('正在加载')

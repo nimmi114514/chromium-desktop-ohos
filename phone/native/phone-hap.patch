@@ -498,3 +498,51 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
      const permissions = this.needPermissions.get(permissionType) as Array<Permissions>;
      if (!permissions) {
        LogUtil.error(TAG, 'unsupported permission:' + permissionType);
+--- a/web_engine/src/main/ets/utils/JsBindingUtils.ets
++++ b/web_engine/src/main/ets/utils/JsBindingUtils.ets
+@@ -13,6 +13,13 @@
+
+   static initNativeContext(contextType: ContextType) {
++    // UIAbility can request a context before AbilityStage's deferred setup.
++    // Reuse the main process bindings whichever callback ran first.
++    if (contextType === ContextType.kMainProcess && JsBindingUtils.currentType === contextType &&
++        JsBindingUtils.currentContext !== undefined) {
++      return;
++    }
++    const context = adapter.getNativeContext(contextType);
+     JsBindingUtils.currentType = contextType;
+-    JsBindingUtils.currentContext = adapter.getNativeContext(contextType);
++    JsBindingUtils.currentContext = context;
+   }
+
+@@ -31,4 +38,8 @@
+       return JsBindingUtils.currentContext;
+     }
++    if (contextType === ContextType.kMainProcess) {
++      JsBindingUtils.initNativeContext(ContextType.kMainProcess);
++      return JsBindingUtils.currentContext;
++    }
+     return adapter.getNativeContext(contextType);
+   }
+--- a/web_engine/src/main/ets/ability/WebBaseAbility.ets
++++ b/web_engine/src/main/ets/ability/WebBaseAbility.ets
+@@ -49,6 +49,7 @@
+ export class WebBaseAbility extends UIAbility implements WebProxy {
+   protected xcomponentId: string = '';
+   protected startUri: string = '';
++  protected allowEarlyPhoneRestore: boolean = false;
+   protected windowStage: window.WindowStage | undefined = undefined;
+   protected nativeContext: NativeContext =
+     JsBindingUtils.getNativeContext(ContextType.kMainProcess);
+@@ -119,7 +120,10 @@
+         this.xcomponentId = WebAbilityStage.X_COMPONENT_ID;
+         return;
+       }
+-      let widgetId = this.nativeContext.ExecuteCommand(CommandType.kGetWidget, {}).widget_Id;
++      const resume = this.allowEarlyPhoneRestore && !this.startUri && !this.appId &&
++        this.cmdArgs.length === 0 && !this.nativeContext.hasBrowserMainStarted();
++      const widgetId = this.nativeContext.ExecuteCommand(CommandType.kGetWidget,
++        { user_data: resume ? 'resumeRegular' : '' }).widget_Id;
+       this.xcomponentId = ConfigData.WINDOW_PREFIX + widgetId;
+     }
+   }

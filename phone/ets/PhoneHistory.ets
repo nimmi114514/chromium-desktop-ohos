@@ -1,5 +1,5 @@
 import { phoneHaptic } from './PhoneHaptics';
-import { PhoneColors } from './PhoneThemeColors';
+import { menuBlurOptions, PhoneColors } from './PhoneThemeColors';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneActionButton, PhoneInlineSearch } from './PhonePreference';
 import { PhoneEdgeStretch, barTransition } from './PhoneMotion';
@@ -188,7 +188,7 @@ struct PhoneHistoryList {
           .bindMenu(this.selected.length === 1 ? [
             { value: '在新标签页中打开', action: () => this.openSelected() },
             { value: '复制链接', action: () => { this.copySelected(); } }
-          ] : [{ value: '在新标签页中打开', action: () => this.openSelected() }])
+          ] : [{ value: '在新标签页中打开', action: () => this.openSelected() }], menuBlurOptions(this.colors))
       } else if (this.searching) {
         TextInput({ text: this.query, placeholder: '搜索您的历史记录' }).id('phoneHistorySearch')
           .padding(0).fontSize(18).fontColor(this.colors.ink).placeholderColor(this.colors.subtle)

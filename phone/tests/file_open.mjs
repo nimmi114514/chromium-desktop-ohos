@@ -12,8 +12,8 @@ const directory = '/storage/Users/currentUser/Download/';
 const base = 'file://docs' + directory;
 const uuid = '1af1d000-c2ac-4389-9317-9f80140b49f9';
 function receiver(io={}) {
-  return new Function('fileIo','util','statfs',source('PhoneFileOpen')+
-    '\nreturn {openPhoneFile, fileExtension, expirePhoneFiles, formats};')(
+  return new Function('fileIo','util','statfs',source('../../web_engine/src/main/ets/utils/FileOpen')+
+    '\nreturn {openPhoneFile:openFile, fileExtension, expirePhoneFiles:expireFiles, formats};')(
       io,{generateRandomUUID:()=>uuid},{getFreeSize: async()=>1024**3});
 }
 test('FileOpen manifest and viewer formats match, with no general wildcard or email takeover', () => {

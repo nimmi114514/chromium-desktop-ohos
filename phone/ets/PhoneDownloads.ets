@@ -1,5 +1,5 @@
 import { phoneHaptic } from './PhoneHaptics';
-import { PhoneColors } from './PhoneThemeColors';
+import { menuBlurOptions, PhoneColors } from './PhoneThemeColors';
 import { PhoneEdgeStretch, PhoneMotionFrame } from './PhoneMotion';
 import { PhoneInlineSearch } from './PhonePreference';
 import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
@@ -512,7 +512,7 @@ export struct PhoneDownloads {
   more(row: LibraryRow) {
     Button({type:ButtonType.Circle}) { Image($r('app.media.phone_more')).width(24).height(24).fillColor(this.colors.subtle) }
       .id('downloadMore-'+row.id).width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-      .accessibilityText('更多选项，'+row.title).bindMenu(this.choices(row))
+      .accessibilityText('更多选项，'+row.title).bindMenu(this.choices(row), menuBlurOptions(this.colors))
   }
   @Builder
   itemIcon(row: LibraryRow) {

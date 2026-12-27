@@ -1,6 +1,14 @@
 {
   "string": [
     {
+      "name": "file_open_failed",
+      "value": "无法打开此文件"
+    },
+    {
+      "name": "external_payment_open_failed",
+      "value": "无法使用应用打开此链接"
+    },
+    {
       "name": "page_show",
       "value": "page from package"
     },

@@ -85,6 +85,18 @@ export function themeTints(palette: WallpaperPalette | undefined, source: string
   return dark ? colors?.dark : colors?.light;
 }
 
+// Only tint system menus. The shared WithTheme also covers settings,
+// dialogs and the toolbar, so leave its interaction colors unchanged.
+export function menuBlurOptions(colors: PhoneColors, haptic: boolean = false): MenuOptions {
+  const options: MenuOptions = {};
+  if (haptic) { options.hapticFeedbackMode = HapticFeedbackMode.ENABLED; }
+  if (colors.menuTint) {
+    options.backgroundEffect = { radius: 60, saturation: 1, brightness: 1, color: colors.menuTint };
+    options.colorMode = AnchoredColorMode.FOLLOW_TARGET;
+  }
+  return options;
+}
+
 // A late decode or native reply for a replaced wallpaper must not repaint the
 // current theme. A new image can start immediately, without waiting on the old one.
 export class WallpaperRequest {
@@ -150,6 +162,7 @@ export class PhoneColors {
   card: ResourceColor;
   outline: ResourceColor;
   menu: ResourceColor;
+  menuTint?: string;
   bookmarkSurface: ResourceColor;
   folderTile: ResourceColor;
   folderInk: ResourceColor;
@@ -164,6 +177,8 @@ export class PhoneColors {
 
   constructor(tints?: ThemeTints, dark: boolean = false) {
     if (tints) {
+      const backdrop = dark ? tints.surfaceHighest : tints.surface;
+      this.menuTint = (dark ? '#E6' : '#F2') + backdrop.slice(1);
       // ArkUI controls that use system tokens (e.g. text carets and
       // checkboxes) must follow the same palette as the browser's Views.
       this.arkTheme = { colors: {

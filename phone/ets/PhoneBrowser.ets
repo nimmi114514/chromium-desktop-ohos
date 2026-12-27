@@ -1,11 +1,12 @@
+import { previewMemory } from './PhonePreviewMemory';
 import { continuationPage, setContinuationUrl } from '../entryability/ContinuationAbility';
 import { phoneHaptic } from './PhoneHaptics';
-import { PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
+import { menuBlurOptions, PhoneColors, privateTheme, restorePalette, themeSource, themeTints, ThemeTints, validWallpaperColors,
   WallpaperColors, WallpaperPalette, WallpaperRequest } from './PhoneThemeColors';
 import { sampleBackdrop, samplePhoto, wallpaperPixels } from './PhoneWallpaper';
 import { DeviceUserAuthAdapter } from 'web_engine/src/main/ets/adapter/DeviceUserAuthAdapter';
-import { PhoneRuleList, PhoneSiteCategory, PhoneZoomSites } from './PhoneSiteSettings';
-import { PhoneSites, PhonePrivacy, PhoneSafety } from './PhonePrivacy';
+import lazy { PhoneRuleList, PhoneSiteCategory, PhoneZoomSites } from './PhoneSiteSettings';
+import lazy { PhoneSites, PhonePrivacy, PhoneSafety } from './PhonePrivacy';
 import { biometricAvailable, GoogleVerification, PhoneGpmVerification } from './PhoneGpmVerification';
 import { cableAvailable } from './PhoneCable';
 import { restartForVault, validVaultRequest } from './PhoneVault';
@@ -28,7 +29,14 @@ import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlph
   TabBounds, tabColumns, tabletDisplay, TabPageBounds, tabPageBounds, tabTargetVisible,
   TabletToolbar, tabletToolbar, tabletLocation, twoColumnFeed } from './PhoneLayout';
 import { CLIPBOARD_BLOCKED_EVENT, requestClipboardRead, ClipboardSuggestion } from 'web_engine/src/main/ets/utils/PhoneClipboard';
-import { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
+import lazy { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
+import { PhoneGridThumbnail, PhoneInactiveSettings, PhoneInactiveTabs } from './PhoneInactiveTabs';
+import { PhoneGroupBar, PHONE_GROUP_BAR_HEIGHT } from './PhoneGroupBar';
+import { defaultInactiveSettings, expiredInactive, inactiveCandidates, shouldSkipStartupArchive } from './PhoneInactivePolicy';
+import { PhoneHubSelection, PhoneHubSelectionMark } from './PhoneHubSelection';
+import { PhoneGroupListRow } from './PhoneGroupListRow';
+import { PhoneGroupDialogs, COLOR_NAMES, groupColorHex, suggestedGroupColor } from './PhoneGroupDialogs';
+import { PhoneTileMenu, PhoneGroupPicker } from './PhoneTileMenu';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
 import { display, ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
 import { PhoneForegroundTab, PhonePageScroll, PhoneHomeCard, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring, settingsSearchTransition } from './PhoneMotion';
@@ -44,29 +52,30 @@ import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackba
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
 import { PhoneDownloadTask } from './PhoneDownloadTask';
-import { PhonePdf } from './PhonePdf';
-import { PhoneDownloadFeedback, PhoneDownloads } from './PhoneDownloads';
-import { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
-import { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
+import lazy { PhonePdf } from './PhonePdf';
+import lazy { PhoneDownloadFeedback, PhoneDownloads } from './PhoneDownloads';
+import lazy { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
+import lazy { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
 import { HomeTheme, Palette, PALETTES, PhoneCustomization, ThemePane, ThemeTile, themeParent } from './PhoneCustomization';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
 import { DoodleReply, LogoProgress, PhoneDoodle } from './PhoneDoodle';
-import { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch, allowVoiceSearch,
+import lazy { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch, allowVoiceSearch,
   pickSearchImage, prepareSearchImage } from './PhoneHomeSearch';
-import { ClearPreview, PhoneDeletion } from './PhoneDeletion';
-import { PhoneRecentTabs } from './PhoneRecentTabs';
+import lazy { ClearPreview, PhoneDeletion } from './PhoneDeletion';
+import lazy { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { advancedSettings, basicSettings, toolbarActions, searchSettings, SettingsGroup } from './PhoneSettingsSearch';
 import { PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
-import { PhoneHelp } from './PhoneHelp';
-import { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
-import { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
-import { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSigninSheet } from './PhoneSignin';
+import lazy { PhoneHelp } from './PhoneHelp';
+import lazy { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
+import lazy { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
+import lazy { PhoneNotificationDialog, PhoneSigninAccount, PhoneSigninPage, PhoneSigninSheet } from './PhoneSignin';
 import { PhoneHistoryPage, HistoryNotice } from './PhoneHistory';
 import { PhoneLibrary, LibraryReply, LibraryRow, nextLibraryRequest } from './PhoneLibrary';
 import { WebWindow, WebNodeHandleWindow } from 'web_engine';
 import { BrowserStartupState } from 'web_engine/src/main/ets/utils/BrowserStartupRequest';
 import { BrowserStartupNotice } from 'web_engine/src/main/ets/components/BrowserStartupNotice';
+import { scrollWebToTop, StatusBarBackToTop } from 'web_engine/src/main/ets/components/StatusBarBackToTop';
 import { CommandType, ConfigData, ContextType } from 'web_engine/src/main/ets/common/Constants';
 import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
 import { NativeContext, WindowBound } from 'web_engine/src/main/ets/interface/CommonInterface';
@@ -74,25 +83,95 @@ import CustomChildProcess from '../process/CustomChildProcess';
 
 CustomChildProcess.toString();
 
-interface TabPreview {
+interface TabPreview extends SavedTabPreview {
   key?: string;
   url: string;
-  source: string;
-  aspect: number;
 }
 
-interface PhoneBookmarkCommand {
-  tab: number;
+interface PhoneTabKey { id: number; key: string; device?: string }
+interface TileDevice { id: string; name: string; active: string }
+interface MemberBookmark {
+  tile?: number;
+  key?: string;
   privateUrl?: string;
   title?: string;
 }
-interface GroupParams {
-  group: string;
+interface PhoneBookmarkCommand {
+  selected?: MemberBookmark[];
+  tab: number;
+  tile?: number;
+  privateUrl?: string;
   title?: string;
+}
+interface GroupUpdate {
+  title?: string;
+  group: string;
+  updated: number;
+}
+
+interface SavedPhoneGroup {
+  closing?: boolean;
+  shared?: boolean;
+  revision: string;
+  urls: string[];
+  guid: string;
+  title: string;
+  count: number;
+  color: number;
+  updated: number;
+}
+
+interface GroupListEntry extends SavedPhoneGroup {
+  local?: PhoneTab;
+  first?: boolean;
+  last?: boolean;
+}
+
+interface GroupParams {
+  selectionGroups?: string[];
+  fromGroupDialog?: boolean;
+  sourceGroup?: string;
+  sourceCount?: number;
+  group?: string;
+  title?: string;
+  color?: number;
+  ids?: number[];
+  target?: number;
+}
+interface GroupPrompt {
+  saved?: SavedPhoneGroup;
+  action: string;
+  group: string;
+  ids: number[];
+  name: string;
+  color: number;
+  priv: boolean;
+  hint: boolean;
+  move?: GroupParams;
+}
+interface ToolbarPopup {
+  kind: string;
+  id: number;
+  priv: boolean;
+  group?: string;
+  x: number;
+  edge: number;
+  width: number;
+  bottom: boolean;
+  pivot: string;
+}
+interface GroupSelection {
+  selectionGroups?: string[];
+  fromGroupDialog?: boolean;
+  toolbar?: boolean;
+  sourceGroup?: string;
+  ids: number[];
+  priv: boolean;
 }
 interface TabMove { from: number; target: number; inside: boolean }
 interface HubIntent {
   command: string;
+  wholeGroup?: boolean;
   ids?: number[];
   group?: string;
   title?: string;
@@ -190,7 +269,14 @@ interface PhoneSiteDetails {
 interface HomeTabPreview { id: number; image: image.PixelMap; aspect: number }
 interface FixedThemeRequest { id: number; url: string }
 interface DailyThemeRequest { id: number; collection: string; token: string }
-interface ClosedHubTab { id: number; title: string; start: boolean }
+interface ClosedHubTab {
+  id: number;
+  title: string;
+  start: boolean;
+  group?: string;
+  groupTitle?: string;
+  saved?: boolean;
+}
 
 interface SystemFillValues {
   username: string;
@@ -235,9 +321,54 @@ interface SiteQuery {
   resetZoom?: string;
 }
 
+interface PaintTile {
+  row: number;
+  top: number;
+  height: number;
+  source: string;
+}
+
+// Retain only the visible tiles and neighbours. Distances use fractions of
+// the unzoomed image width, independent of screen density and bitmap downsampling.
+interface StartupPaint {
+  key: string;
+  tab: number;
+  columns: number;
+  rows: number;
+  anchor: number;
+  extent: number;
+  width: number;
+  height: number;
+  offset: number;
+  viewport: number;
+}
+
+interface PaintPoint {
+  key: string;
+  x: number;
+  y: number;
+  scale: number;
+}
+
 interface BrowserState extends PhoneSiteDetails {
+  phoneCreatedGroup?: string;
+  phoneReopenedGroup?: string;
+  phoneSavedGroups?: SavedPhoneGroup[];
+  phoneGroupUpdates?: GroupUpdate[];
+  phoneSavedGroupsChanged?: boolean;
+  paintKey?: string;
+  paintJpeg?: string;
+  paintRow?: number;
+  paintRows?: number;
+  paintColumns?: number;
+  paintHeight?: number;
+  paintAnchor?: number;
+  paintViewport?: number;
   privatePasswords?: PrivatePasswordReply;
   pendingClosedTabs?: ClosedHubTab[];
+  phoneResolvedClosures?: number[];
+  phoneCanSaveGroups?: boolean;
+  tileCanSend?: boolean;
   emptyOverview?: boolean;
   privateLink?: string;
   backgroundTabFrom?: number;
@@ -249,6 +380,8 @@ interface BrowserState extends PhoneSiteDetails {
   fullscreenOrigin?: string;
   showStartPage?: boolean;
   startupContentReady?: boolean;
+  paintPending?: boolean;
+  paintUnavailable?: string;
   restorePreviewKey?: string;
   previewReady?: boolean;
   webDocument?: boolean;
@@ -270,6 +403,7 @@ interface BrowserState extends PhoneSiteDetails {
   pageBookmarkId?: string;
   bookmarkResult?: string;
   bookmarkItem?: LibraryRow;
+  bookmarkedTabs?: number;
   accountFolders?: boolean;
   localBookmark?: boolean;
   downloadId?: string;
@@ -289,6 +423,16 @@ interface BrowserState extends PhoneSiteDetails {
   translationFrom?: string;
   translationTo?: string;
   translationLanguages?: SearchEngine[];
+  inactiveTabs?: PhoneTab[];
+  scanRegular?: PhoneTab[];
+  scanInactive?: PhoneTab[];
+  scanActive?: number;
+  tileOptionsId?: number;
+  tileMuted?: boolean;
+  tileBookmarked?: boolean;
+  tileDeviceId?: number;
+  tileDevices?: TileDevice[];
+  tileSent?: boolean;
   regularModelReady?: boolean;
   passkeyUnlock?: number;
   passkeyNotice?: string;
@@ -399,6 +543,11 @@ function receiveState(widget: number, json: string): void {
   listeners.get(widget)?.(JSON.parse(json) as BrowserState);
 }
 
+PersistentStorage.persistProp('phoneInactiveDays', 21);
+PersistentStorage.persistProp('phoneGroupHintCount', 0);
+PersistentStorage.persistProp('phoneInactiveDuplicates', -1);
+PersistentStorage.persistProp('phoneInactiveAutoClose', false);
+PersistentStorage.persistProp('phoneInactiveNotice', true);
 PersistentStorage.persistProp('phoneRegularLaunchSurface', 'home');
 PersistentStorage.persistProp('phoneLastSearchEngine', '');
 PersistentStorage.persistProp('phoneLastHomeProvider', '');
@@ -528,7 +677,7 @@ struct PhoneNativeSelection {
         })
     }.width('100%').height(selectionAnchorHeight).clip(true)
       .scrollable(ScrollDirection.Vertical).initialOffset({yOffset: selectionAnchorLineHeight / 2})
-      .scrollBar(BarState.Off).enableScrollInteraction(false)
+      .scrollBar(BarState.Off).enableScrollInteraction(false).backToTop(false)
       .focusable(false).hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).accessibilityLevel('no-hide-descendants')
   }
 }
@@ -543,6 +692,30 @@ struct PhoneBrowser {
   @State private restoringWebPage: boolean = false;
   @State private restorePreviewKey: string = '';
   private restoreTimer: number = -1;
+  @State private paint: StartupPaint | undefined = undefined;
+  @State private paintTiles: PaintTile[] = [];
+  private requestedPaintRow?: number;
+  private paintViewportHeight: number = 0;
+  private failedPaintRows: number[] = [];
+  @State private paintVisible: boolean = false;
+  @State private paintPending: boolean = false;
+  @State private paintFading: boolean = false;
+  @State private paintOpacity: number = 1;
+  @State private paintZoom: number = 1;
+  private pendingStartupPaint?: BrowserState;
+  @State private completedPaintTab: number = -1;
+  private completedPaintUrl: string = '';
+  private completedPaintProgress: number = -1;
+  private paintScroller: Scroller = new Scroller();
+  private paintPinch?: PaintPoint;
+  private settledPaintPoint?: PaintPoint;
+  private paintTouch: boolean = false;
+  private paintScrolling: boolean = false;
+  private paintReady: boolean = false;
+  private paintRun: number = 0;
+  private paintBackgrounded: boolean = false;
+  private paintStage?: window.WindowStage;
+  private pausedPaintKey: string = '';
   @StorageLink('phoneLastSearchEngine') lastSearchEngine: string = '';
   @StorageLink('phoneLastHomeProvider') lastHomeProvider: string = '';
   @StorageLink('phoneBackdrop') savedBackdrop: string = '';
@@ -568,7 +741,7 @@ struct PhoneBrowser {
   @State tabs: PhoneTab[] = [];
   @State address: string = '';
   @State @Watch('syncBarColors') currentUrl: string = '';
-  @State activeId: number = -1;
+  @State @Watch('dismissToolbarPopup') activeId: number = -1;
   @State pageBookmarkId: string = '';
   private bookmarkRequest: number = 0;
   private bookmarkPage: string = '';
@@ -598,7 +771,6 @@ struct PhoneBrowser {
   @State toolbarDragY: number = 0;
   @State private toolbarSwipePreview?: TabPreview = undefined;
   @State private toolbarSwipeFrame: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
-  @State private toolbarSwipeOpacity: number = 1;
   @State private toolbarSwipeX: number = 0;
   private toolbarSwipeTarget: number = -1;
   private toolbarSwipeSide: number = 1;
@@ -724,6 +896,9 @@ struct PhoneBrowser {
   @State private privateBar: SiteDialogModel | undefined = undefined;
   private fillTimeout: number = -1;
   private fillResume: number = -1;
+  private privateLinkDialog?: CustomDialogController;
+  private privateLinkAnswer?: (choice: string) => void;
+  private privateBackgroundIds: Set<number> = new Set();
   private privatePasswordMenu?: WebContextMenuResult;
   private privatePasswordUrl: string = '';
   private privatePasswordTimer: number = -1;
@@ -782,7 +957,11 @@ struct PhoneBrowser {
   @StorageLink('phoneShowHome') showHome: boolean = true;
   @State @Watch('syncBarColors') editing: boolean = false;
   @State menuOpen: boolean = false;
+  @State toolbarPopup: ToolbarPopup | undefined = undefined;
   @State private stripMenuId: number = -1;
+  @State private collapsedStripGroups: string[] = [];
+  @State private stripMenuGroup: string = '';
+  private stripGroupName?: string;
   private stripMenuAnchor: number = 0;
   private stripMenuPrivate: boolean = false;
   @State @Watch('syncBarColors') showStartPage: boolean = false;
@@ -795,10 +974,23 @@ struct PhoneBrowser {
   private pendingFullscreenBars?: boolean;
   @State private startupState: BrowserStartupState = BrowserStartupState.Ready;
   private retryStartup?: () => void;
+  private launchFrameReady: boolean = false;
+  private launchResultReady: boolean = false;
 
   private updateStartup(state: BrowserStartupState, retry: () => void): void {
     this.startupState = state;
     this.retryStartup = state === BrowserStartupState.Ready ? undefined : retry;
+    this.launchResultReady = true;
+    this.finishLaunch();
+  }
+
+  private finishLaunch(): void {
+    // NodeHandle can report before the first frame and XComponent after it.
+    // During a brief profile handoff keep the existing splash over the host.
+    if (!this.launchVisible || !this.launchFrameReady || !this.launchResultReady) { return; }
+    this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
+      this.launchVisible = false;
+    });
   }
 
   @State desktopSite: boolean = false;
@@ -849,6 +1041,36 @@ struct PhoneBrowser {
   @State recent: LibraryRow[] = [];
   @State recentPending: boolean = false;
   @State @Watch('onPrivateModeChanged') hubPrivate: boolean = false;
+  @StorageLink('phoneInactiveDays') inactiveDays: number = 21;
+  @StorageLink('phoneInactiveDuplicates') inactiveDuplicates: number = -1;
+  @StorageLink('phoneInactiveAutoClose') inactiveAutoClose: boolean = false;
+  @StorageLink('phoneInactiveNotice') inactiveNotice: boolean = true;
+  @State inactiveTabs: PhoneTab[] = [];
+  @State inactiveScene: string = '';
+  @State inactiveBack: number = 0;
+  private lastInactiveScan: number = 0;
+  private applyInactiveSettings: boolean = false;
+  private openingInactive: number = -1;
+  @State tileMenu: PhoneTab | undefined = undefined;
+  private groupPrefsRequested: boolean = false;
+  @State groupToolbarMenu: boolean = false;
+  private groupNameInput: TextInputController = new TextInputController();
+  private editingGroup?: GroupParams;
+  private editingGroupPrivate: boolean = false;
+  @State selectingMembers: boolean = false;
+  @State removingMember: boolean = false;
+  private groupOrigin: TabBounds | undefined = undefined;
+  @State groupPrompt: GroupPrompt | undefined = undefined;
+  @State groupPicker: GroupSelection | undefined = undefined;
+  @State groupBack: number = 0;
+  @StorageLink('phoneGroupHintCount') groupHintCount: number = 0;
+  @State tileRect: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
+  @State tileBookmarked: boolean = false;
+  @State tileCanSend: boolean = false;
+  @State canSaveGroups: boolean = false;
+  private closureTabs: Map<number, ClosedHubTab[]> = new Map<number, ClosedHubTab[]>();
+  @State targetTab: PhoneTab | undefined = undefined;
+  @State tileDevices: TileDevice[] = [];
   @State regularTabs: PhoneTab[] = [];
   // Keep visited native tab views (folder stack, search and scroll offset)
   // mounted in their model. Restoring a session must not query inactive tabs.
@@ -911,8 +1133,14 @@ struct PhoneBrowser {
   private previewTimer: number = -1;
   @State sites: FrequentSite[] = [];
   @State tabQuery: string = '';
-  @State groupId: string = '';
+  @State private hubSearchOpen: boolean = false;
+  private hubSearchFocused: boolean = false;
+  private hubSearchRun: number = 0;
+  @State @Watch('groupChanged') groupId: string = '';
+  @State private groupFromPage: boolean = false;
   @State groupsPane: boolean = false;
+  @State savedGroups: SavedPhoneGroup[] = [];
+  @State groupUpdates: GroupUpdate[] = [];
   @State addingShortcut: boolean = false;
   @State shortcutTitle: string = '';
   @State shortcutUrl: string = '';
@@ -933,6 +1161,9 @@ struct PhoneBrowser {
   @State flightPreview?: TabPreview = undefined;
   @State flightTab: PhoneTab | undefined = undefined;
   private hubRun: number = 0;
+  private hubSelection?: PhoneTab = undefined;
+  private coveredHubRun: number = -1;
+  private pendingHubPlay?: () => void;
   private groupsScroller: Scroller = new Scroller();
   private groupTabsScroller: Scroller = new Scroller();
   private hubScroller: Scroller = new Scroller();
@@ -977,11 +1208,20 @@ struct PhoneBrowser {
     this.getUIContext().getHostContext()?.eventHub.on(CLIPBOARD_BLOCKED_EVENT, this.clipboardBlocked);
     const context = this.getUIContext().getHostContext();
     if (context) {
+      try {
+        const stage = (context as common.UIAbilityContext).windowStage;
+        stage.on('windowStageEvent', this.onPaintStage);
+        this.paintStage = stage;
+      } catch {
+        // Page hide still handles ordinary backgrounding without a stage.
+      }
       this.previewCache = new PhoneTabPreviews(context.cacheDir, (key: string, preview?: SavedTabPreview) => {
         if (preview) {
           this.savedPreviews.set(key, preview);
-          const tab = this.regularTabs.find((t: PhoneTab) => t.previewKey === key);
-          if (tab) { this.previews.delete(tab.id); }
+          if (this.previews.size) {
+            const tab = this.regularTabs.find((t: PhoneTab) => t.previewKey === key);
+            if (tab) { this.previews.delete(tab.id); }
+          }
         }
         else { this.savedPreviews.delete(key); }
       });
@@ -1051,6 +1291,11 @@ struct PhoneBrowser {
         this.finishVaultPreparation(state.vaultRestart);
         return;
       }
+      if (state.phoneResolvedClosures) {
+        this.removeClosureIds(state.phoneResolvedClosures);
+        return;
+      }
+      if (state.phoneCanSaveGroups !== undefined) { this.canSaveGroups = state.phoneCanSaveGroups; }
       if (state.pendingClosedTabs) {
         this.showClosure(state.pendingClosedTabs);
         return;
@@ -1097,6 +1342,14 @@ struct PhoneBrowser {
         this.showNextSiteDialog();
         return;
       }
+      if (state.phoneSavedGroups !== undefined) {
+        if (this.showSavedGroups()) {
+          this.groupUpdates = state.phoneGroupUpdates || [];
+          this.savedGroups = state.phoneSavedGroups;
+        }
+        return;
+      }
+      if (state.phoneSavedGroupsChanged && this.showSavedGroups()) { this.send('listSavedGroups'); }
       if (state.backgroundTabFrom !== undefined) {
         if (this.pageVisible && !this.privateMode && !this.tabSheet && !this.library &&
             state.backgroundTabFrom === this.activeId) {
@@ -1115,6 +1368,23 @@ struct PhoneBrowser {
         if (state.shareTab === this.activeId) { this.shareNetLog(state.shareTab, state.netLogFormat); }
         return;
       }
+      if (state.scanRegular !== undefined) { this.applyArchiveScan(state); return; }
+      if (state.tileOptionsId !== undefined) {
+        if (this.tileMenu && !this.hubPrivate && this.tileMenu.id === state.tileOptionsId) {
+          this.tileMenu.muted = !!state.tileMuted;
+          this.tileBookmarked = !!state.tileBookmarked;
+          this.tileCanSend = !!state.tileCanSend;
+        }
+        return;
+      }
+      if (state.tileDeviceId !== undefined) {
+        if (this.targetTab?.id === state.tileDeviceId && !this.hubPrivate) { this.tileDevices = state.tileDevices || []; }
+        return;
+      }
+      if (state.tileSent !== undefined) {
+        this.showNotice(state.tileSent ? '已发送' : '发送失败');
+        return;
+      }
       if (state.shareUrl !== undefined) {
         if (!this.privateMode && this.pageVisible && state.shareTab === this.activeId) {
           this.showSystemShare(state.shareUrl, state.shareTitle || '');
@@ -1127,6 +1397,10 @@ struct PhoneBrowser {
       }
       if (state.bookmarkRequest !== undefined) {
         if (state.bookmarkRequest === this.bookmarkRequest) { this.pageBookmarkId = state.pageBookmarkId || ''; }
+        return;
+      }
+      if (state.bookmarkedTabs !== undefined) {
+        this.showNotice(state.bookmarkedTabs > 0 ? '已为 ' + state.bookmarkedTabs + ' 个标签页添加书签' : '未能更新书签');
         return;
       }
       if (state.bookmarkResult !== undefined) {
@@ -1212,8 +1486,12 @@ struct PhoneBrowser {
             this.updateContinuation();
           }
           regular.desktopSite = state.desktopSite;
+          regular.loading = state.loading;
+          regular.loadProgress = state.loadProgress;
+          regular.previewReady = state.previewReady;
           regular.restorePreviewKey = state.restorePreviewKey;
           regular.startupContentReady = state.startupContentReady;
+          regular.paintPending = state.paintPending;
         }
         if (!this.privateMode && this.activeId === state.navigationTab) { this.updateNavigation(state); }
         return;
@@ -1492,6 +1770,10 @@ struct PhoneBrowser {
         this.sites = state.sites;
         return;
       }
+      if (state.paintKey !== undefined || state.paintUnavailable !== undefined) {
+        this.receivePaint(state);
+        return;
+      }
       if (state.previewId !== undefined) {
         const origin = this.regularTabs.find((t: PhoneTab) => t.id === state.previewId);
         if (origin?.previewKey && origin.previewKey === state.previewKey && state.jpeg && state.previewWidth && state.previewHeight) {
@@ -1507,35 +1789,69 @@ struct PhoneBrowser {
       }
       if (!state.tabs) { return; }
       if (state.privateProfile) { return; }
-      // The first state poll can precede native Browser registration. Only
-      // advertise the scanner after this widget has replied.
+      // During close, PhoneTabCards can already omit the pending tab while
+      // the model still selects it. Wait for the end-of-command snapshot
+      // before changing the grid, strip or previews. The empty hub has its
+      // own native marker and deliberately has no visible selection.
+      if (state.active < 0 && !state.emptyOverview) { return; }
+      // A poll can precede Browser registration. The first regular reply
+      // confirms the widget exists. Start the session read before other queries.
+      this.stopTimer();
+      if (!this.requestedRegular) {
+        this.requestedRegular = true;
+        if (!state.regularModelReady) {
+          this.send('resumeRegular', AppStorage.get<boolean>('phoneRecoverAfterCrash') ? 'recover' : '-1');
+        }
+      }
       if (!this.cableAnnounced) {
         this.cableAnnounced = true;
         this.send('phoneCable', cableAvailable() ? 'available' : 'unavailable');
       }
-      this.stopTimer();
       if (state.tabs.length && !this.regularTabs.length) {
         if (this.surfaceBounds) { this.resizeWebSurface(this.surfaceBounds); }
         const oldTheme = AppStorage.get<string>('phoneUiTheme');
         this.send('themeInitColorScheme', oldTheme === '深色' ? 'dark' : oldTheme === '浅色' ? 'light' : '');
         this.send('engines'); this.send('account'); this.send('siteSettings');
       }
-      for (const old of this.regularTabs) {
-        if (!state.tabs.some((t: PhoneTab) => t.id === old.id && t.url === old.url)) {
-          this.previews.delete(old.id);
-          if (this.homePreviews.some((p: HomeTabPreview) => p.id === old.id)) {
-            this.homePreviews = this.homePreviews.filter((p: HomeTabPreview) => p.id !== old.id);
+      if (this.previews.size || this.homePreviews.length || this.dismissedTranslations.size) {
+        const liveUrls = new Map<number, string>();
+        state.tabs.forEach((tab: PhoneTab) => { liveUrls.set(tab.id, tab.url); });
+        state.inactiveTabs?.forEach((tab: PhoneTab) => { liveUrls.set(tab.id, tab.url); });
+        for (const old of this.regularTabs.concat(this.inactiveTabs)) {
+          if (liveUrls.get(old.id) !== old.url) {
+            this.previews.delete(old.id);
+            if (this.homePreviews.some((p: HomeTabPreview) => p.id === old.id)) {
+              this.homePreviews = this.homePreviews.filter((p: HomeTabPreview) => p.id !== old.id);
+            }
+            this.dismissedTranslations.delete(old.id);
           }
-          this.dismissedTranslations.delete(old.id);
         }
       }
       this.regularState = state;
       const firstTabs = !this.regularTabs.length && state.tabs.length > 0;
-      this.regularTabs = state.tabs;
+      this.inactiveTabs = state.inactiveTabs || [];
+      if (this.tabSheet && !this.hubPrivate && !this.hubFlying && (state.tabs.length < this.regularTabs.length ||
+          state.tabs.some((item: PhoneTab, i: number) => this.regularTabs[i]?.id !== item.id || this.regularTabs[i]?.group !== item.group))) {
+        this.getUIContext().animateTo({ curve: settingsPageSpring }, () => { this.regularTabs = state.tabs; });
+      } else {
+        this.regularTabs = state.tabs;
+      }
+      if (!this.groupPrefsRequested && state.tabs.some((tab: PhoneTab) => !!tab.group)) {
+        this.groupPrefsRequested = true;
+        if (!this.preferences.length) { this.send('phonePreferences'); }
+      }
+      if (state.phoneCreatedGroup) { this.createdGroup(state.phoneCreatedGroup, false); }
+      if (state.phoneReopenedGroup && this.showSavedGroups() &&
+          this.regularTabs.some((tab: PhoneTab) => tab.group === state.phoneReopenedGroup)) {
+        this.focusPane(false);
+        this.groupOrigin = undefined;
+        this.groupId = state.phoneReopenedGroup;
+      }
       if (firstTabs) { this.ensureThemeColors(); }
       if (state.regularModelReady) {
         const keys = new Set<string>(state.pendingPreviews || []);
         state.tabs.forEach((tab: PhoneTab) => { if (tab.previewKey) { keys.add(tab.previewKey); } });
+        this.inactiveTabs.forEach((tab: PhoneTab) => { if (tab.previewKey) { keys.add(tab.previewKey); } });
         this.previewCache?.retain(keys);
       }
       const focusOnRestore = this.awaitingRestore && state.regularModelReady && this.editing;
@@ -1544,6 +1860,10 @@ struct PhoneBrowser {
         this.maybeOfferNotifications();
       }
       if (!this.privateMode && !this.awaitingRestore) { this.presentRegular(state); }
+      if (state.regularModelReady && !this.lastInactiveScan && !this.privateMode &&
+          !AppStorage.get<boolean>('phoneRecoverAfterCrash')) { this.scanInactive(); }
+      this.finishInactiveOpen();
+      if (this.pendingStartupPaint && !this.awaitingRestore) { this.attachStartupPaint(); }
       if (focusOnRestore && !this.earlyCommand) { this.requestSuggestions(this.address); }
       if (!this.awaitingRestore && this.earlyCommand) {
         const cmd = this.earlyCommand;
@@ -1555,27 +1875,21 @@ struct PhoneBrowser {
       this.openDownloadNotification();
       this.receiveContinuation();
       this.receiveFiles();
-      if (!this.requestedRegular && !state.regularModelReady) {
-        this.requestedRegular = true;
-        this.send('resumeRegular', AppStorage.get<boolean>('phoneRecoverAfterCrash') ? 'recover' : '-1');
-      }
     });
-    // Paint the ArkUI home or welcome screen before attaching the native browser surface.
+    // The window and state callbacks are ready. Attach the native surface
+    // on the first build while retaining the existing splash and privacy layers.
+    this.mountingEngine = true;
     this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
-      // Hand off the system starting window to the first rendered page.
-      // Engine startup and input never wait for the exit transition.
-      this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
-        this.launchVisible = false;
-      });
-      this.mountingEngine = true;
-      this.requestInitialState();
+      this.launchFrameReady = true;
+      this.finishLaunch();
     }));
   }
 
-  private presentRegular(state: BrowserState): void {
+  private presentRegular(state: BrowserState, returningFromPrivate: boolean = false): void {
     this.desktopSite = !!state.desktopSite;
     this.pdfPreview = state.emptyOverview ? '' : state.pdfPreview || '';
     if (state.emptyOverview) {
+      if (this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
       this.setPageFullscreen(false);
       this.updateRestorePreview('');
       if (this.lastRegularSurface !== 'hub') { this.lastRegularSurface = 'hub'; }
@@ -1596,6 +1910,9 @@ struct PhoneBrowser {
         this.tabs = [];
         this.visitedManagers.clear();
       }
+      if (this.groupId && !this.hubTabs().some((item: PhoneTab) => item.group === this.groupId)) {
+        this.groupId = '';
+      }
       this.cancelDiscover();
       this.emptyRegularHub = true;
       this.tabSheet = true;
@@ -1608,10 +1925,19 @@ struct PhoneBrowser {
     }
     if (this.emptyRegularHub) {
       this.emptyRegularHub = false;
-      this.tabSheet = this.keepHubOnUndo && this.tabSheet;
+      this.tabSheet = (this.keepHubOnUndo || !!this.inactiveScene || this.openingInactive >= 0) && this.tabSheet;
       this.keepHubOnUndo = false;
     }
     const activated = this.activeId !== tab.id || this.currentUrl !== tab.url;
+    const target = this.hubSelection;
+    if (target && !this.tabSheet) {
+      const selected = state.tabs.find((item: PhoneTab) => item.id === target.id);
+      if (!selected || selected.url !== target.url || selected.previewKey !== target.previewKey ||
+          (!returningFromPrivate && tab.id !== this.activeId && tab.id !== target.id)) {
+        // The flight may outlive its tab, its document or the selection itself.
+        this.resetTabMotion();
+      }
+    }
     this.trackExternalFile(tab.id, tab.url);
     if (activated) { this.clipboardNoticeShown = false; }
     this.tabs = state.tabs;
@@ -1628,11 +1954,11 @@ struct PhoneBrowser {
     }
     if (this.activeId !== tab.id || this.currentUrl !== tab.url) { this.zoomPanel = false; }
     this.activeId = tab.id;
+    this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
     this.updateNavigation(state);
     this.pageColor = state.pageColor ?? -1;
     this.back = state.back;
     this.forward = state.forward;
-    this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
     this.updateContinuation();
     if (activated && this.nativeScene() === '最近打开的标签页') { this.loadRecentTabs(); }
     if (activated && this.nativeScene() === 'history' && this.visitedManagers.has(tab.id)) { ++this.libraryChange; }
@@ -1655,9 +1981,25 @@ struct PhoneBrowser {
     if (!this.editing) { this.address = this.currentUrl; }
     this.syncToolbarInset();
     this.advanceImageFlight();
-    if (this.toolbarSwipeSettling && this.toolbarSwipeTarget >= 0 && this.toolbarSwipeTarget === this.activeId &&
-        !this.toolbarSwipeRevealStarted && !this.loading) {
-      this.revealToolbarSwipe();
+    if (this.pendingHubPlay && this.hubSelection?.id === tab.id && !this.tabSheet && !this.privateMode) {
+      const play = this.pendingHubPlay;
+      this.pendingHubPlay = undefined;
+      play();
+    }
+    // A delayed selection can arrive after the grid expansion covered the
+    // page. Give the selected viewport a frame before releasing the image.
+    if (this.coveredHubRun === this.hubRun && this.hubSelection?.id === tab.id &&
+        !this.tabSheet && !this.privateMode) {
+      this.coveredHubRun = -1;
+      const run = this.hubRun;
+      const ui = this.getUIContext();
+      ui.postFrameCallback(new PhoneMotionFrame(() => {
+        if (run !== this.hubRun) { return; }
+        ui.postFrameCallback(new PhoneMotionFrame(() => {
+          if (run === this.hubRun && !this.tabSheet && !this.privateMode &&
+              this.activeId === tab.id && this.hubSelection?.id === tab.id) { this.resetTabMotion(); }
+        }));
+      }));
     }
   }
 
@@ -1679,12 +2021,256 @@ struct PhoneBrowser {
       this.updateWebPull();
     }
     this.loadProgress = state.loadProgress ?? -1;
+    // Completion owns the rest of this load. A new navigation can also
+    // restart the progress counter without an intervening stop event.
+    if (this.completedPaintTab !== -1) {
+      if (!this.loading || this.activeId !== this.completedPaintTab ||
+          this.currentUrl !== this.completedPaintUrl ||
+          (this.loadProgress >= 0 && this.loadProgress < this.completedPaintProgress)) {
+        this.completedPaintTab = -1;
+      } else if (this.loadProgress >= 0) {
+        this.completedPaintProgress = this.loadProgress;
+      }
+    }
     const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
     const restore = !this.showStartPage && !state.startupContentReady && !this.privateMode &&
       !this.signinStage && !this.pageFullscreen && !!tab?.previewKey &&
       tab.previewKey === state.restorePreviewKey && /^https?:\/\//i.test(tab.url);
-    this.updateRestorePreview(restore ? state.restorePreviewKey! : '');
+    if (this.paint) {
+      if (!tab || this.paint.tab !== tab.id || this.paint.key !== tab.previewKey ||
+          this.privateMode || this.signinStage || this.pageFullscreen || this.showStartPage ||
+          this.pdfPreview || (!restore && !state.startupContentReady) ||
+          (this.paintFading && (restore || this.currentUrl !== this.completedPaintUrl))) {
+        this.clearPaint();
+      } else if (state.startupContentReady) {
+        if (this.paintVisible) {
+          this.paintReady = true;
+          this.finishPaint();
+        } else {
+          this.clearPaint();
+        }
+      }
+    }
+    if (!this.paintReady) { this.updateRestorePreview(restore ? state.restorePreviewKey! : ''); }
+    this.paintPending = restore && !!state.paintPending && this.restoringWebPage && !this.paintVisible;
+    // The selected surface now owns its own restore placeholder, if needed.
+    // Do not leave a second bitmap over a live page until the network is idle.
+    if (this.toolbarSwipePreview || this.toolbarSwipeSettling) {
+      const next = this.regularTabs.find((item: PhoneTab) => item.id === this.toolbarSwipeTarget);
+      if (!next || !this.toolbarSwipePreview || this.toolbarSwipePreview.key !== next.previewKey ||
+          this.toolbarSwipePreview.url !== next.url || this.privateMode || this.signinStage ||
+          (this.activeId === this.toolbarStartTab && this.adjacentTab(-this.toolbarSwipeSide)?.id !== next.id) ||
+          (this.activeId !== this.toolbarStartTab && this.activeId !== next.id)) {
+        this.resetToolbarSwipe();
+      } else if (this.activeId === next.id) {
+        if (this.toolbarSwipeSettling) { this.revealToolbarSwipe(); }
+        else { this.resetToolbarSwipe(); }
+      }
+    }
     if (tab?.previewKey && (state.previewReady || this.isStart(tab.url))) { this.scheduleTabPreview(tab); }
+  }
+
+  // StartupPaintPreview attaches to the selected tab. The OHOS player and
+  // the restored tab model arrive separately. Validate against the selected
+  // document only after both are available, before exposing any pixels.
+  private attachStartupPaint(): void {
+    if (this.awaitingRestore || this.windowWidth <= 0) { return; }
+    const pending = this.pendingStartupPaint;
+    this.pendingStartupPaint = undefined;
+    if (pending) { this.receivePaint(pending); }
+  }
+
+  private receivePaint(state: BrowserState): void {
+    if (state.paintUnavailable !== undefined) {
+      if (state.paintUnavailable === this.restorePreviewKey) { this.paintPending = false; }
+      if (this.regularState?.restorePreviewKey === state.paintUnavailable) {
+        this.regularState.paintPending = false;
+      }
+      return;
+    }
+    if ((this.awaitingRestore || this.windowWidth <= 0) && state.paintRow === 0 &&
+        !this.paint && this.pageVisible && !this.privateMode && !this.signinStage &&
+        !this.vaultRequest && state.paintKey && state.paintJpeg && !this.pendingStartupPaint) {
+      this.pendingStartupPaint = state;
+      return;
+    }
+    const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
+    if (!state.paintKey) { return; }
+    const row = state.paintRow;
+    const current = this.paint;
+    if (current && current.key === state.paintKey) {
+      if (row === undefined || row !== this.requestedPaintRow || this.paintReady) { return; }
+      this.requestedPaintRow = undefined;
+      if (current.tab !== this.activeId || this.privateMode || !this.pageVisible) {
+        this.clearPaint();
+        return;
+      }
+      if (!state.paintJpeg) { this.paintTileFailed(current, row); return; }
+      this.paintTiles = this.paintTiles.concat([this.makePaintTile(current, row, state.paintJpeg)]);
+      this.updatePaintTiles(current);
+      return;
+    }
+    const columns = state.paintColumns ?? 0;
+    const extent = state.paintHeight ?? 0;
+    const rows = state.paintRows ?? 0;
+    const anchor = state.paintAnchor ?? -1;
+    const viewport = state.paintViewport ?? 0;
+    if (!this.pageVisible || !this.restoringWebPage || this.awaitingRestore || this.paint ||
+        this.privateMode || this.signinStage || this.pageFullscreen || this.showStartPage ||
+        this.tabSheet || this.pdfPreview || !tab || tab.url !== this.currentUrl ||
+        state.paintKey !== this.restorePreviewKey || tab.previewKey !== state.paintKey ||
+        !state.paintJpeg || row !== 0 || this.windowWidth <= 0 ||
+        !Number.isInteger(columns) || columns < 1 || columns > 16384 ||
+        !Number.isInteger(extent) || extent < 1 || extent > 100000 ||
+        !(viewport >= 0.2 && viewport <= 5) || rows !== Math.max(1, Math.round(columns * viewport)) ||
+        !Number.isInteger(anchor) || anchor < 0 || anchor > Math.max(0, extent - rows)) {
+      if (state.paintKey === this.restorePreviewKey) { this.paintPending = false; }
+      this.send('paintRelease', state.paintKey);
+      return;
+    }
+    const width = this.windowWidth;
+    const frame: StartupPaint = { key:state.paintKey, tab:tab.id, columns:columns, rows:rows,
+      anchor:anchor, extent:extent, width:width, height:width * extent / columns,
+      offset:anchor / columns, viewport:viewport };
+    this.paintViewportHeight = 0;
+    this.failedPaintRows = [];
+    this.paintTiles = [this.makePaintTile(frame, 0, state.paintJpeg)];
+    this.paint = frame;
+  }
+
+  private makePaintTile(frame: StartupPaint, row: number, jpeg: string): PaintTile {
+    const y = frame.anchor + row * frame.rows;
+    const start = Math.max(0, y);
+    const end = Math.min(frame.extent, y + frame.rows);
+    return { row:row, top:start / frame.columns, height:(end - start) / frame.columns,
+      source:'data:image/jpeg;base64,' + jpeg };
+  }
+
+  private layoutPaint(frame: StartupPaint, width: number, height: number): void {
+    if (this.paint?.key !== frame.key || !(width > 0 && height > 0)) { return; }
+    if (Math.abs(width - frame.width) > 2) { this.clearPaint(); return; }
+    // Browser controls change the visible clip, not the recorded tile grid.
+    this.paintViewportHeight = height;
+    this.updatePaintTiles(frame);
+  }
+
+  private paintTileFailed(frame: StartupPaint, row: number): void {
+    if (this.paint?.key !== frame.key || this.paintReady) { return; }
+    if (!this.paintVisible) { this.clearPaint(); return; }
+    if (!this.failedPaintRows.includes(row)) { this.failedPaintRows.push(row); }
+    this.paintTiles = this.paintTiles.filter((tile: PaintTile) => tile.row !== row);
+    this.updatePaintTiles(frame);
+  }
+
+  // PlayerFrameBitmapState prioritizes intersecting tiles over adjacent
+  // ones. Recompute after each reply so a fling cannot queue obsolete rows.
+  private updatePaintTiles(frame: StartupPaint): void {
+    if (this.paint?.key !== frame.key || !this.paintVisible || this.paintReady) { return; }
+    const offset = this.paintScroller.currentOffset()?.yOffset ?? frame.offset * frame.width;
+    const top = Math.max(0, offset * frame.columns / (frame.width * this.paintZoom));
+    const visibleRows = this.paintViewportHeight > 0 ?
+      this.paintViewportHeight * frame.columns / frame.width : frame.rows;
+    const bottom = Math.min(frame.extent, top + visibleRows / this.paintZoom);
+    const first = Math.floor((top - frame.anchor) / frame.rows);
+    const last = Math.max(first, Math.ceil((bottom - frame.anchor) / frame.rows) - 1);
+    const wanted: number[] = [];
+    for (let row = first; row <= last; ++row) {
+      if (this.failedPaintRows.includes(row)) { this.clearPaint(); return; }
+      wanted.push(row);
+    }
+    if (frame.anchor + (last + 1) * frame.rows < frame.extent) { wanted.push(last + 1); }
+    if (frame.anchor + first * frame.rows > 0) { wanted.push(first - 1); }
+    const kept = this.paintTiles.filter((tile: PaintTile) => wanted.includes(tile.row));
+    if (kept.length !== this.paintTiles.length) { this.paintTiles = kept; }
+    if (this.requestedPaintRow !== undefined) { return; }
+    for (const row of wanted) {
+      if (this.failedPaintRows.includes(row) || kept.some((tile: PaintTile) => tile.row === row)) { continue; }
+      this.requestedPaintRow = row;
+      this.send('paintTile', JSON.stringify({key:frame.key, row:row}));
+      break;
+    }
+  }
+
+  private clearPaint(transferred: boolean = false): void {
+    ++this.paintRun;
+    this.settledPaintPoint = undefined;
+    if (this.paint && !transferred && !this.paintFading) {
+      // Release only the matching playback. A new background capture may
+      // already be underway and must survive this notification.
+      this.send('paintRelease', this.paint.key);
+    }
+    if (this.paintVisible) {
+      clearTimeout(this.restoreTimer);
+      this.restoringWebPage = false;
+    }
+    this.paintVisible = false;
+    this.paintPending = false;
+    this.paintFading = false;
+    this.paintOpacity = 1;
+    this.paintReady = false;
+    this.paint = undefined;
+    this.paintTiles = [];
+    this.requestedPaintRow = undefined;
+    this.paintPinch = undefined;
+    this.paintZoom = 1;
+    this.paintTouch = false;
+    this.paintScrolling = false;
+  }
+
+  private paintDecoded(frame: StartupPaint): void {
+    if (this.paint?.key !== frame.key || this.paintVisible || !this.restoringWebPage) { return; }
+    this.paintPending = false;
+    this.paintVisible = true;
+    this.send('paintShown', frame.key);
+    clearTimeout(this.restoreTimer);
+    this.restoreTimer = setTimeout(() => {
+      if (this.paint?.key === frame.key) {
+        this.clearPaint();
+      }
+    }, 15000);
+  }
+
+  private paintPoint(frame: StartupPaint, x: number, y: number): PaintPoint {
+    const offset = this.paintScroller.currentOffset();
+    const width = frame.width * this.paintZoom;
+    return { key: frame.key, x: ((offset?.xOffset ?? 0) + x) / width,
+      y: ((offset?.yOffset ?? frame.offset * width) + y) / width, scale: this.paintZoom };
+  }
+
+  private finishPaint(): void {
+    const frame = this.paint;
+    if (!frame || !this.paintReady || this.paintFading || this.paintTouch || this.paintScrolling || this.paintPinch) { return; }
+    // Read the settled position before a live-page layout can reset the
+    // ArkUI scroller. A fractional horizontal inset is not horizontal travel.
+    const settled = this.settledPaintPoint;
+    const point = settled && settled.key === frame.key && settled.scale === this.paintZoom ?
+      settled : this.paintPoint(frame, 0, 0);
+    point.x = point.scale === 1 ? 0 : Math.max(0, Math.min(1, point.x));
+    point.y = Math.max(0, Math.min(frame.height / frame.width, point.y));
+    const moved = Math.abs(point.y - frame.offset) * frame.width > 1 || point.scale !== 1;
+    // TabbedPaintPreview.remove releases native resources immediately, but
+    // keeps the last decoded frame intact while the document takes input.
+    clearTimeout(this.restoreTimer);
+    this.settledPaintPoint = undefined;
+    this.paintFading = true;
+    this.restoringWebPage = false;
+    this.restorePreviewKey = '';
+    if (moved) { this.send('paintScroll', JSON.stringify(point)); }
+    else { this.send('paintRelease', frame.key); }
+    // Only cross-fade the preview. Keep the same load silent through completion.
+    const run = ++this.paintRun;
+    this.completedPaintTab = this.activeId;
+    this.completedPaintUrl = this.currentUrl;
+    this.completedPaintProgress = this.loadProgress;
+    this.getUIContext().animateTo({duration:500, curve:Curve.EaseInOut, onFinish: () => {
+      if (run === this.paintRun && this.paintFading) { this.clearPaint(true); }
+    }}, () => { this.paintOpacity = 0; });
+  }
+
+  private showWebProgress(): boolean {
+    if (this.privateMode) { return this.loadProgress >= 0; }
+    return !this.paintVisible && !(this.paintPending && this.restoringWebPage) &&
+      this.loadProgress >= 0 && this.completedPaintTab !== this.activeId;
   }
 
   private updateRestorePreview(key: string): void {
@@ -1692,11 +2278,15 @@ struct PhoneBrowser {
     // preview. Only a different tab/URL or a new restore gets another window.
     if (this.restorePreviewKey === key && (key || !this.restoringWebPage)) { return; }
     clearTimeout(this.restoreTimer);
+    if (this.paint) { this.clearPaint(); }
     this.restorePreviewKey = key;
     this.restoringWebPage = !!key;
     if (key) {
       this.restoreTimer = setTimeout(() => {
-        if (this.restorePreviewKey === key) { this.restoringWebPage = false; }
+        if (this.restorePreviewKey === key) {
+          if (this.paint) { this.clearPaint(); }
+          this.restoringWebPage = false;
+        }
       }, 4000);
     }
   }
@@ -1769,6 +2359,19 @@ struct PhoneBrowser {
   }
 
   private homeOverlayChanged(): void {
+    this.toolbarPopup = undefined;
+    if (!this.tabSheet) {
+      this.hubSearchRun++;
+      this.hubSearchOpen = false;
+      this.hubSearchFocused = false;
+      this.tileMenu = undefined;
+      this.groupToolbarMenu = false;
+      this.groupPicker = undefined;
+      this.targetTab = undefined;
+      this.tileDevices = [];
+      this.inactiveScene = '';
+      this.openingInactive = -1;
+    }
     this.updateWindowPrivacy();
     this.syncBarColors();
     if (this.discoverEnabled && !this.tabSheet && !this.library && !this.signinStage) {
@@ -1836,6 +2439,10 @@ struct PhoneBrowser {
   private keyboardHiding: boolean = false;
   private updateKeyboardHeight(height: number): void {
     const opened = this.keyboardHeight <= 0 && height > 0;
+    if (height <= 0 && this.keyboardHeight > 0 && this.editingGroup) {
+      this.commitGroupName();
+      this.getUIContext().getFocusController().clearFocus();
+    }
     this.keyboardHeight = height;
     if (this.privateMode && opened) { this.schedulePrivateFill(this.activePrivate); }
     // Dismissing the IME doesn't necessarily blur the page. Query once per
@@ -1906,8 +2513,18 @@ struct PhoneBrowser {
       this.openingTab = undefined;
     }
     if (this.hubFlying) { this.resetTabMotion(); }
+    if (this.toolbarAxis || this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
+    // HubToolbarMediator uses the window width, including split screen.
+    // Keep an ongoing filter and its input across fold and rotation.
+    if (this.tabSheet && (width >= 600) !== (this.windowWidth >= 600)) {
+      this.hubSearchRun++;
+      this.hubSearchOpen = width >= 600 && (this.hubSearchFocused || !!this.tabQuery);
+    }
+    this.toolbarPopup = undefined;
+    this.addressMenuVisible = false;
     this.windowWidth = width;
     this.windowHeight = height;
+    if (this.pendingStartupPaint) { this.attachStartupPaint(); }
     this.landscape = wide;
     this.largeScreen = tablet;
     this.syncBarColors();
@@ -2056,6 +2673,53 @@ struct PhoneBrowser {
     return !this.pageFullscreen && !this.largeScreen && !this.signinStage && this.bottomToolbar && !this.showStartPage && !this.editing && !this.finding;
   }
 
+  private pageGroup(): string {
+    return this.tabs.find((tab: PhoneTab) => tab.id === this.activeId)?.group || '';
+  }
+
+  private showGroupBar(): boolean {
+    return !this.pageFullscreen && !this.stripHeight() && !this.signinStage && !this.editing &&
+      !this.finding && !this.keyboardHeight && !this.toolbarSwipePreview && !!this.pageGroup();
+  }
+
+  private groupBarHeight(): number {
+    return this.showGroupBar() ? PHONE_GROUP_BAR_HEIGHT : 0;
+  }
+
+  private groupBarAction(action: string, id: number): void {
+    const group = this.pageGroup();
+    if (!group || !this.showGroupBar() || this.tabSheet || this.hubFlying || this.library ||
+        this.lockCoversTabs() || !this.tabs.some((item: PhoneTab) => item.id === id && item.group === group)) { return; }
+    if (action === 'select' && id !== this.activeId) { this.action('select', String(id)); return; }
+    if (id !== this.activeId) { return; }
+    if (action === 'close') { this.closeStripTab(id); }
+    else if (action === 'new') {
+      const params: GroupParams = { group };
+      this.pageCommand('newInGroup', JSON.stringify(params));
+    } else if (action === 'open') {
+      this.hubPrivate = this.privateMode;
+      this.groupsPane = false;
+      this.tabQuery = '';
+      this.choosingTabs = false;
+      this.groupId = group;
+      this.groupFromPage = true;
+      this.tabSheet = true;
+    }
+  }
+
+  private groupChanged(): void {
+    this.commitGroupName();
+    if (this.groupToolbarMenu || this.tileMenu?.group) { this.tileMenu = undefined; }
+    this.groupToolbarMenu = false;
+    if (this.groupPicker?.fromGroupDialog) { this.groupPicker = undefined; }
+    if (this.selectingMembers) { this.finishMemberSelection(); }
+    if (!this.groupId) { this.groupOrigin = undefined; }
+    if (!this.groupId && this.groupFromPage) {
+      this.tabSheet = false;
+      this.groupFromPage = false;
+    }
+  }
+
   private themeMode(): ThemeColorMode {
     // Global settings use the profile theme even when opened from a private tab.
     const privateSurface = this.usesPrivateTheme();
@@ -2118,6 +2782,7 @@ struct PhoneBrowser {
   }
 
   private onPrivateModeChanged(): void {
+    this.toolbarPopup = undefined;
     this.syncBarColors();
     this.updateWindowPrivacy();
   }
@@ -2297,6 +2962,59 @@ struct PhoneBrowser {
     }
   }
 
+  private onPaintStage = (event: window.WindowStageEventType): void => {
+    if (event === window.WindowStageEventType.PAUSED) {
+      this.pauseStartupPaint();
+    } else if (event === window.WindowStageEventType.RESUMED && this.pageVisible) {
+      this.resumeStartupPaint();
+    }
+  };
+
+  private pauseStartupPaint(): void {
+    // Recents can dismiss the mission before onPageHide gets a turn.
+    // INACTIVE alone (e.g. a dialog taking focus) is not a capture signal.
+    if (!this.pageVisible || this.awaitingRestore || this.privateMode || this.vaultRequest ||
+        this.signinStage || this.loading || this.restoringWebPage || this.pageFullscreen ||
+        this.showStartPage || this.pdfPreview || this.tabSheet) { return; }
+    const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
+    if (!tab?.previewKey || tab.url !== this.currentUrl || !/^https?:\/\//i.test(tab.url) ||
+        this.pausedPaintKey === tab.previewKey || previewMemory.blocksCapture()) { return; }
+    this.pausedPaintKey = tab.previewKey;
+    this.paintBackgrounded = true;
+    this.send('paintCapture');
+  }
+
+  private hideStartupPaint(): void {
+    if (this.privateMode || this.awaitingRestore || this.vaultRequest) { return; }
+    // Capture() removes the previous recording first. Do not interrupt a
+    // pending capture for the same document when PAUSED is followed by HIDDEN.
+    const tab = this.regularTabs.find((t: PhoneTab) => t.id === this.activeId);
+    if (this.pausedPaintKey && tab?.previewKey === this.pausedPaintKey &&
+        tab.url === this.currentUrl) { return; }
+    this.paintBackgrounded = true;
+    // The user can leave while the startup player still owns the page.
+    // Ask native to keep only that displayed recording, never a thumbnail.
+    const frame = this.paint;
+    const retain = frame && this.paintVisible && this.restoringWebPage && !this.paintReady &&
+      !this.paintFading && !this.signinStage && !this.pageFullscreen && !this.showStartPage &&
+      !this.pdfPreview && !this.tabSheet && tab && frame.tab === tab.id &&
+      frame.key === this.restorePreviewKey && frame.key === tab.previewKey && tab.url === this.currentUrl;
+    // Returning an already displayed recording does not allocate a new one.
+    if (!retain && previewMemory.blocksCapture()) {
+      this.send('paintForget');
+      return;
+    }
+    this.send('paintCapture', retain && frame ? frame.key : '');
+  }
+
+  private resumeStartupPaint(): void {
+    this.pausedPaintKey = '';
+    if (this.paintBackgrounded) {
+      this.paintBackgrounded = false;
+      this.send('paintForget');
+    }
+  }
+
   onPageShow(): void {
     this.pageVisible = true;
     this.updateWindowPrivacy(true);
@@ -2306,6 +3024,9 @@ struct PhoneBrowser {
       if (this.vaultPhase !== 'done') { this.requestInitialState(); }
       return;
     }
+    // A warm return never plays the background recording. On the first
+    // foreground notification leave the previous process's recording alone.
+    this.resumeStartupPaint();
     this.transferTask?.foreground();
     this.receiveContinuation();
     this.receiveFiles();
@@ -2326,6 +3047,11 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    this.toolbarPopup = undefined;
+    if (this.pendingStartupPaint?.paintKey) {
+      this.send('paintRelease', this.pendingStartupPaint.paintKey);
+      this.pendingStartupPaint = undefined;
+    }
     this.openingTab = undefined;
     this.dismissPageAction();
     this.googleVerification.cancel();
@@ -2360,7 +3086,11 @@ struct PhoneBrowser {
     this.pendingHomeAction = undefined;
     this.voiceRequest = undefined;
     this.clearSnackbars();
-    if (!this.awaitingRestore) { this.send('saveRegular'); }
+    if (!this.awaitingRestore) {
+      this.send('saveRegular');
+      this.hideStartupPaint();
+    }
+    if (this.paint) { this.clearPaint(); this.restoringWebPage = false; }
     if (!this.privateMode && !this.showStartPage && !this.tabSheet && this.activeId >= 0) { this.send('overview', String(this.activeId)); }
     this.scheduledPreview = '';
     this.pageVisible = false;
@@ -2383,6 +3113,13 @@ struct PhoneBrowser {
   }
 
   aboutToDisappear(): void {
+    try {
+      this.paintStage?.off('windowStageEvent', this.onPaintStage);
+    } catch {
+      // The stage may already be gone.
+    }
+    this.paintStage = undefined;
+    this.clearPaint();
     this.pageVisible = false;
     this.updateContinuation();
     this.logoProgress.cancel();
@@ -2525,6 +3262,7 @@ struct PhoneBrowser {
   }
 
   private editAddress(fromHomeSearch: boolean = false): void {
+    this.toolbarPopup = undefined;
     this.pendingHomeAction = undefined;
     if (this.privateMore) { this.clearPrivateSelection(); }
     if (this.selectionMenu) { this.dismissSiteDialogs(); }
@@ -2596,6 +3334,7 @@ struct PhoneBrowser {
   }
 
   private action(command: string, value: string = ''): void {
+    this.toolbarPopup = undefined;
     this.pendingHomeAction = undefined;
     const address = command === 'submit' || command === 'internalLink';
     const navigating = command === 'open' || address;
@@ -2689,6 +3428,9 @@ struct PhoneBrowser {
 
   private resetTabMotion(): void {
     ++this.hubRun;
+    this.hubSelection = undefined;
+    this.pendingHubPlay = undefined;
+    this.coveredHubRun = -1;
     this.hubFlying = false;
     this.hubOpacity = 1;
     this.hubImage = undefined;
@@ -2736,8 +3478,14 @@ struct PhoneBrowser {
 
   private animateTab(entering: boolean, page?: TabPageBounds, tile?: TabBounds): void {
     const run = ++this.hubRun;
+    const enteringPaint = entering ? this.paint : undefined;
     const ui = this.getUIContext();
     const tab = this.flightTab;
+    // A wide grid or an offscreen tile may have no flying image. The
+    // selection still determines when the underlying page can take input.
+    this.pendingHubPlay = undefined;
+    this.hubSelection = !entering && !this.hubPrivate ? tab : undefined;
+    const target = this.hubSelection?.id;
     const hasImage = !!this.flightPreview || (!!tab && !this.hubPrivate && !!this.hubImage &&
       this.hubImageTab === tab.id && this.hubImageUrl === (this.isStart(tab.url) ? '' : tab.url));
     const start = entering ? page : tile;
@@ -2750,14 +3498,42 @@ struct PhoneBrowser {
       this.flightPage = page;
     }
     else { this.flightTab = undefined; }
+    let waitingForTab = false;
     const finish = (): void => {
-      if (run !== this.hubRun) { return; }
+      if (run !== this.hubRun || waitingForTab) { return; }
+      if (target !== undefined && !this.tabSheet && !this.privateMode &&
+          this.hubSelection?.id === target && this.activeId !== target) {
+        // Whichever finishes first must leave the grid covering the old page.
+        // presentRegular releases it after the selection and a presented frame.
+        waitingForTab = true;
+        this.coveredHubRun = run;
+        setTimeout(() => {
+          if (run === this.hubRun) { this.resetTabMotion(); }
+        }, 800);
+        return;
+      }
       this.hubFlying = false;
+      // Android HubLayout hides the current tab after the entry animation.
+      // Keep its visible preview for the snapshot and the entire transition.
+      // An interrupted entry must never dismiss the next tab's player.
+      if (enteringPaint && this.tabSheet && this.paint === enteringPaint &&
+          this.activeId === enteringPaint.tab) {
+        this.clearPaint();
+      }
       if (!this.tabSheet) { this.resetTabMotion(); }
     };
     let retries = 0;
     const play = (): void => {
       if (run !== this.hubRun) { return; }
+      // Without a flying tile a fade or slide would expose the old page.
+      // Keep the mounted grid in place until the selected model is ready.
+      if (!this.flightTab && target !== undefined && !this.tabSheet && !this.privateMode && this.activeId !== target) {
+        this.pendingHubPlay = play;
+        setTimeout(() => {
+          if (run === this.hubRun && this.pendingHubPlay === play) { this.resetTabMotion(); }
+        }, 800);
+        return;
+      }
       // The two presentation frames also let Grid finish scrolling. Only
       // shrink towards a stable target. Expansion starts at the tapped rect,
       // even when the user has scrolled part of that card out of view.
@@ -2771,6 +3547,9 @@ struct PhoneBrowser {
         }
         if (!stable) { this.flightTab = undefined; }
       }
+      // Match Android HubAnimationConstants for translation and expansion.
+      // The spring can otherwise intercept taps long after the grid is gone.
+      if (target !== undefined) { setTimeout(finish, this.largeScreen ? 300 : 325); }
       ui.animateTo({ curve: settingsPageSpring, onFinish: finish }, () => {
         this.hubOpacity = entering ? 1 : 0;
         if (start && end && this.flightTab) {
@@ -2848,11 +3627,10 @@ struct PhoneBrowser {
   }
 
   private expandTab(id: number): void {
-    if (this.largeScreen) { this.animateTab(false); return; }
     const current = this.hubTabs().find((t: PhoneTab) => t.id === id);
-    const tile = this.thumbnailBounds(id);
-    if (!current) { this.animateTab(false); return; }
     this.flightTab = current;
+    if (this.largeScreen || !current) { this.animateTab(false); return; }
+    const tile = this.thumbnailBounds(id);
     const home = !this.hubPrivate && this.isStart(current.url) ? this.homePreview(id) : undefined;
     if (home) {
       this.hubImage = home.image;
@@ -2888,6 +3666,7 @@ struct PhoneBrowser {
     this.chosenTabs = [];
     this.hubPrivate = this.privateMode;
     this.groupsPane = false;
+    if (!this.privateMode) { this.scanInactive(); }
     if (!this.privateMode && !this.showStartPage && !this.nativeScene()) { this.send('overview', String(this.activeId)); }
     // HubLayout uses TranslateHubLayoutAnimationFactory on tablets. Enter
     // immediately, independently of grid layout, scroll and thumbnail readback.
@@ -2968,6 +3747,12 @@ struct PhoneBrowser {
       if (!this.hideVisibleKeyboard()) { this.returnFromVault(); }
       return true;
     }
+    if (this.groupPrompt) { this.groupBack++; return true; }
+    if (this.groupPicker) { this.groupPicker = undefined; return true; }
+    if (this.tileMenu) { this.tileMenu = undefined; this.groupToolbarMenu = false; return true; }
+    if (this.targetTab) { this.targetTab = undefined; return true; }
+    if (this.inactiveScene && this.tabSheet && !this.library) { this.inactiveBack++; return true; }
+    if (this.toolbarPopup) { this.toolbarPopup = undefined; return true; }
     if (this.stripMenuId >= 0) { this.stripMenuId = -1; return true; }
     if (this.lockCoversTabs()) { this.changeModel(false, 'tabs'); return true; }
     if (this.voiceRequest) { this.voiceRequest = undefined; return true; }
@@ -3023,11 +3808,15 @@ struct PhoneBrowser {
       else { this.exitSecondary(); }
     } else if (this.library) {
       this.libraryBack++;
+    } else if (this.tabSheet && this.selectingMembers) {
+      this.finishMemberSelection();
     } else if (this.tabSheet && this.groupId) {
       this.groupId = '';
     } else if (this.tabSheet && this.choosingTabs) {
       this.choosingTabs = false;
       this.chosenTabs = [];
+    } else if (this.tabSheet && this.hubSearchOpen) {
+      this.setHubSearch(false);
     } else if (this.tabSheet) {
       if (!this.privateMode && this.emptyRegularHub) {
         this.clearSnackbars('tabs');
@@ -3073,10 +3862,10 @@ struct PhoneBrowser {
   }
 
   private startToolbarDrag(): void {
+    if (this.toolbarSwipeSettling) { return; }
     this.toolbarAxis = '';
     this.toolbarStartTab = this.activeId;
     this.toolbarStartPrivate = this.privateMode;
-    if (this.toolbarSwipeSettling) { return; }
     ++this.toolbarSwipeRun;
     this.toolbarOutgoingCapture = -1;
     this.dropToolbarSwipePreview();
@@ -3093,8 +3882,8 @@ struct PhoneBrowser {
   }
 
   private toolbarDragAllowed(): boolean {
-    return !this.editing && !this.menuOpen && !this.library && !this.finding && !this.tabSheet &&
-      !this.toolbarSwipeSettling && this.activeId === this.toolbarStartTab &&
+    return this.pageVisible && this.toolbarStartTab >= 0 && !this.editing && !this.menuOpen &&
+      !this.library && !this.finding && !this.tabSheet && !this.toolbarSwipeSettling && this.activeId === this.toolbarStartTab &&
       this.privateMode === this.toolbarStartPrivate;
   }
 
@@ -3110,7 +3899,6 @@ struct PhoneBrowser {
     this.toolbarSwipePreview = undefined;
     this.toolbarSwipeTarget = -1;
     this.toolbarSwipeX = 0;
-    this.toolbarSwipeOpacity = 1;
   }
 
   private updateToolbarSwipePreview(dx: number): void {
@@ -3131,12 +3919,12 @@ struct PhoneBrowser {
       this.toolbarSwipeTarget = tab.id;
       this.toolbarSwipeSide = side;
       this.toolbarSwipeFrame = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
-      this.toolbarSwipeOpacity = 1;
       this.toolbarSwipePreview = preview;
     }
-    // Both pages follow the same resisted offset. The incoming page starts
-    // just outside the opposite edge and meets the live page at the seam.
-    this.toolbarSwipeX = (side > 0 ? this.windowWidth : -this.windowWidth) + this.toolbarDragX * 0.72;
+    // As in ToolbarSwipeLayout.swipeUpdated, move the two pages together
+    // with the finger. Keep resistance only at an edge without a preview.
+    this.toolbarDragX = Math.max(-this.windowWidth, Math.min(this.windowWidth, dx));
+    this.toolbarSwipeX = side * this.windowWidth + this.toolbarDragX;
   }
 
   private moveToolbarDrag(e: GestureEvent): void {
@@ -3147,7 +3935,7 @@ struct PhoneBrowser {
     }
     if (this.toolbarAxis === 'x') {
       const limit: number = this.adjacentTab(e.offsetX) ? 92 : 18;
-      this.toolbarDragX = resistedDrag(e.offsetX, limit);
+      this.toolbarDragX = resistedDrag(e.offsetX, limit) * 0.72;
       this.updateToolbarSwipePreview(e.offsetX);
       if (this.adjacentTab(e.offsetX)) { this.captureToolbarOutgoingPreview(); }
     } else if (this.toolbarAxis === 'y') {
@@ -3167,14 +3955,25 @@ struct PhoneBrowser {
     });
   }
 
-  private commitToolbarSwipe(targetId: number): void {
+  private commitToolbarSwipe(targetId: number, dx: number, velocityX: number): void {
     const run = this.toolbarSwipeRun;
     this.toolbarSwipeSettling = true;
     this.toolbarSwipeRevealStarted = false;
     const direction = this.toolbarSwipeSide > 0 ? -1 : 1;
-    const offset = direction * Math.max(1, this.windowWidth) / 0.72;
-    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
-      if (run !== this.toolbarSwipeRun) { return; }
+    const width = Math.max(1, this.windowWidth);
+    const offset = direction * width;
+    // Android ToolbarSwipeLayout projects a fling by 1/30 s (up to half a
+    // screen) and budgets 500 ms per remaining screen. Our spring starts
+    // at the actual drag position, so even a fling projecting past the edge
+    // needs the corresponding fraction of the 300 ms slide to cover the page.
+    const kick = Math.max(-width / 2, Math.min(width / 2, velocityX / 30));
+    const moved = Math.max(0, Math.min(width, direction * (dx + kick)));
+    const remaining = Math.min(width, Math.abs(this.toolbarSwipeX));
+    const handoff = Math.min(300, Math.floor(Math.max(500 * (width - moved), 300 * remaining) / width));
+    let committed = false;
+    const select = (): void => {
+      if (run !== this.toolbarSwipeRun || committed) { return; }
+      committed = true;
       // A close, tab switch or navigation can finish during the spring.
       const next = this.tabs.find((tab: PhoneTab) => tab.id === targetId);
       if (this.privateMode || this.tabSheet || this.library || !next ||
@@ -3183,13 +3982,15 @@ struct PhoneBrowser {
         this.resetToolbarSwipe();
         return;
       }
-      this.toolbarDragX = 0;
-      this.toolbarDragY = 0;
+      // Remain bounded if the reply or either presentation frame is lost.
       this.toolbarSwipeRevealTimer = setTimeout(() => {
-        if (run === this.toolbarSwipeRun) { this.revealToolbarSwipe(); }
+        if (run === this.toolbarSwipeRun) { this.resetToolbarSwipe(); }
       }, 800);
       this.action('select', String(targetId));
-    } }, () => {
+    };
+    // As in PhoneForegroundTab, do not wait for the spring's long tail.
+    setTimeout(select, handoff);
+    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: select }, () => {
       this.toolbarDragX = offset;
       this.toolbarSwipeX = 0;
     });
@@ -3198,20 +3999,26 @@ struct PhoneBrowser {
   private revealToolbarSwipe(): void {
     if (!this.toolbarSwipeSettling || this.toolbarSwipeRevealStarted) { return; }
     this.toolbarSwipeRevealStarted = true;
-    if (this.toolbarSwipeRevealTimer >= 0) {
-      clearTimeout(this.toolbarSwipeRevealTimer);
-      this.toolbarSwipeRevealTimer = -1;
-    }
+    // Only recenter the live surface once it belongs to the selected tab.
+    this.toolbarDragX = 0;
+    this.toolbarDragY = 0;
     const run = this.toolbarSwipeRun;
-    this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut, onFinish: () => {
-      if (run === this.toolbarSwipeRun) { this.resetToolbarSwipe(); }
-    } }, () => {
-      this.toolbarSwipeOpacity = 0;
-    });
+    const ui = this.getUIContext();
+    // onFrame runs before layout. Let the selected viewport (or its keyed
+    // restore image) be presented once before removing the gesture image.
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      if (run !== this.toolbarSwipeRun) { return; }
+      ui.postFrameCallback(new PhoneMotionFrame(() => {
+        if (run === this.toolbarSwipeRun) { this.resetToolbarSwipe(); }
+      }));
+    }));
   }
 
   private resetToolbarSwipe(): void {
     ++this.toolbarSwipeRun;
+    // Invalidate any late PanGesture updates/end after a display or lifecycle change.
+    this.toolbarStartTab = -1;
+    this.toolbarAxis = '';
     if (this.toolbarSwipeRevealTimer >= 0) {
       clearTimeout(this.toolbarSwipeRevealTimer);
       this.toolbarSwipeRevealTimer = -1;
@@ -3224,6 +4031,7 @@ struct PhoneBrowser {
   }
 
   private endToolbarDrag(e?: GestureEvent): void {
+    if (this.toolbarSwipeSettling) { return; }
     const allowed = this.toolbarDragAllowed();
     const axis = this.toolbarAxis;
     this.toolbarAxis = '';
@@ -3239,7 +4047,7 @@ struct PhoneBrowser {
       this.captureToolbarOutgoingPreview();
       const side = e.offsetX < 0 ? 1 : -1;
       if (this.toolbarSwipePreview && this.toolbarSwipeTarget === next.id && this.toolbarSwipeSide === side) {
-        this.commitToolbarSwipe(next.id);
+        this.commitToolbarSwipe(next.id, e.offsetX, e.velocityX);
       } else {
         this.returnToolbarDrag();
         this.action('select', String(next.id));
@@ -3254,14 +4062,17 @@ struct PhoneBrowser {
   toolbarSwipePlaceholder() {
     if (this.toolbarSwipePreview) {
       Stack({ alignContent: Alignment.TopStart }) {
-        Image(this.toolbarSwipePreview.source)
-          .width(this.toolbarSwipeFrame.width).height(this.toolbarSwipeFrame.height)
-          .position({ x: this.toolbarSwipeFrame.x, y: this.toolbarSwipeFrame.y })
-          .objectFit(ImageFit.Cover).syncLoad(true)
-          .onError(() => { if (!this.toolbarSwipeSettling) { this.dropToolbarSwipePreview(); } })
+        Stack({ alignContent: Alignment.TopStart }) {
+          Image(this.toolbarSwipePreview.source)
+            .width('100%').aspectRatio(this.toolbarSwipePreview.aspect)
+            .constraintSize({ maxHeight: 10000 }).position({ x: 0, y: 0 })
+            .objectFit(ImageFit.Contain).syncLoad(true)
+            .onError(() => { if (!this.toolbarSwipeSettling) { this.dropToolbarSwipePreview(); } })
+        }.width(this.toolbarSwipeFrame.width).height(this.toolbarSwipeFrame.height)
+          .position({ x: this.toolbarSwipeFrame.x, y: this.toolbarSwipeFrame.y }).clip(true)
       }.width('100%').height('100%').backgroundColor(this.browserSurface())
-        .translate({ x: this.toolbarSwipeX }).opacity(this.toolbarSwipeOpacity)
-        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        .translate({ x: this.toolbarSwipeX })
+        .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
     }
   }
 
@@ -3386,8 +4197,11 @@ struct PhoneBrowser {
   browserToolbar() {
     Row() {
       if (this.largeScreen ? this.tabletButtons().home : this.showHome) {
-        PhoneActionButton({ source: $r('app.media.phone_home'), label: '主页', activate: () => this.action('open',
-          this.useCustomHome && this.customHome ? this.customHome : (this.privateMode ? PRIVATE_START : 'about:blank#newtab')), available: true, tint: this.toolbarInk() })
+        Stack() {
+          PhoneActionButton({ source: $r('app.media.phone_home'), label: '主页', activate: () => this.action('open',
+            this.useCustomHome && this.customHome ? this.customHome : (this.privateMode ? PRIVATE_START : 'about:blank#newtab')), available: true, tint: this.toolbarInk() })
+        }.id('phoneToolbarHome').width(48).height(48)
+          .priorityGesture(LongPressGesture({ duration: 500 }).onAction(() => this.openToolbarMenu('home', 'phoneToolbarHome')))
       }
       if (this.largeScreen && this.tabletButtons().back) {
         PhoneActionButton({ source: $r('app.media.phone_back'), label: '后退', tint: this.toolbarInk(),
@@ -3417,21 +4231,27 @@ struct PhoneBrowser {
           .accessibilityText('Google 账号').onClick(() => this.openAccount())
       }
       if (this.largeScreen ? this.tabletButtons().shortcut : this.shouldShowToolbarShortcut()) {
-        PhoneActionButton({ source: this.shortcutIcon(), tint: this.toolbarInk(),
-          label: this.shortcutAction === '添加到书签' && this.pageBookmarkId ? '编辑书签' : this.shortcutAction,
-          activate: () => this.runShortcut() })
+        Stack() {
+          PhoneActionButton({ source: this.shortcutIcon(), tint: this.toolbarInk(),
+            label: this.shortcutAction === '添加到书签' && this.pageBookmarkId ? '编辑书签' : this.shortcutAction,
+            activate: () => this.runShortcut() })
+        }.id('phoneToolbarShortcut').width(48).height(48)
+          .priorityGesture(LongPressGesture({ duration: 500 }).onAction(() => this.openToolbarMenu('shortcut', 'phoneToolbarShortcut')))
       }
       if (this.largeScreen && this.tabletButtons().account) {
         Button({ type: ButtonType.Circle }) { this.accountAvatar(24, true) }
           .width(48).height(48).padding(0).backgroundColor(Color.Transparent)
           .id('phoneTabletAccount').accessibilityText('Google 账号').onClick(() => this.openAccount())
       }
-      Button({ type: ButtonType.Circle }) {
-        Text(this.tabs.length > 99 ? ':D' : this.tabs.length.toString()).fontSize(12)
-          .fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.toolbarInk())
-          .border({ width: 2, radius: 5, color: this.toolbarInk() }).width(22).height(22)
-      }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText('切换标签页').onClick(() => this.showTabs())
+      Stack() {
+        Button({ type: ButtonType.Circle }) {
+          Text(this.tabs.length > 99 ? ':D' : this.tabs.length.toString()).fontSize(12)
+            .fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.toolbarInk())
+            .border({ width: 2, radius: 5, color: this.toolbarInk() }).width(22).height(22)
+        }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('切换标签页').onClick(() => this.showTabs())
+      }.id('phoneToolbarTabs').width(48).height(48)
+        .priorityGesture(LongPressGesture({ duration: 500 }).onAction(() => this.openToolbarMenu('tabs', 'phoneToolbarTabs')))
       PhoneActionButton({ source: $r('app.media.phone_more'), label: '浏览器菜单', activate: () => this.openMenu(), available: true, tint: this.toolbarInk() })
     }.id('phoneBrowserToolbar').width('100%').height(56).padding({ left: this.largeScreen ? 4 : 2, right: 4 })
       .priorityGesture(PanGesture({ fingers: 1, distance: 8 })
@@ -3483,7 +4303,7 @@ struct PhoneBrowser {
   addressMenu() {
     Menu() {
       if (!this.largeScreen) {
-        MenuItem({ content: this.bottomToolbar ? '将地址栏移至顶部' : '将地址栏移至底部' })
+        MenuItem({ content: this.bottomToolbar ? '将地址栏移到顶部' : '将地址栏移到底部' })
           .onClick(() => { this.bottomToolbar = !this.bottomToolbar; })
       }
       if (this.currentUrl) {
@@ -3492,10 +4312,10 @@ struct PhoneBrowser {
     }
   }
 
-  private async copyAddressLink(): Promise<void> {
+  private async copyAddressLink(address: string = this.currentUrl): Promise<void> {
     try {
       await pasteboard.getSystemPasteboard().setData(
-        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.currentUrl));
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, address));
       this.showNotice('已复制网址');
     } catch (_) { this.showNotice('无法复制网址'); }
   }
@@ -4042,12 +4862,13 @@ struct PhoneBrowser {
     if (imagePreview) { this.presentImagePreview(imagePreview); }
   }
 
-  private showBackgroundTabToast(): void {
-    if (!this.pageVisible || this.privateMode || this.tabSheet || this.library) { return; }
+  private showBackgroundTabToast(grouped: boolean = false, incognito: boolean = false): void {
+    if (!this.pageVisible || this.privateMode !== incognito || this.tabSheet || this.library) { return; }
     this.getUIContext().getPromptAction().showToast({
       message: $r('app.string.phone_background_tab_opened'),
       duration: 2000,
-      bottom: this.toolbarAtBottom() ? 56 + 16 : 64
+      bottom: (this.toolbarAtBottom() ? 56 : 0) +
+        (grouped && !this.stripHeight() ? PHONE_GROUP_BAR_HEIGHT : this.groupBarHeight()) + 16
     });
   }
 
@@ -4470,12 +5291,15 @@ struct PhoneBrowser {
   private privateTabList(): PhoneTab[] {
     return this.privateIds.map((id: number): PhoneTab => {
       const page = this.privatePages.get(id)!;
-      return { id, title: page.title, url: page.url, group: page.group, groupName: page.groupName };
+      return { id, title: page.title, url: page.url, group: page.group, groupName: page.groupName, groupColor: page.groupColor };
     });
   }
 
   private refreshPrivateTabs(): void {
     if (this.privateMode) { this.tabs = this.privateTabList(); }
+    if (this.hubPrivate && this.groupId && !this.privateTabList().some((item: PhoneTab) => item.group === this.groupId)) {
+      this.groupId = '';
+    }
   }
 
   private presentPrivate(): void {
@@ -4488,6 +5312,7 @@ struct PhoneBrowser {
     }
     if (this.activeId !== page.id) {
       this.stopPrivateFill();
+      this.privateBackgroundIds.clear();
       this.cancelPrivateRepost(this.activeId);
       this.clearPrivateSelection();
     }
@@ -4517,9 +5342,118 @@ struct PhoneBrowser {
   }
 
   private clearPrivateSelection(): void {
+    this.privateLinkAnswer?.('dismiss');
     this.closePrivatePasswordMenu();
     this.privateMore = undefined;
     this.privateSelectionText = '';
+  }
+
+  private privateLinkActive(page: PhonePrivateTab, address: string): boolean {
+    if (!this.privateMode || !this.pageVisible || this.privateLocked || !page.attached ||
+        page.id !== this.activePrivate || page.id !== this.activeId || this.privatePages.get(page.id) !== page ||
+        this.showStartPage || this.tabSheet || this.library || this.editing || this.menuOpen || this.siteSheet ||
+        this.privateSheet || this.nativeScene() || page.url !== address) { return false; }
+    try { return page.controller.getUrl() === address; } catch (_) { return false; }
+  }
+
+  private privateLinkTarget(value: string): string {
+    if (!/^https?:\/\//i.test(value)) { return ''; }
+    try {
+      const parsed = new url.URL(value);
+      return parsed.hostname && !parsed.username && !parsed.password ? parsed.href : '';
+    } catch (_) { return ''; }
+  }
+
+  // Use ArkWeb's filtered link, not the raw href, a DOM probe or the
+  // containing image URL. Leave editable fields and non-links to ArkWeb.
+  private privateLinkContext(id: number, event: OnContextMenuShowEvent): boolean {
+    const source = this.privatePages.get(id);
+    if (!source || !this.privateLinkActive(source, source.url) || event.param.isEditable() ||
+        event.param.getSelectionText()) { return false; }
+    const link = this.privateLinkTarget(event.param.getLinkUrl());
+    if (!link) { return false; }
+    const origin = source.url;
+    const image = event.param.existsImageContents();
+    const src = image ? this.privateLinkTarget(event.param.getSourceUrl()) : '';
+    const result = event.result;
+    this.clearPrivateSelection();
+    const actions: PhoneMenuAction[] = [
+      { key: 'newLink', label: '' }, { key: 'groupLink', label: '' },
+      { key: 'copyLink', label: '复制链接地址' }, { key: 'shareLink', label: '' }
+    ];
+    if (image) {
+      if (src) { actions.push({ key: 'newImage', label: '' }); }
+      if (typeof result.saveImage === 'function') { actions.push({ key: 'saveImage', label: '下载图片' }); }
+      actions.push({ key: 'copyImage', label: '复制图片' });
+      if (src) { actions.push({ key: 'copyImageLink', label: '复制图片地址' }); }
+    }
+    const model: SiteDialogModel = { id, tab: id, kind: 'pageContext', title: '', body: link, positive: '', actions };
+    const answer = (choice: string): void => {
+      if (this.privateLinkAnswer !== answer) { return; }
+      this.privateLinkAnswer = undefined;
+      const dialog = this.privateLinkDialog;
+      this.privateLinkDialog = undefined;
+      dialog?.close();
+      let handled = false;
+      try {
+        if (!actions.some((item: PhoneMenuAction) => item.key === choice) ||
+            !this.privateLinkActive(source, origin)) { return; }
+        if (choice === 'newLink' || choice === 'groupLink' || choice === 'newImage') {
+          this.openPrivateBackground(source, choice === 'newImage' ? src : link, choice === 'groupLink');
+        } else if (choice === 'copyLink' || choice === 'copyImageLink') {
+          this.copyAddressLink(choice === 'copyImageLink' ? src : link);
+        } else if (choice === 'shareLink') {
+          this.showSystemShare(link, '');
+        } else if (choice === 'copyImage' || choice === 'saveImage') {
+          if (choice === 'copyImage') { result.copyImage(); } else { result.saveImage(); }
+          handled = true;
+        }
+      } catch (_) {
+        this.showNotice('无法完成操作，请重试');
+      } finally {
+        if (!handled && choice !== 'hidden') {
+          try { result.closeContextMenu(); } catch (_) {}
+        }
+      }
+    };
+    this.privateLinkAnswer = answer;
+    this.privateLinkDialog = new CustomDialogController({
+      builder: PhoneSiteDialog({ colors: this.colors, model, mode: this.themeMode(), answer }),
+      autoCancel: true, customStyle: true, alignment: DialogAlignment.Center,
+      cancel: () => answer('dismiss')
+    });
+    this.privateLinkDialog.open();
+    return true;
+  }
+
+  // TabModelOrderControllerImpl keeps consecutive background opens together.
+  // Clamp a grouped child to the source group, or an independent child to the
+  // nearest outer boundary. Opening either must not activate the child.
+  private openPrivateBackground(source: PhonePrivateTab, address: string, grouped: boolean): void {
+    const index = this.privateIds.indexOf(source.id);
+    if (index < 0 || !address) { return; }
+    const group = grouped ? source.group || util.generateRandomUUID(true) : undefined;
+    let at = index + 1;
+    for (let i = this.privateIds.length - 1; i > index; --i) {
+      if (this.privateBackgroundIds.has(this.privateIds[i])) { at = i + 1; break; }
+    }
+    if (grouped) {
+      if (!source.group) { source.group = group; }
+      let end = index + 1;
+      while (end < this.privateIds.length && this.privatePages.get(this.privateIds[end])?.group === group) { end++; }
+      at = Math.min(at, end);
+    } else if (at < this.privateIds.length) {
+      const adjacent = this.privatePages.get(this.privateIds[at])?.group;
+      if (adjacent) {
+        let start = at;
+        let end = at;
+        while (start > 0 && this.privatePages.get(this.privateIds[start - 1])?.group === adjacent) { start--; }
+        while (end < this.privateIds.length && this.privatePages.get(this.privateIds[end])?.group === adjacent) { end++; }
+        at = at - start < end - at ? start : end;
+      }
+    }
+    this.newPrivatePage(group, address, at);
+    this.showBackgroundTabToast(grouped, true);
   }
 
   // Keep ArkWeb's system action for fields outside the paired login flow,
@@ -4644,7 +5578,7 @@ struct PhoneBrowser {
     if (this.activePrivate === id) { this.presentPrivate(); }
   }
 
-  private newPrivatePage(group?: string): void {
+  private newPrivatePage(group?: string, background: string = '', at: number = -1): void {
     if (!this.arkWebInitialized) {
       webview.WebviewController.initializeWebEngine();
       if (typeof webview.WebviewController.setUserAgentClientHintsEnabled === 'function') {
@@ -4663,19 +5597,44 @@ struct PhoneBrowser {
       } catch (_) { return false; }
     };
     page.group = group;
-    page.groupName = this.privateTabList().find((t: PhoneTab) => t.group === group)?.groupName;
+    const member = group ? this.privateTabList().find((t: PhoneTab) => t.group === group) : undefined;
+    page.groupName = member?.groupName;
+    page.groupColor = member?.groupColor;
     this.privatePages.set(page.id, page);
+    if (background && at >= 0) {
+      page.pending = background;
+      page.url = background;
+      page.title = this.host(background);
+      this.privateBackgroundIds.add(page.id);
+      const ids = this.privateIds.slice();
+      ids.splice(at, 0, page.id);
+      this.privateIds = ids;
+      this.refreshPrivateTabs();
+      return;
+    }
     this.activePrivate = page.id;
-    this.privateIds = [...this.privateIds, page.id];
+    const ids = this.privateIds.slice();
+    let insert = ids.length;
+    if (group) {
+      for (let i = ids.length - 1; i >= 0; --i) {
+        if (this.privatePages.get(ids[i])?.group === group) { insert = i + 1; break; }
+      }
+    }
+    ids.splice(insert, 0, page.id);
+    this.privateIds = ids;
     this.presentPrivate();
   }
 
   private endPrivateSession(): void {
+    this.collapsedStripGroups = this.collapsedStripGroups.filter((key: string) => !key.startsWith('i:'));
     this.stopPrivateFill();
     this.privateLocked = false;
     this.clearPrivateSelection();
     this.endingPrivateSession = true;
+    if (this.groupPrompt?.priv) { this.groupPrompt = undefined; }
+    if (this.groupPicker?.priv) { this.groupPicker = undefined; }
     this.privateIds = [];
+    this.privateBackgroundIds.clear();
     this.privatePages.clear();
     this.privateDesktopHosts.clear();
     this.activePrivate = -1;
@@ -4697,6 +5656,7 @@ struct PhoneBrowser {
     if (index < 0) { return; }
     this.privateIds = this.privateIds.filter((key: number) => key !== id);
     this.cancelPrivateRepost(id);
+    this.privateBackgroundIds.delete(id);
     this.privatePages.delete(id);
     if (!this.privatePages.size) { this.privateDesktopHosts.clear(); }
     if (this.activePrivate === id) {
@@ -4713,7 +5673,9 @@ struct PhoneBrowser {
   }
 
   private pageCommand(command: string, value: string = ''): void {
-    if (this.privateMode) { this.privateCommand(command, value); }
+    if (command === 'groupTabs') {
+      this.chooseGroup(JSON.parse(value) as number[], this.privateMode);
+    } else if (this.privateMode) { this.privateCommand(command, value); }
     else { this.send(command, value); }
   }
 
@@ -4722,6 +5684,12 @@ struct PhoneBrowser {
       const group = command === 'newGroup' ? util.generateRandomUUID(true) :
         command === 'newInGroup' ? (JSON.parse(value) as GroupParams).group : undefined;
       this.newPrivatePage(group);
+      if (command === 'newGroup' && group) {
+        const page = this.privatePages.get(this.activePrivate);
+        if (page && value) { page.groupColor = (JSON.parse(value) as GroupParams).color; }
+        this.refreshPrivateTabs();
+        this.createdGroup(group, true);
+      }
       if (command === 'new' && value) { this.privateCommand('open', value); }
       return;
     }
@@ -4730,22 +5698,8 @@ struct PhoneBrowser {
       return;
     }
     if (command === 'close') { this.closePrivatePage(Number(value)); return; }
-    if (command === 'groupTabs' || command === 'ungroup') {
-      const ids: number[] = command === 'ungroup' ? [Number(value)] : JSON.parse(value) as number[];
-      const group = command === 'ungroup' ? undefined : util.generateRandomUUID(true);
-      ids.forEach((id: number) => {
-        const page = this.privatePages.get(id);
-        if (page) { page.group = group; page.groupName = undefined; }
-      });
-      this.privateIds = this.privateIds.slice();
-      this.refreshPrivateTabs();
-      return;
-    }
-    if (command === 'nameGroup') {
-      const params = JSON.parse(value) as GroupParams;
-      this.privatePages.forEach((page: PhonePrivateTab) => { if (page.group === params.group) { page.groupName = params.title; } });
-      this.privateIds = this.privateIds.slice();
-      this.refreshPrivateTabs();
+    if (command === 'groupTabs' || command === 'ungroup' || command === 'ungroupAll' || command === 'nameGroup') {
+      this.privateGroupCommand(command, value);
       return;
     }
     const page = this.privatePages.get(this.activePrivate);
@@ -5122,8 +6076,13 @@ struct PhoneBrowser {
     }
   }
 
-  private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false): void {
-    if (toPrivate) { this.cancelDiscover(); this.clearSnackbars('tabs'); }
+  private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false,
+                      selectingTab: boolean = false): void {
+    const regularSelection = selectingTab && !toPrivate && !this.privateMode;
+    if (toPrivate) {
+      if (this.paint) { this.clearPaint(); this.restoringWebPage = false; }
+      this.cancelDiscover(); this.clearSnackbars('tabs');
+    }
     if (toPrivate !== this.privateMode) {
       this.resetToolbarSwipe();
       this.resetImagePreview();
@@ -5143,6 +6102,8 @@ struct PhoneBrowser {
     if (this.finding) { this.endFind(); }
     this.updateWebPull();
     this.translationPhase = '';
+    this.hubSearchRun++;
+    this.hubSearchOpen = false;
     this.tabQuery = '';
     this.dismissPageAction();
     this.zoomPanel = false;
@@ -5155,11 +6116,15 @@ struct PhoneBrowser {
     if (toPrivate) {
       if (route === 'new' || this.activePrivate < 0) { this.newPrivatePage(); }
       else { this.presentPrivate(); }
-    } else {
+    } else if (!regularSelection) {
+      // Selecting within the regular grid already requests the new model.
+      // Do not refresh the outgoing tab or request its state ahead of select.
       this.ensureThemeColors();
       this.requestProviderLogo();
-      if (this.regularState) { this.presentRegular(this.regularState); }
-      if (route === 'new') { this.send('new'); } else { this.send('state'); }
+      // The outgoing ID belongs to the private model. Restore the regular
+      // toolbar, but keep the chosen tile until select publishes its model.
+      if (this.regularState) { this.presentRegular(this.regularState, selectingTab); }
+      if (route === 'new') { this.send('new'); } else if (!selectingTab) { this.send('state'); }
     }
     this.syncBarColors();
   }
@@ -5182,7 +6147,7 @@ struct PhoneBrowser {
   privateStartPage() {
     Column() {
       Blank().height(this.toolbarTop() + 56).flexGrow(0)
-      PhonePageScroll({ content: this.privateHomeContent.bind(this) })
+      PhonePageScroll({ content: this.privateHomeContent.bind(this), backToTop: this.tabCanReturnToTop() })
         .width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor(this.colors.ntp)
   }
@@ -5416,7 +6381,7 @@ struct PhoneBrowser {
       }
       Column() {
         PhonePageScroll({ bar: BarState.Off, endInset: this.bottomInset, content: this.homeContent.bind(this),
-          scroller: this.ntpScroller, didScroll: () => {
+          scroller: this.ntpScroller, backToTop: this.tabCanReturnToTop(), didScroll: () => {
             // Avoid invalidating the header on every frame deep in Discover.
             this.ntpScrollY = Math.min(300, this.ntpScroller.currentOffset()?.yOffset ?? 0);
           },
@@ -5467,7 +6432,7 @@ struct PhoneBrowser {
             { value: '相机', icon: $r('app.media.phone_permission_camera'), action: () => this.runHomeAction(() => this.chooseSearchImage('camera')) },
             { value: '照片', icon: $r('app.media.phone_dl_image'), action: () => this.runHomeAction(() => this.chooseSearchImage('gallery')) },
             { value: '文件', icon: $r('app.media.phone_dl_file'), action: () => this.runHomeAction(() => this.chooseSearchImage('file')) }
-          ])
+          ], menuBlurOptions(this.colors))
       }
       Button({ type: ButtonType.Normal }) {
         Row({ space: 12 }) {
@@ -5509,8 +6474,7 @@ struct PhoneBrowser {
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.colors.subtle)
             }.width(this.shortcutLayout().width).height(118).padding({ top: 24, left: this.shortcutLayout().inset, right: this.shortcutLayout().inset })
               .onClick(() => this.action('open', site.url))
-              .bindContextMenu(this.shortcutMenu(site), ResponseType.LongPress,
-                { hapticFeedbackMode: HapticFeedbackMode.ENABLED })
+              .bindContextMenu(this.shortcutMenu(site), ResponseType.LongPress, menuBlurOptions(this.colors, true))
           }, (site: FrequentSite) => site.url)
           Column({ space: 8 }) {
             Stack() { this.icon(() => $r('app.media.phone_add'), 24) }
@@ -5616,44 +6580,727 @@ struct PhoneBrowser {
     return saved ? { key: tab.previewKey, url: tab.url, source: saved.source, aspect: saved.aspect } : undefined;
   }
 
-  private draggedTileId: number = -1;
+  private archiveDuplicates(): boolean {
+    return this.inactiveDuplicates < 0 ? defaultInactiveSettings(this.largeScreen).duplicates : this.inactiveDuplicates === 1;
+  }
+
+  private scanInactive(settingsChanged: boolean = false): void {
+    if (!this.regularState?.regularModelReady || this.hubPrivate ||
+        (!settingsChanged && Date.now() - this.lastInactiveScan < 86400000)) { return; }
+    this.lastInactiveScan = Date.now();
+    this.applyInactiveSettings = settingsChanged;
+    this.send('scanPhoneTabs');
+  }
+
+  private sendTabKeys(command: string, tabs: PhoneTab[], ids: number[]): void {
+    const selected = new Set<number>(ids);
+    const keys: PhoneTabKey[] = [];
+    tabs.forEach((tab: PhoneTab) => {
+      if (selected.has(tab.id)) { keys.push({ id: tab.id, key: tab.previewKey || '' }); }
+    });
+    if (keys.length) { this.send(command, JSON.stringify(keys)); }
+  }
+
+  private applyArchiveScan(state: BrowserState): void {
+    const regular = state.scanRegular || [];
+    const inactive = state.scanInactive || [];
+    const active = state.scanActive ?? -1;
+    const now = Date.now();
+    if (!this.inactiveDays) {
+      if (this.emptyRegularHub && inactive.length) { this.keepHubOnUndo = true; }
+      this.sendTabKeys('rescuePhoneTabs', inactive, inactive.map((tab: PhoneTab) => tab.id));
+      return;
+    }
+    if (!this.applyInactiveSettings && shouldSkipStartupArchive(regular, active, this.inactiveDays, now)) { return; }
+    this.sendTabKeys('archivePhoneTabs', regular,
+      inactiveCandidates(regular, active, this.inactiveDays, this.archiveDuplicates(), now));
+    this.sendTabKeys('expirePhoneTabs', inactive, expiredInactive(inactive, this.inactiveAutoClose, now));
+  }
+
+  private inactiveSetting(key: string, value: number): void {
+    if (key === 'days') { this.inactiveDays = value; }
+    else if (key === 'duplicates') { this.inactiveDuplicates = value; }
+    else if (key === 'autoClose') { this.inactiveAutoClose = value === 1; }
+    this.scanInactive(true);
+  }
+
+  private inactiveAction(action: string, ids: number[]): void {
+    if (this.hubPrivate || !this.tabSheet) { return; }
+    if (action === 'dismissNotice') { this.inactiveNotice = false; return; }
+    if (action === 'help') { this.openExtra('帮助和反馈'); return; }
+    if (!ids.length) { return; }
+    if (action === 'close') { this.hubCommand({ command: 'close', ids }); return; }
+    if (action === 'open') { this.openingInactive = ids[0]; }
+    if (this.emptyRegularHub) { this.keepHubOnUndo = true; }
+    this.sendTabKeys('restorePhoneTabs', this.inactiveTabs, ids);
+  }
+
+  private finishInactiveOpen(): void {
+    if (this.openingInactive < 0) { return; }
+    const tab = this.regularTabs.find((item: PhoneTab) => item.id === this.openingInactive);
+    if (!tab) {
+      if (!this.inactiveTabs.some((item: PhoneTab) => item.id === this.openingInactive)) { this.openingInactive = -1; }
+      return;
+    }
+    this.openingInactive = -1;
+    if (!this.tabSheet || this.hubPrivate || this.library) { return; }
+    this.inactiveScene = '';
+    if (tab.group) { this.groupId = tab.group; }
+    else { this.hubCommand({ command: 'select', ids: [tab.id] }); }
+  }
+
+  private inactiveCount(): number {
+    return new Set<string>(this.inactiveTabs.map((tab: PhoneTab) => tab.group || 'tab-' + tab.id)).size;
+  }
+
+  private sendTileCommand(command: string, tab: PhoneTab, device?: string): void {
+    if (this.hubPrivate) { return; }
+    const key: PhoneTabKey = { id: tab.id, key: tab.previewKey || '', device };
+    this.send(command, JSON.stringify(key));
+  }
+
+  private groupModel(priv: boolean): PhoneTab[] {
+    return priv ? this.privateTabList() : this.regularTabs;
+  }
+
+  private nextGroupColor(priv: boolean): number {
+    const used = new Map<string, number>();
+    this.groupModel(priv).forEach((tab: PhoneTab) => {
+      if (tab.group) { used.set(tab.group, tab.groupColor ?? 0); }
+    });
+    return suggestedGroupColor(Array.from(used.values()));
+  }
+
+  private chooseGroup(ids: number[], priv: boolean): void {
+    if (this.lockCoversTabs() || !ids.length) { return; }
+    if (this.groupModel(priv).some((tab: PhoneTab) => !!tab.group && !tab.groupShared)) {
+      this.groupPicker = { ids: ids.slice(), priv };
+      return;
+    }
+    this.addToGroup(ids, priv);
+  }
+
+  private addToGroup(ids: number[], priv: boolean, group?: string, target?: number): void {
+    if (this.lockCoversTabs() || !ids.length || priv !== (this.tabSheet ? this.hubPrivate : this.privateMode)) { return; }
+    const model = this.groupModel(priv);
+    if (!ids.every((id: number) => model.some((t: PhoneTab) => t.id === id && !t.group && !t.pinned)) ||
+        (group && !model.some((t: PhoneTab) => t.group === group && !t.groupShared))) { return; }
+    const params: GroupParams = { ids, group, target, color: group ? undefined : this.nextGroupColor(priv) };
+    if (priv) { this.privateCommand('groupTabs', JSON.stringify(params)); }
+    else { this.send('groupTabs', JSON.stringify(params)); }
+  }
+
+  private mergeHubTabs(from: PhoneTab, target: PhoneTab): void {
+    if (!this.tabSheet || this.groupId || this.choosingTabs || this.groupsPane || this.tabQuery ||
+        from.group || from.id === target.id || from.pinned || target.pinned || target.groupShared) { return; }
+    if (target.group) { this.addToGroup([from.id], this.hubPrivate, target.group); }
+    else { this.addToGroup([target.id, from.id], this.hubPrivate, undefined, target.id); }
+  }
+
+  private privateGroupCommand(command: string, value: string): void {
+    const params: GroupParams = command === 'ungroup' ? { ids: [Number(value)] } : JSON.parse(value) as GroupParams;
+    const ids = params.ids || [];
+    const items = this.privateTabList();
+    const member = params.group ? items.find((t: PhoneTab) => t.group === params.group) : undefined;
+    if (params.group && !member) { return; }
+    if (command === 'nameGroup') {
+      if (!params.group) { return; }
+      this.privatePages.forEach((page: PhonePrivateTab) => {
+        if (page.group !== params.group) { return; }
+        if (params.title !== undefined) { page.groupName = params.title; }
+        if (params.color !== undefined) { page.groupColor = params.color; }
+      });
+      this.privateIds = this.privateIds.slice();
+    } else {
+      if (!ids.length || !ids.every((id: number) => this.privatePages.has(id))) { return; }
+      const joining = command === 'groupTabs';
+      const group = joining ? params.group || util.generateRandomUUID(true) : undefined;
+      const remaining = this.privateIds.filter((id: number) => !ids.includes(id));
+      const anchor = member?.group || params.sourceGroup || (!joining ? this.privatePages.get(ids[0])?.group : undefined);
+      const others = anchor ? remaining.filter((id: number) => this.privatePages.get(id)?.group === anchor) : [];
+      const anchorIndex = this.privateIds.indexOf(params.target ?? ids[0]);
+      const at = others.length ? remaining.indexOf(others[others.length - 1]) + 1 :
+        this.privateIds.slice(0, anchorIndex).filter((id: number) => !ids.includes(id)).length;
+      const ordered = params.target !== undefined ? ids : this.privateIds.filter((id: number) => ids.includes(id));
+      remaining.splice(at, 0, ...ordered);
+      for (const id of ids) {
+        const page = this.privatePages.get(id)!;
+        page.group = group;
+        page.groupName = joining ? member?.groupName : undefined;
+        page.groupColor = joining ? member?.groupColor ?? params.color : undefined;
+      }
+      this.getUIContext().animateTo({curve: settingsPageSpring}, () => { this.privateIds = remaining; });
+      if (group && !params.group) { this.createdGroup(group, true); }
+    }
+    this.refreshPrivateTabs();
+  }
+
+  private createdGroup(group: string, priv: boolean): void {
+    const tab = this.groupModel(priv).find((item: PhoneTab) => item.group === group);
+    if (tab) { this.promptGroup('create', tab, priv); }
+  }
+
+  private confirmationKey(action: string): string {
+    if (action === 'delete') { return 'skipGroupDelete'; }
+    if (action === 'ungroup') { return 'skipGroupUngroup'; }
+    if (action === 'close') { return 'skipGroupTabClose'; }
+    if (action === 'remove') { return 'skipGroupTabRemove'; }
+    return '';
+  }
+
+  private promptGroup(action: string, tab: PhoneTab, priv: boolean, move?: GroupParams): void {
+    if (!tab.group || tab.groupShared || this.lockCoversTabs() || this.groupPrompt ||
+        priv !== (this.tabSheet ? this.hubPrivate : this.privateMode)) { return; }
+    const ids = this.groupModel(priv).filter((t: PhoneTab) => t.group === tab.group).map((t: PhoneTab) => t.id);
+    if (!ids.length || !ids.includes(tab.id)) { return; }
+    const hint = action === 'create' && !priv && this.groupHintCount < 3;
+    const prompt: GroupPrompt = { action, group: tab.group, ids, name: tab.groupName || '',
+      color: tab.groupColor ?? 0, priv, hint, move };
+    const key = this.confirmationKey(action);
+    if (key && (priv || this.preferenceEnabled(key))) {
+      this.applyGroupAction(prompt, prompt.name, prompt.color);
+      return;
+    }
+    if (hint) { this.groupHintCount++; }
+    this.groupPrompt = prompt;
+  }
+
+  private finishGroupAction(accepted: boolean, name: string, color: number, stopShowing: boolean): void {
+    const prompt = this.groupPrompt;
+    this.groupPrompt = undefined;
+    if (!prompt || this.lockCoversTabs() || prompt.priv !== (this.tabSheet ? this.hubPrivate : this.privateMode)) { return; }
+    const key = this.confirmationKey(prompt.action);
+    if (key && stopShowing && !prompt.priv) { this.writePhoneSwitch(key, true); }
+    if (accepted) { this.applyGroupAction(prompt, name, color); }
+  }
+
+  private applyGroupAction(prompt: GroupPrompt, name: string, color: number): void {
+    if (prompt.saved) {
+      if (prompt.action === 'delete' && !prompt.priv) { this.deleteSavedGroup(prompt.saved); }
+      return;
+    }
+    const members = this.groupModel(prompt.priv).filter((t: PhoneTab) => t.group === prompt.group);
+    if (!members.length || members.some((t: PhoneTab) => !!t.groupShared)) { return; }
+    if (prompt.move) {
+      if (prompt.action === 'remove' && members.length === 1 && members[0].id === prompt.ids[0]) {
+        this.placeToolbarTab({ ids: prompt.ids, priv: prompt.priv, sourceGroup: prompt.group,
+          fromGroupDialog: prompt.move.fromGroupDialog }, prompt.move.group, true);
+      }
+      return;
+    }
+    const params: GroupParams = { group: prompt.group };
+    let command = 'nameGroup';
+    if (this.confirmationKey(prompt.action)) {
+      // The sync service may have changed membership while confirmation was open.
+      if (members.length !== prompt.ids.length || members.some((t: PhoneTab) => !prompt.ids.includes(t.id))) { return; }
+      if (!prompt.priv && this.closureTabs?.size) { this.commitMemberClosures(prompt.ids); }
+      params.ids = prompt.ids;
+      command = prompt.action === 'delete' || prompt.action === 'close' ? 'deleteGroup' : 'ungroupAll';
+    } else {
+      if (prompt.action !== 'color' && name !== prompt.name) { params.title = name; }
+      if (color !== prompt.color) { params.color = color; }
+      if (params.title === undefined && params.color === undefined) { return; }
+    }
+    if (prompt.priv) {
+      if (command === 'deleteGroup') { this.closePrivatePage(prompt.ids[0]); }
+      else { this.privateCommand(command, JSON.stringify(params)); }
+    } else { this.send(command, JSON.stringify(params)); }
+  }
+
+  private lastMemberAction(action: string, id: number, priv: boolean): boolean {
+    const model = this.groupModel(priv);
+    const tab = model.find((t: PhoneTab) => t.id === id);
+    if (!tab?.group || tab.groupShared || model.some((t: PhoneTab) => t.id !== id && t.group === tab.group)) {
+      return false;
+    }
+    this.promptGroup(action === 'close' ? 'close' : 'remove', tab, priv);
+    return true;
+  }
+
+  private finishMemberSelection(): void {
+    this.selectingMembers = false;
+    this.chosenTabs = [];
+  }
+
+  private selectedWebMembers(): PhoneTab[] {
+    return this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId && this.chosenTabs.includes(tab.id) &&
+      /^https?:\/\/[^/@?#]+(?:[/?#]|$)/i.test(tab.url));
+  }
+
+  private useSelectedPages(action: string, pages: PhoneTab[], inGroup: boolean): void {
+    if (!pages.length) { return; }
+    if (action === 'share') {
+      if (pages.length === 1) { this.showSystemShare(pages[0].url, pages[0].title); }
+      else { this.shareSelection(pages.map((tab: PhoneTab, i: number) => (i + 1) + '. ' + tab.url).join('\n')); }
+      return;
+    }
+    const params: PhoneBookmarkCommand = { tab: this.activeId };
+    if (pages.length === 1) {
+      if (this.hubPrivate) { params.privateUrl = pages[0].url; params.title = pages[0].title; }
+      else { params.tile = pages[0].id; }
+    } else {
+      params.title = '新建文件夹 - ' + new Date().toLocaleString();
+      params.selected = pages.map((tab: PhoneTab): MemberBookmark => {
+        if (this.hubPrivate) { return { privateUrl: tab.url, title: tab.title }; }
+        return { tile: tab.id, key: tab.previewKey || '' };
+      });
+    }
+    if (inGroup) { this.finishMemberSelection(); }
+    this.send('bookmark', JSON.stringify(params));
+  }
+
+  private selectedMembers(action: string): void {
+    if (!this.groupId || !this.selectingMembers || this.lockCoversTabs()) { return; }
+    const members = this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId);
+    if (!members.length || members.some((tab: PhoneTab) => !!tab.groupShared)) { return; }
+    const ids = members.filter((tab: PhoneTab) => this.chosenTabs.includes(tab.id)).map((tab: PhoneTab) => tab.id);
+    if (action === 'toggleAll') {
+      this.chosenTabs = ids.length === members.length ? [] : members.map((tab: PhoneTab) => tab.id);
+      return;
+    }
+    if (action === 'share' || action === 'bookmark') {
+      this.useSelectedPages(action, this.selectedWebMembers(), true);
+      return;
+    }
+    if (action !== 'close' && action !== 'ungroup') { return; }
+    this.finishMemberSelection();
+    if (!ids.length) { return; }
+    if (ids.length === members.length) {
+      this.promptGroup(action === 'close' ? 'close' : 'ungroup', members[0], this.hubPrivate);
+    } else { this.hubCommand({command:action, ids}); }
+  }
+
+  private beginGroupName(): void {
+    const member = this.hubTabs().find((tab: PhoneTab) => tab.group === this.groupId);
+    if (!member?.group || member.groupShared || this.lockCoversTabs()) { return; }
+    this.editingGroupPrivate = this.hubPrivate;
+    this.editingGroup = { group: member.group };
+    this.groupNameInput.setTextSelection(0, (member.groupName || '').length);
+  }
+
+  private commitGroupName(): void {
+    const draft = this.editingGroup;
+    this.editingGroup = undefined;
+    if (!draft?.group || draft.title === undefined || this.lockCoversTabs() ||
+        this.editingGroupPrivate !== this.hubPrivate) { return; }
+    const members = this.hubTabs().filter((tab: PhoneTab) => tab.group === draft.group);
+    if (!members.length || members[0].groupShared) { return; }
+    const text = draft.title.trim();
+    draft.title = text === members.length + ' 个标签页' ? '' : text;
+    if (draft.title === (members[0].groupName || '')) { return; }
+    if (this.hubPrivate) { this.privateCommand('nameGroup', JSON.stringify(draft)); }
+    else { this.send('nameGroup', JSON.stringify(draft)); }
+  }
+
+  private newGroupMember(): void {
+    const member = this.hubTabs().find((tab: PhoneTab) => tab.group === this.groupId);
+    if (!member?.group || member.groupShared || this.lockCoversTabs()) { return; }
+    this.commitGroupName();
+    this.hideVisibleKeyboard();
+    this.hubCommand({ command: 'newInGroup', group: member.group });
+  }
+
+  private openGroupToolbar(): void {
+    const tab = this.hubTabs().find((item: PhoneTab) => item.group === this.groupId);
+    if (!tab || this.lockCoversTabs()) { return; }
+    this.commitGroupName();
+    this.hideVisibleKeyboard();
+    this.groupToolbarMenu = true;
+    this.tileRect = { x: this.windowWidth * 0.97 - 48, y: this.windowHeight * 0.06,
+      width: 48, height: 56 };
+    this.tileMenu = tab;
+  }
+
+  private openTileMenu(tab: PhoneTab): void {
+    if (!this.tabSheet || this.tileMenu || this.selectingMembers || this.choosingTabs || this.menuOpen || this.inactiveScene || this.lockCoversTabs()) { return; }
+    const bounds = this.thumbnailBounds(tab.id);
+    if (!bounds) { return; }
+    const heading = 40;
+    this.groupToolbarMenu = false;
+    this.tileRect = { x: bounds.x, y: bounds.y - heading, width: bounds.width, height: bounds.height + heading };
+    this.tileBookmarked = false;
+    this.tileCanSend = false;
+    this.tileMenu = tab;
+    this.sendTileCommand('tileOptions', tab);
+  }
+
+  private tileAction(action: string): void {
+    const requested = this.tileMenu;
+    const toolbar = this.groupToolbarMenu;
+    this.groupToolbarMenu = false;
+    this.tileMenu = undefined;
+    if (!requested || action === 'dismiss' || !this.tabSheet || this.lockCoversTabs()) { return; }
+    const tab = this.hubTabs().find((item: PhoneTab) => item.id === requested.id);
+    if (!tab || tab.url !== requested.url || tab.previewKey !== requested.previewKey || tab.group !== requested.group) { return; }
+    if (toolbar && this.selectingMembers) {
+      if (tab.group === this.groupId) { this.selectedMembers(action); }
+      return;
+    }
+    const grouped = toolbar || (!!tab.group && !this.groupId && !this.tabQuery.trim());
+    const ids = grouped ? this.hubTabs().filter((item: PhoneTab) => item.group === tab.group)
+      .map((item: PhoneTab) => item.id) : [tab.id];
+    if (toolbar && action === 'rename' && this.groupId === tab.group && !tab.groupShared) {
+      this.getUIContext().getFocusController().requestFocus('phoneGroupName');
+    } else if (action === 'group' && !tab.pinned && !tab.groupShared) {
+      if (tab.group && (tab.group === this.groupId || !!this.tabQuery.trim())) {
+        const request: GroupSelection = { fromGroupDialog: true, ids: [tab.id], priv: this.hubPrivate, sourceGroup: tab.group };
+        if (this.hubTabs().some((other: PhoneTab) => !!other.group && other.group !== tab.group && !other.groupShared)) {
+          this.groupPicker = request;
+        } else { this.placeToolbarTab(request); }
+      } else if (!tab.group) { this.hubCommand({ command: 'groupTabs', ids }); }
+    }
+    else if (grouped && ['rename', 'color', 'ungroup', 'delete'].includes(action)) {
+      this.promptGroup(action, tab, this.hubPrivate);
+    } else if (action === 'close' || action === 'ungroup') {
+      this.hubCommand({ command: action, ids, wholeGroup: grouped });
+    } else if (action === 'selectGroup') {
+      this.chosenTabs = [];
+      this.selectingMembers = true;
+    } else if (action === 'select') {
+      if (this.groupId && tab.group === this.groupId) {
+        this.selectingMembers = true;
+        this.chosenTabs = [tab.id];
+      } else {
+        this.chooseTabs();
+        const card = tab.group ? this.hubTabs().find((item: PhoneTab) => item.group === tab.group) : tab;
+        this.chosenTabs = [card?.id ?? tab.id];
+      }
+    } else if (action === 'share') { this.showSystemShare(tab.url, tab.title); }
+    else if (action === 'bookmark') {
+      const params: PhoneBookmarkCommand = { tab: this.activeId };
+      if (this.hubPrivate) { params.privateUrl = tab.url; params.title = tab.title; }
+      else { params.tile = tab.id; }
+      this.send('bookmark', JSON.stringify(params));
+    } else if (action === 'pin' || action === 'mute') {
+      this.sendTileCommand(action === 'pin' ? 'tilePin' : 'tileMute', tab);
+    } else if (action === 'send' && !this.hubPrivate) {
+      this.tileDevices = [];
+      this.targetTab = tab;
+      this.sendTileCommand('tileDevices', tab);
+    }
+  }
+
+  @Builder
+  tileDevicePicker() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column().width('100%').height('100%').backgroundColor('#66000000').onClick(() => { this.targetTab = undefined; })
+      Column() {
+        Text('发送到您的设备').width('100%').fontSize(20).fontColor(this.colors.ink).padding(20)
+        if (!this.tileDevices.length) {
+          Text('没有可用的设备').fontSize(16).fontColor(this.colors.subtle).padding(20)
+        }
+        Scroll() {
+          Column() {
+            ForEach(this.tileDevices, (device: TileDevice) => {
+              Column({ space: 4 }) {
+                Text(device.name).width('100%').fontSize(16).fontColor(this.colors.ink)
+                Text(device.active).width('100%').fontSize(14).fontColor(this.colors.subtle)
+              }.width('100%').padding({ left: 20, right: 20, top: 10, bottom: 10 }).onClick(() => {
+                if (this.targetTab) { this.sendTileCommand('tileSend', this.targetTab, device.id); }
+                this.targetTab = undefined;
+              })
+            }, (device: TileDevice) => device.id)
+          }.width('100%')
+        }.constraintSize({ maxHeight: this.windowHeight * 0.5 })
+      }.width('100%').constraintSize({ maxWidth: 480 }).padding({ bottom: this.bottomInset + 12 })
+        .borderRadius({ topLeft: 24, topRight: 24 }).backgroundColor(this.colors.menu)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  inactiveEntry() {
+    Row({ space: 12 }) {
+      Image($r('app.media.phone_inactive_tabs')).width(24).height(24).fillColor(this.colors.ink)
+      Column({ space: 2 }) {
+        Text(this.inactiveCount() + ' 个闲置标签页').width('100%').fontSize(16).fontColor(this.colors.ink)
+        Text('未使用或重复的标签页和标签页分组').width('100%').fontSize(12).fontColor(this.colors.subtle)
+      }.layoutWeight(1)
+      Image($r('app.media.phone_theme_chevron')).width(24).height(24).fillColor(this.colors.ink)
+    }.padding({ top: 12, bottom: 12, left: 16, right: 12 }).borderRadius(16).backgroundColor(this.colors.hubSwitch)
+      .margin({ left: 16, right: 16, bottom: 8 }).onClick(() => { this.inactiveScene = 'list'; })
+  }
+
+  @State private draggedTileId: number = -1;
+  private dragFrame?: TabBounds;
+  private dragScroll: number = 0;
+  private dragColumns: number = 0;
+  private dragSnapshot: PhoneTab[] = [];
+  private dragOrigin: number = -1;
+  @State private reorderTileIndex: number = -1;
+  @State private hoveredTileId: number = -1;
   private dragPrivate: boolean = false;
   private dragGroup: string = '';
+  private tileTouchId: number = -1;
+  private tileStartX: number = 0;
+  private tileStartY: number = 0;
+  private tileHoldTimer: number = -1;
+  private tileMoved: boolean = false;
+  private tileBlockClick: number = -1;
+  @State private heldTileId: number = -1;
 
   private dragTiles(): PhoneTab[] {
     return this.groupId ? this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId) : this.shownTabs();
   }
 
-  @Builder
-  tileDragPreview(tab: PhoneTab) {
-    Row({space:10}) {
-      this.icon(() => tab.group && !this.groupId ? $r('app.media.phone_hub_groups') :
-        this.hubPrivate ? $r('app.media.phone_menu_incognito') : $r('app.media.phone_tabs'), 20)
-      Text((tab.group && !this.groupId ? tab.groupName : tab.title) || '标签页')
-        .fontSize(15).fontColor(this.colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-    }.constraintSize({maxWidth:220}).height(54).padding({left:14,right:14})
-      .backgroundColor(this.colors.card).borderRadius(18).shadow(ShadowStyle.OUTER_DEFAULT_SM)
+  private tileSceneMatches(): boolean {
+    return this.tabSheet && !this.selectingMembers && this.hubPrivate === this.dragPrivate && this.groupId === this.dragGroup &&
+      !this.tabQuery && !this.choosingTabs && (!this.groupsPane || !!this.groupId);
   }
 
-  private startTileDrag(index: number): CustomBuilder {
-    const tile = this.dragTiles()[index];
-    this.draggedTileId = -1;
-    if (!tile || this.tabQuery || this.choosingTabs) { return; }
+  private liftTile(id: number): void {
+    if (this.heldTileId === id) { return; }
+    this.tileBlockClick = id;
     phoneHaptic();
-    this.draggedTileId = tile.id;
-    this.dragPrivate = this.hubPrivate;
-    this.dragGroup = this.groupId;
-    return this.tileDragPreview(tile);
+    this.getUIContext().animateTo({curve:settingsPageSpring}, () => { this.heldTileId = id; });
   }
 
-  private dropTile(index: number, insertAt: number, accepted: boolean): void {
+  private cancelTileTouch(): void {
+    clearTimeout(this.tileHoldTimer);
+    this.tileTouchId = -1;
+    this.draggedTileId = -1;
+    this.dragFrame = undefined;
+    this.dragOrigin = -1;
+    this.reorderTileIndex = -1;
+    this.removingMember = false;
+    this.dragSnapshot = [];
+    if (this.heldTileId >= 0 || this.hoveredTileId >= 0) {
+      this.getUIContext().animateTo({curve:settingsPageSpring}, () => {
+        this.heldTileId = -1;
+        this.hoveredTileId = -1;
+      });
+    }
+  }
+
+  // Once ArkUI owns the drag, movement can arrive via onItemDragMove
+  // instead of the original GridItem. Both report window coordinates in vp.
+  private trackTileMovement(x: number, y: number): void {
+    if (this.tileTouchId < 0 || this.tileMoved) { return; }
+    const dx = x - this.tileStartX;
+    const dy = y - this.tileStartY;
+    // Cancel early on a normal pan. Once selected, use Android's
+    // long_press_cancel_threshold even when the card moves back later.
+    const slop = this.heldTileId === this.tileTouchId ? 20 : 10;
+    if (dx * dx + dy * dy > slop * slop) {
+      clearTimeout(this.tileHoldTimer);
+      this.tileMoved = true;
+      if (this.tileMenu?.id === this.tileTouchId) { this.tileMenu = undefined; }
+    }
+  }
+
+  // ArkUI Grid owns the native drag recognizer. Attaching another long press
+  // to a GridItem prevents its parent from starting the reorder. Observe the
+  // same contact instead, as in TabGridItemLongPressOrchestrator.
+  private tileTouch(tab: PhoneTab, e: TouchEvent): void {
+    if (e.type === TouchType.Cancel || e.touches.length > 1) {
+      this.cancelTileTouch();
+      return;
+    }
+    if (e.type === TouchType.Down && e.touches.length) {
+      this.cancelTileTouch();
+      this.tileBlockClick = -1;
+      this.dragPrivate = this.hubPrivate;
+      this.dragGroup = this.groupId;
+      if (!this.tileSceneMatches()) { return; }
+      this.tileTouchId = tab.id;
+      this.tileMoved = false;
+      this.tileStartX = e.touches[0].windowX;
+      this.tileStartY = e.touches[0].windowY;
+      this.tileHoldTimer = setTimeout(() => {
+        if (this.tileTouchId === tab.id && this.tileSceneMatches() && !this.tileMoved) {
+          this.liftTile(tab.id);
+        }
+      }, 400);
+      return;
+    }
+    if (this.tileTouchId !== tab.id) { return; }
+    if (e.type === TouchType.Move && e.touches.length) {
+      this.trackTileMovement(e.touches[0].windowX, e.touches[0].windowY);
+    } else if (e.type === TouchType.Up && this.draggedTileId < 0) {
+      const menu = !this.tileMoved && this.heldTileId === tab.id && this.tileSceneMatches();
+      this.cancelTileTouch();
+      if (menu) { this.openTileMenu(tab); }
+    }
+  }
+
+  @Builder
+  tileDragPreview(tab: PhoneTab, width: number, offsetX: number, offsetY: number) {
+    // ArkUI centres the snapshot on the pointer. Pad the opposite side so
+    // the lifted card keeps its original position relative to the finger.
+    Stack() {
+      Stack() {
+        if (tab.group && !this.groupId) { this.groupCard(tab) } else { this.tabCardContent(tab) }
+      }.width(width).scale({x:0.8, y:0.8})
+    }.width(width + 2 * Math.abs(offsetX))
+      .padding({ left: Math.max(0, 2 * offsetX), right: Math.max(0, -2 * offsetX),
+        top: Math.max(0, 2 * offsetY), bottom: Math.max(0, -2 * offsetY) }).hitTestBehavior(HitTestMode.None)
+  }
+
+  private startTileDrag(index: number, event?: ItemDragInfo): CustomBuilder {
+    const tiles = this.dragTiles();
+    const tile = tiles[index];
+    if (!tile || tile.id !== this.tileTouchId || !this.tileSceneMatches()) { return; }
+    let width = 0;
+    let offsetX = 0;
+    let offsetY = 0;
+    try {
+      const rect = (this.groupId ? this.groupTabsScroller : this.hubScroller).getItemRect(index);
+      width = rect.width;
+      if (!this.groupId && rect.height > 0) {
+        const ui = this.getUIContext();
+        const grid = ui.getComponentUtils().getRectangleById('phoneTabGrid');
+        const x = event?.x ?? this.tileStartX;
+        const y = event?.y ?? this.tileStartY;
+        offsetX = ui.px2vp(grid.windowOffset.x) + rect.x + width / 2 - x;
+        offsetY = ui.px2vp(grid.windowOffset.y) + rect.y + rect.height / 2 - y;
+        this.dragScroll = this.hubScroller.currentOffset()?.yOffset ?? 0;
+        this.dragColumns = tabColumns(this.largeScreen, this.windowWidth).split(' ').length;
+        this.dragFrame = { x, y, width, height: rect.height };
+        this.dragSnapshot = tiles;
+        this.dragOrigin = index;
+        this.reorderTileIndex = index;
+      }
+    } catch (_) {
+      // A concurrent close can detach the grid before ArkUI starts the drag.
+      this.cancelTileTouch();
+      return;
+    }
+    if (width <= 0) { this.cancelTileTouch(); return; }
+    clearTimeout(this.tileHoldTimer);
+    this.liftTile(tile.id);
+    this.draggedTileId = tile.id;
+    // Like TabGridItemLongPressOrchestrator, keep tracking displacement
+    // after the menu opens. A drag beyond the slop dismisses it again.
+    this.tileHoldTimer = setTimeout(() => {
+      if (this.draggedTileId === tile.id && !this.tileMoved && this.tileSceneMatches() && !this.tileMenu) {
+        this.openTileMenu(tile);
+      }
+    }, 500);
+    return this.tileDragPreview(tile, width, offsetX, offsetY);
+  }
+
+  // Keep Grid's indices stable for the native drag recognizer. Animate only
+  // the card contents into the vacant slot, including across row boundaries.
+  private tileShift(tab: PhoneTab): TranslateOptions {
+    const to = this.reorderTileIndex;
+    const from = this.dragOrigin;
+    const frame = this.dragFrame;
+    if (!frame || to < 0 || from === to) { return { x: 0, y: 0 }; }
+    const i = this.dragSnapshot.findIndex((item: PhoneTab) => item.id === tab.id);
+    const slot = i > from && i <= to ? i - 1 : i < from && i >= to ? i + 1 : i;
+    const columns = tabColumns(this.largeScreen, this.windowWidth).split(' ').length;
+    return { x: (slot % columns - i % columns) * (frame.width + 16),
+      y: (Math.floor(slot / columns) - Math.floor(i / columns)) * (frame.height + 16) };
+  }
+
+  // ItemTouchHelper2.moveIfNecessary / chooseDropTarget and
+  // TabListRecyclerView.isOverlap. All geometry uses the *layout* bounds.
+  // The 0.8 lift animation never changes the collision rectangle.
+  private hoverTile(e?: ItemDragInfo): void {
+    if (e) { this.trackTileMovement(e.x, e.y); }
+    const frame = this.dragFrame;
+    const from = this.dragOrigin;
+    const current = this.reorderTileIndex;
+    let to = current;
+    let hover = -1;
+    if (e && frame && this.tileMoved && this.tileSceneMatches() && this.dragSnapshot[from]) {
+      const columns = tabColumns(this.largeScreen, this.windowWidth).split(' ').length;
+      if (columns !== this.dragColumns) { this.cancelTileTouch(); return; }
+      // Express every rectangle relative to the original grid slot. Account
+      // for auto-scroll even if the source GridItem has scrolled off screen.
+      const stepX = frame.width + 16;
+      const stepY = frame.height + 16;
+      const col = from % columns;
+      const row = Math.floor(from / columns);
+      const x = e.x - frame.x;
+      const y = e.y - frame.y + (this.hubScroller.currentOffset()?.yOffset ?? 0) - this.dragScroll;
+      const slotX = (current % columns - col) * stepX;
+      const slotY = (Math.floor(current / columns) - row) * stepY;
+      const dx = x - slotX;
+      const dy = y - slotY;
+      const canMove = Math.abs(dx) >= frame.width / 2 || Math.abs(dy) >= frame.height / 2;
+      const source = this.dragSnapshot[from];
+      let best = 0;
+      let nearest = Number.MAX_VALUE;
+      // Uniform cells mean at most four neighbours intersect the dragged
+      // rectangle. Include both sides of a gutter, not just the pointer cell.
+      const left = col + Math.floor(x / stepX);
+      const top = row + Math.floor(y / stepY);
+      for (let r = Math.max(0, top); r <= top + 1; r++) {
+        for (let c = Math.max(0, left); c <= left + 1 && c < columns; c++) {
+          const slot = r * columns + c;
+          if (slot === current || slot >= this.dragSnapshot.length) { continue; }
+          const occupant = slot >= from && slot < current ? slot + 1 : slot <= from && slot > current ? slot - 1 : slot;
+          const target = this.dragSnapshot[occupant];
+          if (!target || !!target.pinned !== !!source.pinned) { continue; }
+          const tx = (c - col) * stepX;
+          const ty = (r - row) * stepY;
+          const overlapX = frame.width - Math.abs(x - tx);
+          const overlapY = frame.height - Math.abs(y - ty);
+          if (overlapX < 0 || overlapY < 0) { continue; }
+          // Rank crossed edges in the direction of travel, then prefer
+          // the closest centre (Android's findSwapTargets order).
+          if (canMove) {
+            const across = dx > 0 && tx > slotX ? x - tx : dx < 0 && tx < slotX ? tx - x : 0;
+            const down = dy > 0 && ty > slotY ? y - ty : dy < 0 && ty < slotY ? ty - y : 0;
+            const score = Math.max(across, down);
+            const distance = (x - tx) * (x - tx) + (y - ty) * (y - ty);
+            if (score > 0 && (score > best || (score === best && distance <= nearest))) {
+              best = score;
+              nearest = distance;
+              to = slot;
+            }
+          }
+          if (!source.group && !source.pinned && !target.groupShared &&
+              overlapX * overlapY > frame.width * frame.height * 0.5) {
+            hover = target.id;
+          }
+        }
+      }
+    }
+    // onMove cancels the previous hover. An empty area keeps the vacancy.
+    if (to !== current) { hover = -1; }
+    if (this.hoveredTileId !== hover || current !== to) {
+      this.getUIContext().animateTo({curve:settingsPageSpring}, () => {
+        this.hoveredTileId = hover;
+        this.reorderTileIndex = to;
+      });
+    }
+  }
+
+  private dropTile(index: number, insertAt: number, accepted: boolean, e?: ItemDragInfo): void {
+    // ACTION_UP commits the visible hover or vacancy. Never reinterpret
+    // the release coordinate as a new merge after the last drag frame.
     const tiles = this.dragTiles();
     const from = tiles[index];
-    const target = tiles[Math.min(insertAt, tiles.length - 1)];
+    if (e && this.dragFrame) {
+      if (index !== this.dragOrigin || this.dragSnapshot.length !== tiles.length ||
+          this.dragSnapshot.some((item: PhoneTab, i: number) => item.id !== tiles[i].id ||
+            item.group !== tiles[i].group || !!item.pinned !== !!tiles[i].pinned)) {
+        this.cancelTileTouch();
+        return;
+      }
+      insertAt = this.reorderTileIndex;
+    }
+    const target = this.groupId ? tiles[Math.min(insertAt, tiles.length - 1)] : tiles[insertAt];
     const id = this.draggedTileId;
-    this.draggedTileId = -1;
-    if (!accepted || !from || !target || from.id !== id || from.id === target.id ||
-        this.hubPrivate !== this.dragPrivate || this.groupId !== this.dragGroup || this.tabQuery || this.choosingTabs) { return; }
+    const mergeIndex = this.dragSnapshot.findIndex((item: PhoneTab) => item.id === this.hoveredTileId);
+    const candidate = this.dragSnapshot[mergeIndex];
+    this.cancelTileTouch();
+    if (!accepted || !from || from.id !== id || !this.tileSceneMatches()) { return; }
+    if (candidate) {
+      const current = tiles[mergeIndex];
+      if (current && current.id === candidate.id && current.group === candidate.group && current.id !== id &&
+          !current.pinned && !from.group && !from.pinned && !this.groupId) {
+        this.mergeHubTabs(from, current);
+      }
+      return;
+    }
+    if (!target) { return; }
+    if (from.id === target.id) {
+      if (!this.tileMoved) { this.openTileMenu(from); }
+      return;
+    }
+    if (!!from.pinned !== !!target.pinned) { return; }
     this.moveTab(from, target, !!this.groupId, this.hubPrivate, index < insertAt);
   }
 
@@ -5674,7 +7321,7 @@ struct PhoneBrowser {
     const anchor = destination[after ? destination.length - 1 : 0];
     if (!anchor || !remaining.includes(anchor.id)) { return; }
     remaining.splice(remaining.indexOf(anchor.id) + (after ? 1 : 0), 0, ...moving.map((t: PhoneTab) => t.id));
-    this.privateIds = remaining;
+    this.getUIContext().animateTo({curve:settingsPageSpring}, () => { this.privateIds = remaining; });
     this.refreshPrivateTabs();
   }
 
@@ -5700,6 +7347,8 @@ struct PhoneBrowser {
       this.hubPrivate = incognito;
     }
     this.groupId = '';
+    this.hubSearchRun++;
+    this.hubSearchOpen = false;
     this.tabQuery = '';
     this.chosenTabs = [];
     this.choosingTabs = false;
@@ -5712,6 +7361,7 @@ struct PhoneBrowser {
       this.stopEditing();
       if (this.finding) { this.endFind(); }
     }
+    if (this.lastMemberAction('close', id, this.privateMode)) { return; }
     if (this.privateMode) { this.closePrivatePage(id); }
     else { this.send('stagePhoneClose', JSON.stringify([id])); }
   }
@@ -5719,25 +7369,46 @@ struct PhoneBrowser {
   private hubCommand(intent: HubIntent): void {
     const ids = intent.ids || [];
     const priv = this.hubPrivate;
+    if ((intent.command === 'close' || intent.command === 'ungroup') && !intent.wholeGroup &&
+        ids.length === 1 && this.lastMemberAction(intent.command, ids[0], priv)) { return; }
     const opens = ['select', 'newGroup', 'newInGroup'].includes(intent.command);
+    if (opens && this.hubFlying && !this.tabSheet) { return; }
+    // HubLayout.selectTabAndHideHubLayout selects before starting the exit
+    // animation. Queue the async selection before measuring the tile and
+    // updating the window. Finish any old-tab commands first when needed.
+    const selectEarly = intent.command === 'select' && !priv && !this.privateMode &&
+      !this.finding && !this.editing;
+    if (selectEarly) { this.send('select', String(ids[0])); }
     if (opens) {
-      if (intent.command === 'select') { this.expandTab(ids[0]); }
+      if (this.groupFromPage) { this.resetTabMotion(); }
+      else if (intent.command === 'select') { this.expandTab(ids[0]); }
       else if (this.largeScreen) { this.animateTab(false); }
       else { this.resetTabMotion(); }
-      this.changeModel(priv, 'page');
+      this.changeModel(priv, 'page', false, intent.command === 'select');
       this.tabSheet = false;
       this.groupId = '';
     }
     const dispatch = (command: string, value: string): void => {
       if (priv) { this.privateCommand(command, value); } else { this.send(command, value); }
     };
-    if (intent.command === 'select') { dispatch('select', String(ids[0])); }
+    if (intent.command === 'select') {
+      if (!selectEarly) { dispatch('select', String(ids[0])); }
+    }
     else if (intent.command === 'close' && !priv) {
-      if (ids.length) { this.send('stagePhoneClose', JSON.stringify(ids)); }
+      if (ids.length) {
+        if (this.closureTabs?.size && intent.wholeGroup) { this.commitMemberClosures(ids); }
+        this.send('stagePhoneClose', JSON.stringify(ids));
+      }
     } else if (intent.command === 'close' || intent.command === 'ungroup') {
-      ids.forEach((id: number) => dispatch(intent.command, String(id)));
-    } else if (intent.command === 'groupTabs') { dispatch('groupTabs', JSON.stringify(ids)); }
-    else if (intent.command === 'newGroup') { dispatch('newGroup', ''); }
+      const update = (): void => { ids.forEach((id: number) => dispatch(intent.command, String(id))); };
+      if (priv && intent.command === 'close' && ids.length < this.hubTabs().length) {
+        this.getUIContext().animateTo({ curve: settingsPageSpring }, update);
+      } else { update(); }
+    } else if (intent.command === 'groupTabs') { this.chooseGroup(ids, priv); }
+    else if (intent.command === 'newGroup') {
+      const params: GroupParams = { color: this.nextGroupColor(priv) };
+      dispatch('newGroup', JSON.stringify(params));
+    }
     else {
       const params: GroupParams = { group: intent.group || '', title: intent.title };
       dispatch(intent.command, JSON.stringify(params));
@@ -5748,127 +7419,290 @@ struct PhoneBrowser {
     const query = this.tabQuery.trim().toLowerCase();
     const visible = this.hubTabs().filter((tab: PhoneTab) =>
       (tab.title + ' ' + tab.url + ' ' + (tab.groupName || '')).toLowerCase().includes(query));
-    if (this.choosingTabs) { return visible.filter((tab: PhoneTab) => !tab.group); }
     if (query) { return visible; }
     return visible.filter((tab: PhoneTab, index: number) => !tab.group ||
       visible.findIndex((other: PhoneTab) => other.group === tab.group) === index);
   }
 
-  private groupCommand(action: string, title?: string): void {
-    this.hubCommand({ command: action, group: this.groupId, title });
+  // TabCardThemeUtil.getTabThumbnailAspectRatio uses the available page
+  // bounds in landscape. All hub cards share the same preview geometry.
+  private hubThumbnailRatio(): number {
+    if (!this.landscape || this.windowWidth <= 0) { return 0.85; }
+    const height = this.windowHeight - this.toolbarTop() - this.bottomInset - (this.toolbarAtBottom() ? 0 : 56);
+    return height > 0 ? this.windowWidth / height : 0.85;
+  }
+
+  private groupTileSelected(tab: PhoneTab): boolean {
+    const active = this.hubActive();
+    return this.hubTabs().some((item: PhoneTab) => item.id === active && item.group === tab.group);
   }
 
   @Builder
+  groupThumbnail(child: PhoneTab) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (!this.hubPrivate && this.cardPreview(child)) {
+        PhoneGridThumbnail(this.cardPreview(child)!.source, this.cardPreview(child)!.aspect, this.hubThumbnailRatio(), false)
+      }
+      Stack() {
+        if (this.isStart(child.url)) {
+          Image(this.hubPrivate ? $r('app.media.phone_menu_incognito') : $r('app.media.phone_chromium'))
+            .width(16).height(16).objectFit(ImageFit.Contain)
+        } else if (this.hubPrivate) {
+          PhoneSiteIcon({ url: child.url, diameter: 16, strip: true })
+        } else {
+          PhoneSiteIcon({ url: child.url, diameter: 16, strip: true, icons: this.icons,
+            fetch: (url: string) => { if (!this.hubPrivate) { this.send('favicon', url); } } })
+        }
+      }.width(24).height(24).borderRadius(12).backgroundColor(this.colors.field).margin({ left: 8, top: 8 })
+    }.width('100%').height('100%')
+  }
+
+  // Android MultiThumbnailCardProvider keeps all four slots. Over four
+  // members, the last slot counts every member not in the first three.
+  @Builder
   groupCard(tab: PhoneTab) {
-    Column({ space: 6 }) {
-      Text(tab.groupName || this.hubTabs().filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页')
-        .fontSize(14).maxLines(1).width('100%').padding({ left: 8 }).height(36)
-        .fontColor(this.colors.ink).textOverflow({ overflow: TextOverflow.Ellipsis })
+    this.groupCardBody(tab, this.hubTabs().filter((item: PhoneTab) => item.group === tab.group),
+      this.choosingTabs ? this.chosenTabs.includes(tab.id) : this.groupTileSelected(tab))
+  }
+
+  @Builder
+  groupCardBody(tab: PhoneTab, members: PhoneTab[], selected: boolean) {
+    Column() {
+      Row() {
+        Circle().width(18).height(18).fill(groupColorHex(tab.groupColor ?? 0, this.darkArtwork()))
+          .accessibilityLevel('no')
+        Text(tab.groupName || members.length + ' 个标签页').layoutWeight(1)
+          .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).margin({ left: 8 })
+          .textOverflow({ overflow: TextOverflow.MARQUEE }).marqueeOptions({ start: false, fadeout: true })
+          .fontColor(selected ? this.colors.onSelected : this.colors.ink)
+        if (this.choosingTabs) {
+          PhoneHubSelectionMark({ checked: this.chosenTabs.includes(tab.id) })
+        } else {
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.phone_more')).width(20).height(20)
+              .fillColor(selected ? this.colors.onSelected : this.colors.ink)
+          }.width(32).height(32).padding(0).backgroundColor(Color.Transparent)
+            .id('phoneGroupMenu' + tab.id).accessibilityText('标签页组的更多选项').onClick(() => {
+              if (this.tileBlockClick !== tab.id) { this.openTileMenu(tab); }
+            })
+        }
+      }.height(40).width('100%').padding({ left: 7, right: 4 })
       Grid() {
-        ForEach(this.hubTabs().filter((other: PhoneTab) => other.group === tab.group).slice(0, 4), (child: PhoneTab) => {
+        ForEach([0, 1, 2, 3], (i: number) => {
           GridItem() {
-            if (this.cardPreview(child)) {
-              Image(this.cardPreview(child)?.source).width('100%').height('100%').objectFit(ImageFit.Cover)
-            } else if (this.isStart(child.url)) {
-              this.icon(() => $r('app.media.phone_home'), 20)
-            } else {
-              PhoneSiteIcon({ url: child.url, diameter: 28, icons: this.icons, fetch: (url: string) => { if (!this.hubPrivate) { this.send('favicon', url); } } })
+            if (i === 3 && members.length > 4) {
+              Text('+' + (members.length - 3)).fontSize(18).fontColor(this.colors.ink)
+            } else if (i < members.length) {
+              this.groupThumbnail(members[i])
             }
           }.backgroundColor(this.colors.page).borderRadius(8).clip(true)
-        }, (child: PhoneTab) => String(child.id))
-      }.id('phoneGroupTile' + tab.group).width('100%').aspectRatio(1).columnsTemplate('1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(2).rowsGap(2)
-    }.width('100%').padding(6).borderRadius(24).backgroundColor(this.colors.field)
-      .onClick(() => { this.groupId = tab.group || ''; })
+        }, (i: number) => String(i) + ':' + (members[i]?.id ?? -1) + ':' + (members[i]?.url || '') + ':' + members.length)
+      }.id('phoneGroupTile' + tab.group).width('100%').aspectRatio(this.hubThumbnailRatio())
+        .columnsTemplate('1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(4).rowsGap(4)
+        .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 20, bottomRight: 20 })
+        .clip(true).hitTestBehavior(HitTestMode.None)
+    }.width('100%').padding({ left: 4, right: 4, bottom: 4 }).borderRadius(24)
+      .backgroundColor(selected ? this.colors.selected : this.colors.card)
+      .onClick(() => {
+        if (this.tileBlockClick !== tab.id && !this.tileMenu) {
+          if (this.choosingTabs) { this.toggleTab(tab.id); return; }
+          this.groupOrigin = this.thumbnailBounds(tab.id);
+          this.groupId = tab.group || '';
+        }
+      })
+  }
+
+  // TabGridDialogView scales the content uniformly from the card's top edge.
+  private groupTransition(): TransitionEffect {
+    const origin = this.groupOrigin;
+    if (!origin || this.windowWidth <= 0 || this.windowHeight <= 0) { return popupTransition(); }
+    const scale = Math.min(1, (origin.width + 8) / (this.windowWidth * 0.94));
+    return TransitionEffect.translate({
+      x: origin.x + origin.width / 2 - this.windowWidth / 2,
+      y: origin.y - 44 + (0.88 * this.windowHeight * scale - this.windowHeight) / 2
+    }).combine(TransitionEffect.scale({ x: scale, y: scale }))
+      .combine(TransitionEffect.OPACITY).animation({ curve: settingsPageSpring });
+  }
+
+  private memberDropTarget(event: ItemDragInfo): boolean {
+    if (!this.groupId || !this.tileMoved || !this.tileSceneMatches() || this.draggedTileId < 0) { return false; }
+    try {
+      const ui = this.getUIContext();
+      // Use the grid's bottom edge, not the moving drop bar's transition bounds.
+      const rect = ui.getComponentUtils().getRectangleById('phoneGroupGrid');
+      const left = ui.px2vp(rect.windowOffset.x);
+      const bottom = ui.px2vp(rect.windowOffset.y + rect.size.height);
+      return rect.size.height > 0 && event.x >= left && event.x <= left + ui.px2vp(rect.size.width) &&
+        event.y >= bottom - 56 && event.y <= bottom;
+    } catch (_) { return false; }
+  }
+
+  private dropMember(event: ItemDragInfo, index: number, at: number, ok: boolean): void {
+    const tab = this.dragTiles()[index];
+    if (tab && tab.id === this.draggedTileId && tab.group === this.groupId && this.tileSceneMatches() &&
+        !this.tileMoved && this.heldTileId === tab.id) {
+      this.cancelTileTouch();
+      this.openTileMenu(tab);
+      return;
+    }
+    if (ok && tab && tab.id === this.draggedTileId && tab.group === this.groupId && !tab.groupShared &&
+        this.memberDropTarget(event)) {
+      this.cancelTileTouch();
+      this.hubCommand({command:'ungroup', ids:[tab.id]});
+      return;
+    }
+    this.dropTile(index, at, ok);
   }
 
   @Builder
   groupDialog() {
     Stack() {
-      Column().width('100%').height('100%').backgroundColor('#66000000').expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]).onClick(() => { this.groupId = ''; })
-      Column() {
-        Row() {
-          PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回标签页', activate: () => { this.groupId = ''; } })
-          TextInput({ text: this.hubTabs().find((tab: PhoneTab) => tab.group === this.groupId)?.groupName || '',
-            placeholder: this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId).length + ' 个标签页' })
-            .layoutWeight(1).fontSize(18).backgroundColor(Color.Transparent)
-            .onSubmit((_key: EnterKeyType, event: SubmitEvent) => this.groupCommand('nameGroup', event.text.trim()))
-          PhoneActionButton({ source: $r('app.media.phone_add'), label: '在组内新建标签页', activate: () => {
-            this.groupCommand('newInGroup');
-            this.groupId = '';
-          } })
-        }.height(56).width('100%')
-        PhoneEdgeStretch({ scroller: this.groupTabsScroller, blocked: () => this.draggedTileId >= 0 }) {
-          Grid(this.groupTabsScroller) {
-            ForEach(this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId), (tab: PhoneTab) => {
-              GridItem() { this.card(tab) }
-            }, (tab: PhoneTab) => String(tab.id))
-          }.edgeEffect(EdgeEffect.None).columnsTemplate(tabColumns(this.largeScreen, this.windowWidth)).rowsGap(12).columnsGap(12).width('100%').layoutWeight(1).padding(12)
-          .editMode(!this.tabQuery && !this.choosingTabs).supportAnimation(true)
-          .onItemDragStart((_e: ItemDragInfo, index: number) => this.startTileDrag(index))
-          .onItemDrop((_e: ItemDragInfo, index: number, at: number, ok: boolean) => this.dropTile(index, at, ok))
-        }
-      }.width('94%').height('88%').borderRadius(20).backgroundColor(this.colors.toolbar).clip(true).transition(popupTransition())
-    }.width('100%').height('100%')
+      Column().width('100%').height('100%').backgroundColor('#66000000').expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]).onClick(() => { this.groupId = ''; }).transition(fadeSurface())
+      // An ArkUI overlay intercepts the panel even while empty, and its
+      // contents cannot be measured by getRectangleById during a drag.
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column() {
+          if (this.selectingMembers) {
+            Row() {
+              PhoneActionButton({ source: $r('app.media.phone_back'), label: '取消选择', activate: () => this.finishMemberSelection() })
+              Text(this.chosenTabs.length ? '已选择 ' + this.chosenTabs.length + ' 项' : '选择内容').layoutWeight(1).fontSize(16).fontColor(this.colors.ink)
+              PhoneActionButton({ source: $r('app.media.phone_more'), label: '更多选项',
+                activate: () => this.openGroupToolbar() }).id('phoneMemberSelectionMore')
+            }.height(56).width('100%').transition(popupTransition())
+          } else {
+            Row() {
+              PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回标签页', activate: () => { this.groupId = ''; } })
+              Button({type:ButtonType.Circle}) {
+                Circle().width(16).height(16).fill(groupColorHex(this.hubTabs().find((tab: PhoneTab) =>
+                  tab.group === this.groupId)?.groupColor ?? 0, this.darkArtwork()))
+              }.width(32).height(40).backgroundColor(Color.Transparent).padding(0).accessibilityText('修改分组颜色')
+                .onClick(() => {
+                  const member = this.hubTabs().find((tab: PhoneTab) => tab.group === this.groupId);
+                  if (member) { this.promptGroup('color', member, this.hubPrivate); }
+                })
+              TextInput({ controller: this.groupNameInput,
+                text: this.hubTabs().find((tab: PhoneTab) => tab.group === this.groupId)?.groupName || '',
+                placeholder: this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId).length + ' 个标签页' })
+                .layoutWeight(1).fontSize(18).backgroundColor(Color.Transparent)
+                .enabled(!this.hubTabs().find((tab: PhoneTab) => tab.group === this.groupId)?.groupShared)
+                .id('phoneGroupName').onFocus(() => this.beginGroupName())
+                .onChange((text: string) => { if (this.editingGroup) { this.editingGroup.title = text; } })
+                .onBlur(() => this.commitGroupName()).onSubmit(() => this.commitGroupName())
+              if (!this.hubTabs().find((tab: PhoneTab) => tab.group === this.groupId)?.groupShared) {
+                PhoneActionButton({ source: $r('app.media.phone_add'), label: '在组内新建标签页',
+                  activate: () => this.newGroupMember() }).id('phoneGroupDialogNewTab')
+              }
+              PhoneActionButton({ source: $r('app.media.phone_more'), label: '标签页组的更多选项',
+                activate: () => this.openGroupToolbar() }).id('phoneGroupDialogMore')
+            }.height(56).width('100%')
+          }
+          PhoneEdgeStretch({ scroller: this.groupTabsScroller, blocked: () => this.draggedTileId >= 0 }) {
+            Grid(this.groupTabsScroller) {
+              ForEach(this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId), (tab: PhoneTab) => {
+                GridItem() { this.card(tab, this.hubPrivate, false) }
+                  .onTouch((e: TouchEvent) => this.tileTouch(tab, e))
+                  .scale({x:this.heldTileId === tab.id ? 0.8 : 1, y:this.heldTileId === tab.id ? 0.8 : 1})
+              }, (tab: PhoneTab) => tab.id + ':' + !!tab.pinned + ':' + tab.title + ':' + tab.url)
+            }.id('phoneGroupGrid').edgeEffect(EdgeEffect.None).columnsTemplate(tabColumns(this.largeScreen, this.windowWidth))
+            .rowsGap(12).columnsGap(12).width('100%').layoutWeight(1).padding(12)
+            .editMode(!this.tabQuery && !this.choosingTabs && !this.selectingMembers).supportAnimation(true)
+            .onItemDragStart((_e: ItemDragInfo, index: number) => this.startTileDrag(index))
+            .onItemDragMove((e: ItemDragInfo) => {
+              this.trackTileMovement(e.x, e.y);
+              this.removingMember = this.memberDropTarget(e);
+            })
+            .onItemDragLeave(() => { this.removingMember = false; })
+            .onItemDrop((e: ItemDragInfo, index: number, at: number, ok: boolean) => this.dropMember(e, index, at, ok))
+            .onDisAppear(() => this.cancelTileTouch())
+          }
+        }.width('100%').height('100%')
+        this.memberDropBar()
+      }.id('phoneGroupPanel').width('94%').height('88%').borderRadius(20)
+        .backgroundColor(this.colors.toolbar).clip(true).transition(this.groupTransition())
+    }.width('100%').height('100%').transition(TransitionEffect.IDENTITY)
   }
 
   @Builder
-  card(tab: PhoneTab) {
-    PhoneSwipeDismiss({ enabledSwipe: !this.choosingTabs, dismiss: () => this.hubCommand({command:'close',ids:[tab.id]}) }) {
-      this.tabCardContent(tab)
+  memberDropBar() {
+    if (this.draggedTileId >= 0 && this.groupId &&
+        this.hubTabs().some((tab: PhoneTab) => tab.id === this.draggedTileId && !tab.groupShared && tab.group === this.groupId)) {
+      Text(this.dragTiles().length === 1 ? '移除标签页并删除分组' : '从分组中移除标签页')
+        .id('phoneRemoveFromGroup').fontSize(14).fontWeight(FontWeight.Medium)
+        .textAlign(TextAlign.Center).height(56).width('100%')
+        .fontColor(this.removingMember ? this.colors.onSelected : this.colors.ink)
+        .backgroundColor(this.removingMember ? this.colors.accent : this.colors.folderTile)
+        .animation({ curve: settingsPageSpring }).hitTestBehavior(HitTestMode.None)
+        .transition(barTransition(56))
+    }
+  }
+
+  private swipeTile(tab: PhoneTab, priv: boolean, wholeGroup: boolean): void {
+    if (!this.tabSheet || priv !== this.hubPrivate || this.choosingTabs) { return; }
+    const tabs = this.hubTabs();
+    const current = tabs.find((item: PhoneTab) => item.id === tab.id);
+    if (!current || current.pinned || current.group !== tab.group) { return; }
+    const closing = wholeGroup && current.group ?
+      tabs.filter((item: PhoneTab) => item.group === current.group) : [current];
+    if (closing.some((item: PhoneTab) => !!item.pinned)) { return; }
+    this.hubCommand({command:'close', ids:closing.map((item: PhoneTab) => item.id), wholeGroup});
+  }
+
+  @Builder
+  card(tab: PhoneTab, priv: boolean, wholeGroup: boolean) {
+    PhoneSwipeDismiss({ enabledSwipe: !this.selectingMembers && !this.choosingTabs && !tab.pinned && this.heldTileId !== tab.id,
+      dismiss: () => this.swipeTile(tab, priv, wholeGroup) }) {
+      if (wholeGroup) { this.groupCard(tab) } else { this.tabCardContent(tab) }
     }
   }
 
   @Builder
   tabCardContent(tab: PhoneTab) {
     Column() {
-      Row({ space: 7 }) {
+      Row() {
         if (this.isStart(tab.url)) {
           Image($r('app.media.phone_chromium')).width(16).height(16).objectFit(ImageFit.Contain)
         } else {
           PhoneSiteIcon({ url: tab.url, diameter: 20, icons: this.icons, fetch: (url: string) => { if (!this.hubPrivate) { this.send('favicon', url); } } })
         }
         Text(this.isStart(tab.url) ? '新标签页' : (tab.title || this.host(tab.url)))
-          .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1).fontColor(tab.id === this.hubActive() ? this.colors.onSelected : this.colors.ink)
-        if (this.choosingTabs) {
-          Checkbox().selectedColor(tab.id === this.hubActive() ? this.colors.subtle : this.colors.accent)
-            .select(this.chosenTabs.includes(tab.id)).onChange((checked: boolean) => {
-            if (checked !== this.chosenTabs.includes(tab.id)) { this.toggleTab(tab.id); }
-          })
-        } else if (this.groupId) {
-          Button({ type: ButtonType.Circle }) { this.icon(() => $r('app.media.phone_more'), 18) }
-            .width(32).height(32).padding(0).backgroundColor(Color.Transparent).accessibilityText('标签页选项')
-            .bindMenu([
-              { value: '移出标签页组', action: () => this.hubCommand({ command: 'ungroup', ids: [tab.id] }) },
-              { value: '关闭标签页', action: () => this.hubCommand({ command: 'close', ids: [tab.id] }) }
-            ])
-        } else {
-          Button({ type: ButtonType.Circle }) { Image($r('app.media.phone_close')).width(18).height(18).fillColor(tab.id === this.hubActive() ? this.colors.onSelected : this.colors.ink) }
-            .width(32).height(32).padding(0).backgroundColor(Color.Transparent)
-            .id('phoneCloseTab' + tab.id).accessibilityText('关闭标签页').onClick(() => this.hubCommand({ command: 'close', ids: [tab.id] }))
+          .fontSize(14).fontWeight(FontWeight.Medium).maxLines(1).margin({ left: 8 })
+          .textOverflow({ overflow: TextOverflow.MARQUEE }).marqueeOptions({ start: false, fadeout: true })
+          .layoutWeight(1).fontColor((this.choosingTabs || this.selectingMembers ? this.chosenTabs.includes(tab.id) : tab.id === this.hubActive()) ? this.colors.onSelected : this.colors.ink)
+        if (tab.pinned) {
+          Image($r('app.media.phone_tile_pin')).width(16).height(16).accessibilityText('已固定')
+            .fillColor((this.choosingTabs || this.selectingMembers ? this.chosenTabs.includes(tab.id) : tab.id === this.hubActive()) ? this.colors.onSelected : this.colors.ink)
         }
-      }.height(40).width('100%').padding({ left: 10, right: 4 })
+        if (this.choosingTabs || this.selectingMembers) {
+          PhoneHubSelectionMark({ checked: this.chosenTabs.includes(tab.id) })
+        } else {
+          Button({ type: ButtonType.Circle }) { Image($r('app.media.phone_close')).width(18).height(18).fillColor((this.choosingTabs || this.selectingMembers ? this.chosenTabs.includes(tab.id) : tab.id === this.hubActive()) ? this.colors.onSelected : this.colors.ink) }
+            .width(32).height(32).padding(0).backgroundColor(Color.Transparent)
+            .id('phoneCloseTab' + tab.id).accessibilityText('关闭标签页').onClick(() => {
+              if (this.tileBlockClick !== tab.id) { this.hubCommand({ command: 'close', ids: [tab.id] }); }
+            })
+        }
+      }.height(40).width('100%').padding({ left: 7, right: 4 })
       Stack() {
         if (this.hubPrivate && this.isStart(tab.url)) {
           this.icon(() => $r('app.media.phone_menu_incognito'), 40)
         } else if (!this.hubPrivate && tab.id === this.hubImageTab && this.hubImage &&
             (this.isStart(tab.url) ? '' : tab.url) === this.hubImageUrl) {
-          this.tabMotionImage()
+          PhoneGridThumbnail(this.hubImage, this.hubImageAspect, this.hubThumbnailRatio(), true)
         } else if (!this.hubPrivate && this.isStart(tab.url) && this.homePreview(tab.id)) {
-          Image(this.homePreview(tab.id)?.image).width('100%').aspectRatio(this.homePreview(tab.id)?.aspect ?? 1)
-            .constraintSize({ maxHeight: 10000 }).position({ x: 0, y: 0 }).objectFit(ImageFit.Fill).syncLoad(true)
+          PhoneGridThumbnail(this.homePreview(tab.id)!.image, this.homePreview(tab.id)!.aspect, this.hubThumbnailRatio(), true)
         } else if (this.cardPreview(tab)) {
-          this.cachedTabImage(this.cardPreview(tab)!)
+          this.gridCachedTabImage(this.cardPreview(tab)!)
         } else { this.previewPlaceholder(tab) }
-      }.id('phoneThumbnail' + tab.id).alignContent(Alignment.Top).width('100%').aspectRatio(0.85)
+      }.id('phoneThumbnail' + tab.id).alignContent(Alignment.Top).width('100%').aspectRatio(this.hubThumbnailRatio())
         .opacity(this.hubFlying && this.flightTab?.id === tab.id ? 0 : 1)
         .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 20, bottomRight: 20 }).clip(true)
         .backgroundColor(this.isStart(tab.url) ? this.colors.ntp : this.colors.page)
     }.id('phoneTabCard' + tab.id).width('100%').padding({ left: 4, right: 4, bottom: 4 }).borderRadius(24)
-      .backgroundColor(tab.id === this.hubActive() ? this.colors.selected : this.colors.card)
+      .backgroundColor((this.choosingTabs || this.selectingMembers ? this.chosenTabs.includes(tab.id) : tab.id === this.hubActive()) ? this.colors.selected : this.colors.card)
       .opacity(this.animatingBottomToolbar() && this.flightTab?.id === tab.id ? this.hubOpacity : 1)
       .onClick(() => {
-        if (this.choosingTabs) { this.toggleTab(tab.id); } else { this.hubCommand({ command: 'select', ids: [tab.id] }); }
+        if (this.tileBlockClick === tab.id) { return; }
+        if (this.choosingTabs || this.selectingMembers) { this.toggleTab(tab.id); } else { this.hubCommand({ command: 'select', ids: [tab.id] }); }
       })
   }
 
@@ -5893,21 +7727,53 @@ struct PhoneBrowser {
     return this.homePreviews.find((p: HomeTabPreview) => p.id === id);
   }
 
+  private discardTabPreview(preview: TabPreview): void {
+    if (preview.key) { this.previewCache?.discard(preview.key, preview.source); }
+    if (this.flightPreview?.source === preview.source) { this.flightPreview = undefined; }
+  }
+
+  @Builder
+  gridCachedTabImage(preview: TabPreview) {
+    PhoneGridThumbnail(preview.source, preview.aspect, this.hubThumbnailRatio(), true, () => this.discardTabPreview(preview))
+  }
+
+  // Match the card's crop at the grid end of the animation. Keep the
+  // viewport at 1:1 at the page end, even after a display change.
+  private flightImageWidth(): number {
+    const aspect = this.flightPreview?.aspect ?? (this.hubImage ? this.hubImageAspect : 0);
+    return this.hubBounds.width + this.hubCornerFraction * Math.max(0, this.hubBounds.height * aspect - this.hubBounds.width);
+  }
+
   @Builder
   cachedTabImage(preview: TabPreview) {
-    // Match the live viewport at full size and clip the lower part in a card.
-    Image(preview.source).width('100%').aspectRatio(preview.aspect).constraintSize({maxHeight:10000})
+    Image(preview.source).draggable(false).width('100%').aspectRatio(preview.aspect).constraintSize({maxHeight:10000})
       .position({x:0, y:0}).objectFit(ImageFit.Contain).syncLoad(true)
-      .onError(() => {
-        if (preview.key) { this.previewCache?.discard(preview.key, preview.source); }
-        if (this.flightPreview?.source === preview.source) { this.flightPreview = undefined; }
-      })
+      .onError(() => this.discardTabPreview(preview))
   }
 
   @Builder
   tabMotionImage() {
-    Image(this.hubImage).width('100%').aspectRatio(this.hubImageAspect)
+    Image(this.hubImage).draggable(false).width('100%').aspectRatio(this.hubImageAspect)
       .constraintSize({maxHeight:10000}).position({x:0, y:0}).objectFit(ImageFit.Fill).syncLoad(true)
+  }
+
+  private setHubSearch(open: boolean): void {
+    if (!this.tabSheet || this.windowWidth < 600 || this.choosingTabs || this.hubSearchOpen === open) { return; }
+    const ui = this.getUIContext();
+    const run = ++this.hubSearchRun;
+    if (!open) {
+      this.hideVisibleKeyboard();
+      ui.getFocusController().clearFocus();
+      this.hubSearchFocused = false;
+      this.tabQuery = '';
+    }
+    ui.animateTo({ curve: settingsPageSpring }, () => { this.hubSearchOpen = open; });
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      if (run !== this.hubSearchRun || !this.tabSheet || this.hubSearchOpen !== open ||
+          this.windowWidth < 600 || this.library || this.inactiveScene || this.groupId ||
+          this.menuOpen || this.choosingTabs || this.lockCoversTabs()) { return; }
+      ui.getFocusController().requestFocus(open ? 'phoneHubSearchInput' : 'phoneHubSearchButton');
+    }));
   }
 
   @Builder
@@ -5916,24 +7782,30 @@ struct PhoneBrowser {
       Stack() {
       Row({ space: 2 }) {
         if (this.choosingTabs) {
-          PhoneActionButton({ source: $r('app.media.phone_back'), label: '取消选择', activate: () => { this.choosingTabs = false; this.chosenTabs = []; } })
-          Text('已选择 ' + this.chosenTabs.length + ' 项').layoutWeight(1).fontColor(this.colors.ink)
-          Button('创建组').enabled(this.chosenTabs.length > 0).onClick(() => {
-            this.hubCommand({ command: 'groupTabs', ids: this.chosenTabs });
-            this.choosingTabs = false;
-            this.chosenTabs = [];
-          })
+          PhoneHubSelection({ tabs: this.hubTabs(), selectedIds: this.chosenTabs, incognito: this.hubPrivate,
+            dismiss: () => { this.choosingTabs = false; this.chosenTabs = []; },
+            perform: (action: string, ids: number[]) => this.hubSelectionAction(action, ids) })
         } else {
           Button({ type: ButtonType.Normal }) {
             Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.onSelected)
           }.width(40).height(40).borderRadius(12).padding(0).backgroundColor(this.colors.selected)
             .accessibilityText('新建标签页').onClick(() => this.switchMode(this.hubPrivate))
           Blank()
+          if (this.windowWidth >= 600) {
+            Button({ type: ButtonType.Circle }) {
+              Image($r('app.media.phone_search')).width(24).height(24).fillColor(this.colors.ink).focusable(false)
+            }.id('phoneHubSearchButton').width(44).height(48).padding(0).backgroundColor(Color.Transparent)
+              .accessibilityText('搜索').onClick(() => this.setHubSearch(true))
+          }
           if (!this.groupsPane) {
             PhoneActionButton({ source: $r('app.media.phone_more'), label: '标签页菜单', activate: () => this.openMenu() })
           }
+          if (this.windowWidth >= 600) {
+            PhoneActionButton({ source: $r('app.media.phone_close'), label: '关闭',
+              activate: () => this.navigateBack() }).id('phoneHubCloseButton')
+          }
         }
-      }.width('100%').height(56).padding({ left: 16, right: 0 })
+      }.width('100%').height(56).padding({ left: this.choosingTabs ? 0 : 16, right: 0 })
       if (!this.choosingTabs) {
         Stack({alignContent:Alignment.Start}) {
           Column().width(40).height(40).borderRadius(12).backgroundColor(this.colors.page)
@@ -5964,22 +7836,42 @@ struct PhoneBrowser {
             .onActionEnd((e: GestureEvent) => this.swipeHubHeader(e.offsetX)))
       }
       }.height(56 + this.topInset).width('100%').padding({top:this.topInset})
+        .visibility(this.hubSearchOpen && !this.choosingTabs ? Visibility.None : Visibility.Visible)
         .backgroundColor(this.colors.toolbar)
         // Only a top toolbar can cross-fade into the hub header. On bottom
         // layouts a transparent header would reveal a second copy of the page.
-        .opacity(this.hubFlying && this.flightTab && !this.flightPage.bottomControls ? this.hubOpacity : 1)
-      if (!this.choosingTabs) {
+        .opacity(this.hubFlying && this.flightTab && !this.flightPage.bottomControls &&
+          (!this.hubSelection || this.hubSelection.id === this.activeId) ? this.hubOpacity : 1)
+      if (!this.choosingTabs && (this.windowWidth < 600 || this.hubSearchOpen)) {
         Row() {
+          if (this.hubSearchOpen) {
+            PhoneActionButton({ source: $r('app.media.phone_back'), label: '返回',
+              activate: () => this.setHubSearch(false) })
+          }
           TextInput({ text: this.tabQuery, placeholder: this.hubPrivate ? '搜索无痕式标签页' : '搜索标签页' }).fontSize(16)
-            .placeholderColor(this.colors.subtle).fontColor(this.colors.ink).height(40).width('100%')
+            .id('phoneHubSearchInput').placeholderColor(this.colors.subtle).fontColor(this.colors.ink).height(40).layoutWeight(1)
             .borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor(this.colors.field)
+            .onFocus(() => { this.hubSearchFocused = true; })
+            .onBlur(() => { this.hubSearchFocused = false; })
             .onChange((query: string) => { this.tabQuery = query; })
-        }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          if (this.hubSearchOpen && this.tabQuery) {
+            PhoneActionButton({ source: $r('app.media.phone_close'), label: '清除搜索内容', activate: () => {
+              this.tabQuery = '';
+              this.getUIContext().getFocusController().requestFocus('phoneHubSearchInput');
+            } })
+          }
+        }.width('100%').padding({ left: this.hubSearchOpen ? 4 : 16, right: 16,
+          top: this.hubSearchOpen ? this.topInset + 4 : 8, bottom: this.hubSearchOpen ? 4 : 8 })
           .backgroundColor(this.colors.toolbar)
+      }
+      if (this.inactiveTabs.length && !this.hubPrivate && !this.choosingTabs && !this.groupsPane && !this.tabQuery.trim()) {
+        this.inactiveEntry()
       }
       Stack({alignContent:Alignment.TopStart}) {
         if (this.groupsPane && !this.tabQuery.trim()) {
           Column() { this.hubGroupList() }
+            .onAppear(() => { if (this.showSavedGroups()) { this.send('listSavedGroups'); } })
+            .onDisAppear(() => { this.savedGroups = []; this.groupUpdates = []; })
             .width('100%').height('100%').backgroundColor(this.colors.toolbar).zIndex(1)
             .transition(TransitionEffect.translate({x:'100%'}))
         } else {
@@ -5991,13 +7883,90 @@ struct PhoneBrowser {
         }
       }.layoutWeight(1).width('100%').clip(true).backgroundColor(this.colors.toolbar)
     }.height('100%').width('100%')
+      .hitTestBehavior(this.tabSheet ? HitTestMode.Default : HitTestMode.Block)
+      .accessibilityLevel(this.tabSheet ? 'auto' : 'no-hide-descendants')
       .opacity(this.largeScreen || this.hubFlying && this.flightTab ? 1 : this.hubOpacity)
       .translate({y: this.largeScreen ? (1 - this.hubOpacity) * this.windowHeight : 0})
   }
 
+  private showSavedGroups(): boolean {
+    return this.tabSheet && this.groupsPane && !this.hubPrivate && !this.tabQuery.trim() && !this.lockCoversTabs();
+  }
+
+  // Android's TabGroupListMediator orders open and closed groups together.
+  // Local IDs and saved GUIDs are distinct even for identically named groups.
+  private groupListRows(): GroupListEntry[] {
+    const updates = new Map<string, GroupUpdate>();
+    this.groupUpdates.forEach((item: GroupUpdate) => { updates.set(item.group, item); });
+    const local = new Map<string, GroupListEntry>();
+    for (const tab of this.hubTabs()) {
+      if (!tab.group) { continue; }
+      // Android's revisit list requires a sync identity. Local-only groups
+      // still belong on the regular grid, including during session restore.
+      const update = updates.get(tab.group);
+      if (!update) { continue; }
+      let row = local.get(tab.group);
+      if (!row) {
+        row = { local: tab, title: tab.groupName || update.title || '', guid: '', color: tab.groupColor ?? 0,
+          count: 0, updated: update.updated, urls: [], revision: '', shared: tab.groupShared };
+        local.set(tab.group, row);
+      }
+      row.count++;
+      row.updated = Math.max(row.updated, tab.lastActive || 0);
+      if (row.urls.length < 4) { row.urls.push(tab.url); }
+    }
+    const rows = Array.from(local.values());
+    for (const saved of this.savedGroups) {
+      rows.push({ title: saved.title, guid: saved.guid, count: saved.count, color: saved.color,
+        updated: saved.updated, urls: saved.urls, revision: saved.revision, shared: saved.shared, closing: saved.closing });
+    }
+    rows.sort((a: GroupListEntry, b: GroupListEntry) => b.updated - a.updated);
+    if (rows.length) {
+      rows[0].first = true;
+      rows[rows.length - 1].last = true;
+    }
+    return rows;
+  }
+
+  private currentSavedGroup(item: SavedPhoneGroup): boolean {
+    return this.showSavedGroups() && !!item.guid && !!item.revision &&
+      this.savedGroups.some((group: SavedPhoneGroup) => group.guid === item.guid && group.revision === item.revision);
+  }
+
+  private openGroupRow(row: GroupListEntry): void {
+    if (!this.showSavedGroups()) { return; }
+    if (row.local?.group) {
+      const group = row.local.group;
+      if (this.hubTabs().some((tab: PhoneTab) => tab.group === group)) {
+        this.focusPane(false);
+        this.groupOrigin = undefined;
+        this.groupId = group;
+      }
+    } else if (this.currentSavedGroup(row)) {
+      this.send('reopenSavedGroup', row.guid);
+    }
+  }
+
+  private deleteSavedGroup(row: SavedPhoneGroup): void {
+    if (!row.shared && this.currentSavedGroup(row)) {
+      this.send('deleteSavedGroup', JSON.stringify({ guid: row.guid, revision: row.revision }));
+    }
+  }
+
+  private deleteGroupRow(row: GroupListEntry): void {
+    if (!this.showSavedGroups() || this.groupPrompt || row.shared || row.local?.groupShared) { return; }
+    if (row.local) {
+      this.promptGroup('delete', row.local, false);
+    } else if (this.currentSavedGroup(row)) {
+      if (this.preferenceEnabled('skipGroupDelete')) { this.deleteSavedGroup(row); return; }
+      this.groupPrompt = { action: 'delete', saved: row, group: '', ids: [], name: row.title,
+        color: row.color, priv: false, hint: false };
+    }
+  }
+
   @Builder
   hubGroupList() {
-    if (!this.hubTabs().some((tab: PhoneTab) => !!tab.group)) {
+    if (!this.groupListRows().length) {
       PhonePageScroll({ alignment: Alignment.Center }) {
         Column() {
           Image(this.largeScreen ? $r('app.media.phone_empty_tablet_groups') : $r('app.media.phone_empty_groups'))
@@ -6013,22 +7982,34 @@ struct PhoneBrowser {
       }
     } else {
       PhoneEdgeStretch({ scroller: this.groupsScroller }) {
-        List({ scroller: this.groupsScroller, space: 4 }) {
-          ForEach(this.shownTabs().filter((tab: PhoneTab) => !!tab.group), (tab: PhoneTab) => {
+        List({ scroller: this.groupsScroller, space: 2 }) {
+          ForEach(this.groupListRows(), (row: GroupListEntry) => {
             ListItem() {
-              Row({ space: 16 }) {
-                Stack() { this.icon(() => $r('app.media.phone_hub_groups'), 28) }.width(48).height(48)
-                  .borderRadius(12).backgroundColor(this.colors.field)
-                Column({ space: 3 }) {
-                  Text(tab.groupName || '标签页组').width('100%').fontSize(16).fontColor(this.colors.ink)
-                  Text(this.hubTabs().filter((t: PhoneTab) => t.group === tab.group).length + ' 个标签页').width('100%')
-                    .fontSize(14).fontColor(this.colors.subtle)
-                }.layoutWeight(1)
-              }.width('100%').padding(12).borderRadius(16).backgroundColor(this.colors.module)
-                .onClick(() => { this.groupId = tab.group || ''; })
+              Stack({ alignContent: Alignment.End }) {
+                PhoneGroupListRow({ title: row.title, count: row.count, updated: row.updated, urls: row.urls,
+                  color: row.color, dark: this.darkArtwork(), first: !!row.first, last: !!row.last,
+                  icons: this.icons, fetchIcon: (url: string) => {
+                    if (this.showSavedGroups()) { this.send('favicon', url); }
+                  } })
+                  .id(row.local ? 'phoneGroupRowOpen' : row.closing ? 'phoneGroupRowClosing' : 'phoneGroupRowSaved')
+                  .onClick(() => this.openGroupRow(row))
+                Button({ type: ButtonType.Circle }) {
+                  Image($r('app.media.phone_more')).width(24).height(24).fillColor(this.colors.subtle)
+                }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+                  .id('phoneGroupRowMenu')
+                  .accessibilityText('“' + (row.title || row.count + ' 个标签页') + '”标签页分组选项')
+                  .bindMenu([
+                    { value: '打开', action: () => this.openGroupRow(row) },
+                    { value: '删除', enabled: !row.shared, action: () => this.deleteGroupRow(row) }
+                  ], menuBlurOptions(this.colors))
+              }.width('100%')
             }
-          }, (tab: PhoneTab) => tab.group || '')
-        }.edgeEffect(EdgeEffect.None).width('100%').padding(16).layoutWeight(1)
+          }, (row: GroupListEntry) => (row.local ? 'local:' + row.local.group : 'saved:' + row.guid) +
+            ':' + row.revision + ':' + row.updated + ':' + row.count + ':' + row.color + ':' + row.title +
+            ':' + !!row.first + ':' + !!row.last + ':' + !!row.shared + ':' + !!row.closing)
+        }.edgeEffect(EdgeEffect.None).width('100%').layoutWeight(1)
+          .padding({ left: Math.max(16, (this.windowWidth - 600) / 2),
+            right: Math.max(16, (this.windowWidth - 600) / 2), top: 24 })
           .contentEndOffset(this.bottomInset)
       }
     }
@@ -6055,9 +8036,22 @@ struct PhoneBrowser {
         Grid(this.hubScroller) {
           ForEach(this.shownTabs(), (tab: PhoneTab) => {
             GridItem() {
-              if (tab.group && !this.tabQuery.trim()) { this.groupCard(tab) } else { this.card(tab) }
-            }
-          }, (tab: PhoneTab) => String(this.hubPrivate) + ':' + tab.id + ':' + tab.title + ':' + tab.url + ':' + (tab.group || '') + ':' + (tab.groupName || ''))
+              Stack() {
+                Stack() {
+                  this.card(tab, this.hubPrivate, !!tab.group && !this.tabQuery.trim())
+                }.width('100%')
+                  .scale({ x: this.hoveredTileId === tab.id ? 0.8 : 1, y: this.hoveredTileId === tab.id ? 0.8 : 1 })
+              }.width('100%').borderRadius(24)
+                .backgroundColor(this.hoveredTileId === tab.id ? this.colors.folderTile : Color.Transparent)
+                .translate(this.tileShift(tab))
+                .opacity(this.heldTileId === tab.id && this.reorderTileIndex !== this.dragOrigin ? 0 : 1)
+            }.onTouch((e: TouchEvent) => this.tileTouch(tab, e))
+              .scale({x:this.heldTileId === tab.id && !this.groupId ? 0.8 : 1,
+                y:this.heldTileId === tab.id && !this.groupId ? 0.8 : 1})
+          }, (tab: PhoneTab) => String(this.hubPrivate) + ':' + tab.id + ':' + !!tab.pinned + ':' +
+            !!this.tabQuery.trim() + ':' + tab.title + ':' + tab.url + ':' + (tab.group || '') + ':' + (tab.groupName || '') +
+            ':' + (tab.groupColor ?? 0) + ':' + (tab.group ? this.hubTabs().filter((item: PhoneTab) =>
+              item.group === tab.group).map((member: PhoneTab) => member.id).join(',') : ''))
         }.id('phoneTabGrid').edgeEffect(EdgeEffect.None).width('100%').layoutWeight(1).columnsTemplate(tabColumns(this.largeScreen, this.windowWidth)).columnsGap(16).rowsGap(16)
           .onAppear(() => {
             const active = this.hubTabs().find((tab: PhoneTab) => tab.id === this.hubActive());
@@ -6065,9 +8059,14 @@ struct PhoneBrowser {
               (!!active?.group && active.group === tab.group));
             if (index > 0) { this.hubScroller.scrollToIndex(index, false, ScrollAlign.AUTO); }
           })
-          .editMode(!this.tabQuery && !this.choosingTabs).supportAnimation(true)
-          .onItemDragStart((_e: ItemDragInfo, index: number) => this.startTileDrag(index))
-          .onItemDrop((_e: ItemDragInfo, index: number, at: number, ok: boolean) => this.dropTile(index, at, ok))
+          // GridEventHub moves the target BEFORE onItemDragMove when enabled.
+          // Keep its slot fixed until dropTile decides between merge and reorder.
+          .editMode(!this.tabQuery && !this.choosingTabs && !this.selectingMembers).supportAnimation(false)
+          .onItemDragStart((e: ItemDragInfo, index: number) => this.startTileDrag(index, e))
+          .onItemDragMove((e: ItemDragInfo) => this.hoverTile(e))
+          .onItemDragLeave(() => this.hoverTile())
+          .onItemDrop((e: ItemDragInfo, index: number, at: number, ok: boolean) => this.dropTile(index, at, ok, e))
+          .onDisAppear(() => this.cancelTileTouch())
           .contentEndOffset(this.bottomInset)
           .padding({ left: 16, right: 16, top: 8, bottom: 16 })
       }
@@ -6138,23 +8137,137 @@ struct PhoneBrowser {
     current.finish?.(undo);
   }
 
+  // UndoBarContentFactory counts whole groups separately from loose tabs.
+  private closureMessage(tabs: ClosedHubTab[]): ResourceStr {
+    const groups = new Map<string, ClosedHubTab>();
+    let loose = 0;
+    let saved = true;
+    for (const tab of tabs) {
+      if (tab.group && tab.groupTitle !== undefined) {
+        groups.set(tab.group, tab);
+        if (!tab.saved) { saved = false; }
+      } else { loose++; }
+    }
+    const first = tabs[0];
+    if (!groups.size) {
+      return tabs.length > 1 ? $r('app.string.phone_tabs_closed', tabs.length) :
+        first.start ? $r('app.string.phone_new_tab_closed') : $r('app.string.phone_tab_closed', first.title);
+    }
+    if (groups.size === 1 && !loose) {
+      const name = first.groupTitle || tabs.length + ' 个标签页';
+      return saved ? $r('app.string.phone_group_closed_saved', name) : $r('app.string.phone_group_closed', name);
+    }
+    const text = groups.size + ' 个标签页分组' + (loose ? '和 ' + loose + ' 个标签页' : '');
+    return saved ? $r('app.string.phone_groups_closed_saved', text) : $r('app.string.phone_groups_closed', text);
+  }
+
+  // UndoClosureSnapshot.withoutTabs: externally resolved members no longer
+  // belong to the old undo timer, even if it is below a newer snackbar.
+  private removeClosureIds(ids: number[]): void {
+    const removed = new Set<number>(ids);
+    const top = this.snackbars[0]?.id;
+    const bars: PhoneSnackbarItem[] = [];
+    for (const item of this.snackbars) {
+      const tabs = this.closureTabs.get(item.id);
+      if (!tabs || !tabs.some((tab: ClosedHubTab) => removed.has(tab.id))) { bars.push(item); continue; }
+      this.closureTabs.delete(item.id);
+      const remaining = tabs.filter((tab: ClosedHubTab) => !removed.has(tab.id));
+      if (remaining.length) {
+        const id = ++this.nextSnackbar;
+        this.closureTabs.set(id, remaining);
+        bars.push({ id, source: 'tabs', message: this.closureMessage(remaining),
+          action: $r('app.string.phone_closure_undo'), finish: (undo: boolean) => this.finishClosure(id, undo) });
+      }
+    }
+    this.snackbars = bars;
+    if (top !== bars[0]?.id) { this.startSnackbarTimer(); }
+  }
+
+  private commitMemberClosures(ids: number[]): void {
+    // Settle only earlier *individual* closures of the affected groups.
+    const groups = new Set<string>();
+    for (const tab of this.regularTabs) {
+      if (tab.group && ids.includes(tab.id)) { groups.add(tab.group); }
+    }
+    const prior: ClosedHubTab[] = [];
+    this.closureTabs.forEach((tabs: ClosedHubTab[]) => {
+      tabs.forEach((tab: ClosedHubTab) => {
+        if (tab.group && groups.has(tab.group) && tab.groupTitle === undefined) { prior.push(tab); }
+      });
+    });
+    if (!prior.length) { return; }
+    this.removeClosureIds(prior.map((tab: ClosedHubTab) => tab.id));
+    this.resolveClosure(prior, false);
+  }
+
+  private finishClosure(id: number, undo: boolean): void {
+    const tabs = this.closureTabs.get(id);
+    if (!tabs) { return; }
+    this.closureTabs.delete(id);
+    if (undo && this.emptyRegularHub && this.tabSheet) { this.keepHubOnUndo = true; }
+    this.resolveClosure(tabs, undo);
+  }
+
   private showClosure(tabs: ClosedHubTab[]): void {
     if (!tabs.length) { return; }
     if (!this.pageVisible || (this.tabSheet ? this.hubPrivate : this.privateMode)) {
       this.resolveClosure(tabs, false);
       return;
     }
-    const tab = tabs[0];
-    const message = tabs.length > 1 ? $r('app.string.phone_tabs_closed', tabs.length) :
-      tab.start ? $r('app.string.phone_new_tab_closed') : $r('app.string.phone_tab_closed', tab.title);
-    this.postSnackbar('tabs', message, $r('app.string.phone_closure_undo'), (undo: boolean) => {
-      if (undo && this.emptyRegularHub && this.tabSheet) { this.keepHubOnUndo = true; }
-      this.resolveClosure(tabs, undo);
-    });
+    const id = this.nextSnackbar + 1;
+    this.closureTabs.set(id, tabs);
+    this.postSnackbar('tabs', this.closureMessage(tabs), $r('app.string.phone_closure_undo'),
+      (undo: boolean) => this.finishClosure(id, undo));
+  }
+
+  private groupHubSelection(request: GroupSelection, target?: string): void {
+    if (!this.tabSheet || this.lockCoversTabs() || request.priv !== this.hubPrivate || !request.selectionGroups) { return; }
+    const model = this.hubTabs();
+    const items = model.filter((item: PhoneTab) => request.ids.includes(item.id));
+    const expected = request.selectionGroups;
+    if (!items.length || items.length !== request.ids.length || items.some((tab: PhoneTab, i: number) =>
+      tab.id !== request.ids[i] || tab.groupShared || (tab.group || '') !== expected[i]) ||
+      model.some((tab: PhoneTab) => !!tab.group && expected.includes(tab.group) && !request.ids.includes(tab.id)) ||
+      (target && !model.some((tab: PhoneTab) => tab.group === target && !tab.groupShared))) { return; }
+    const params: GroupParams = { ids: request.ids, selectionGroups: expected, group: target,
+      color: target ? undefined : this.nextGroupColor(request.priv) };
+    if (request.priv) { this.privateCommand('groupTabs', JSON.stringify(params)); }
+    else { this.send('groupTabs', JSON.stringify(params)); }
+  }
+
+  private hubSelectionAction(action: string, ids: number[]): void {
+    if (!this.choosingTabs || !this.tabSheet || this.groupId || this.lockCoversTabs()) { return; }
+    if (action === 'toggleAll') { this.chosenTabs = ids; return; }
+    const model = this.hubTabs();
+    const members = model.filter((tab: PhoneTab) => ids.includes(tab.id));
+    if (!members.length || members.length !== ids.length) { return; }
+    if (action === 'share' || action === 'bookmark') {
+      const pages = members.filter((tab: PhoneTab) => /^https?:\/\/[^/@?#]+(?:[/?#]|$)/i.test(tab.url));
+      this.useSelectedPages(action, pages, false);
+      return;
+    }
+    this.choosingTabs = false;
+    this.chosenTabs = [];
+    if (action === 'close') {
+      this.hubCommand({ command: 'close', ids, wholeGroup: true });
+    } else if (action === 'group' && !members.some((tab: PhoneTab) => !!tab.groupShared)) {
+      const common = members.every((tab: PhoneTab) => tab.group === members[0].group) ? members[0].group : undefined;
+      const request: GroupSelection = { ids, priv: this.hubPrivate, sourceGroup: common,
+        selectionGroups: members.map((tab: PhoneTab) => tab.group || '') };
+      if (model.some((tab: PhoneTab) => !!tab.group && tab.group !== common && !tab.groupShared)) {
+        this.groupPicker = request;
+      } else { this.groupHubSelection(request); }
+    } else if ((action === 'pin' || action === 'unpin') && !this.hubPrivate &&
+        members.every((tab: PhoneTab) => !tab.group && !!tab.pinned === (action === 'unpin'))) {
+      if (action === 'unpin') { members.reverse(); }
+      members.forEach((tab: PhoneTab) => this.sendTileCommand('tilePin', tab));
+    }
   }
 
   private chooseTabs(): void {
     this.menuOpen = false;
+    this.hubSearchRun++;
+    this.hubSearchOpen = false;
     this.tabQuery = '';
     this.groupsPane = false;
     this.choosingTabs = true;
@@ -6167,7 +8280,10 @@ struct PhoneBrowser {
       title: this.hubPrivate ? '要关闭所有无痕式标签页吗？' : '关闭所有标签页？', message: '将关闭 ' + this.hubTabs().length + ' 个标签页。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '关闭所有标签页', action: () => {
-        if (!this.hubPrivate) { this.send('stagePhoneCloseAll'); }
+        if (!this.hubPrivate) {
+          this.commitMemberClosures(this.regularTabs.map((tab: PhoneTab) => tab.id));
+          this.send('stagePhoneCloseAll');
+        }
         else if (this.privateMode) { this.changeModel(false, 'tabs', true); }
         else { this.hubCommand({ command: 'close', ids: this.hubTabs().map((t: PhoneTab) => t.id) }); }
       } }
@@ -6202,6 +8318,92 @@ struct PhoneBrowser {
       .width('calc(100% - 32vp)').margin({ top: 5, bottom: 5 })
   }
 
+  private openStripMenu(id: number, anchor: number, group: boolean): void {
+    this.stripMenuId = -1;
+    this.stripMenuGroup = '';
+    if (id < 0 || this.lockCoversTabs() || this.tabSheet || this.editing || this.library) { return; }
+    const tab = this.tabs.find((item: PhoneTab) => item.id === id);
+    if (!tab || (group && !tab.group)) { return; }
+    this.stripMenuAnchor = anchor;
+    this.stripMenuPrivate = this.privateMode;
+    this.stripMenuGroup = group && tab.group ? tab.group : '';
+    this.stripMenuId = id;
+  }
+
+  private stripGroupAction(owner: PhoneTab, action: string, title?: string, color?: number): void {
+    if (!owner.group || owner.group !== this.stripMenuGroup || this.stripMenuId !== owner.id ||
+        this.stripMenuPrivate !== this.privateMode || this.lockCoversTabs() || this.tabSheet) { return; }
+    const members = this.groupModel(this.privateMode).filter((item: PhoneTab) => item.group === owner.group);
+    const tab = members.find((item: PhoneTab) => item.id === owner.id);
+    if (!tab || (tab.groupShared && action !== 'close')) { return; }
+    if (action === 'edit') {
+      const value = title?.trim();
+      const params: GroupParams = { group: tab.group, color,
+        title: value === members.length + ' 个标签页' ? '' : value };
+      if ((color === undefined || color === tab.groupColor) &&
+          (params.title === undefined || params.title === (tab.groupName || ''))) { return; }
+      this.pageCommand('nameGroup', JSON.stringify(params));
+      return;
+    }
+    this.stripMenuId = -1;
+    if (action === 'new') {
+      const params: GroupParams = { group: tab.group };
+      this.pageCommand('newInGroup', JSON.stringify(params));
+    } else if (action === 'close') {
+      const ids = members.map((item: PhoneTab) => item.id);
+      if (this.privateMode) { ids.forEach((id: number) => this.closePrivatePage(id)); }
+      else {
+        if (this.closureTabs?.size) { this.commitMemberClosures(ids); }
+        this.send('stagePhoneClose', JSON.stringify(ids));
+      }
+    } else if (action === 'ungroup' || action === 'delete') {
+      this.promptGroup(action, tab, this.privateMode);
+    }
+  }
+
+  @Builder
+  stripGroupContextMenu(tab: PhoneTab) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column().width('100%').height('100%').accessibilityLevel('no').onClick(() => { this.stripMenuId = -1; })
+      Scroll() {
+        Column() {
+          if (!tab.groupShared) {
+            TextInput({ text: tab.groupName || '', placeholder: this.tabs.filter((item: PhoneTab) =>
+              item.group === tab.group).length + ' 个标签页' }).id('phoneStripGroupName')
+              .fontSize(16).height(44).width('calc(100% - 32vp)').backgroundColor(this.colors.field)
+              .onChange((value: string) => { this.stripGroupName = value; })
+              .onFocus(() => { this.stripGroupName = undefined; })
+              .onBlur(() => {
+                if (this.stripGroupName !== undefined) { this.stripGroupAction(tab, 'edit', this.stripGroupName); }
+              })
+            Row() {
+              ForEach(COLOR_NAMES, (label: string, index: number) => {
+                Button({ type: ButtonType.Circle }) {
+                  Circle().width(22).height(22).fill(groupColorHex(index, this.darkArtwork()))
+                    .stroke(index === (tab.groupColor ?? 0) ? this.colors.ink : Color.Transparent).strokeWidth(2)
+                }.layoutWeight(1).height(40).padding(0).backgroundColor(Color.Transparent)
+                  .accessibilityText(label).accessibilityChecked(index === (tab.groupColor ?? 0))
+                  .onClick(() => this.stripGroupAction(tab, 'edit', undefined, index))
+              }, (label: string) => label)
+            }.width('100%').padding({ left: 8, right: 8 })
+            this.menuDivider()
+            this.menuItem($r('app.media.phone_menu_new_tab'), '在组内添加新标签页', () => this.stripGroupAction(tab, 'new'))
+            this.menuItem($r('app.media.phone_tile_ungroup'), '取消分组', () => this.stripGroupAction(tab, 'ungroup'))
+          }
+          this.menuItem($r('app.media.phone_tile_close_group'), '关闭标签页组', () => this.stripGroupAction(tab, 'close'))
+          if (!tab.groupShared && !this.privateMode) {
+            this.menuItem($r('app.media.phone_history_delete'), '删除标签页组', () => this.stripGroupAction(tab, 'delete'))
+          }
+        }.width('100%').padding({ top: 12, bottom: 8 })
+      }.id('phoneStripGroupMenu').width(Math.min(320, this.windowWidth - 16)).scrollBar(BarState.Auto)
+        .constraintSize({ maxHeight: Math.max(0, this.windowHeight - this.toolbarTop() - 16 -
+          Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight))) })
+        .position({ x: Math.max(8, Math.min(this.windowWidth - 328, this.stripMenuAnchor - 160)), y: this.toolbarTop() + 4 })
+        .backgroundColor(this.colors.menu).borderRadius(24).clip(true)
+        .shadow({ radius: 6, color: '#30000000', offsetY: 2 }).transition(popupTransition('50%', '0%'))
+    }.width('100%').height('100%').transition(TransitionEffect.IDENTITY)
+  }
+
   private stripMenuAction(id: number, action: string): void {
     if (this.stripMenuId !== id || this.stripMenuPrivate !== this.privateMode) { return; }
     this.stripMenuId = -1;
@@ -6211,6 +8413,7 @@ struct PhoneBrowser {
     else if (action === 'close') { this.closeStripTab(id); }
     else if (action === 'new') { this.switchMode(this.privateMode); }
     else if (action === 'group') {
+      if (tab.group && this.lastMemberAction('ungroup', id, this.privateMode)) { return; }
       this.pageCommand(tab.group ? 'ungroup' : 'groupTabs', tab.group ? String(id) : JSON.stringify([id]));
     }
   }
@@ -6241,6 +8444,132 @@ struct PhoneBrowser {
     }.width('100%').height('100%').transition(TransitionEffect.IDENTITY)
   }
 
+  // Toolbar long presses adapted from HelloZeroNick's PR #17. Keep the
+  // omnibox on its own text-anchored system context menu.
+  private dismissToolbarPopup(): void {
+    this.toolbarPopup = undefined;
+  }
+
+  private openToolbarMenu(kind: string, id: string): void {
+    if (!this.tabCanReturnToTop() || this.finding || this.addressMenuVisible || this.groupPicker ||
+        this.groupPrompt || this.sitePromptId || (!this.privateMode && this.awaitingRestore)) { return; }
+    const tab = this.groupModel(this.privateMode).find((item: PhoneTab) => item.id === this.activeId);
+    if (!tab) { return; }
+    const ui = this.getUIContext();
+    try {
+      const rect = ui.getComponentUtils().getRectangleById(id);
+      if (rect.size.width <= 0 || rect.size.height <= 0) { return; }
+      const left = ui.px2vp(rect.windowOffset.x);
+      const right = ui.px2vp(rect.windowOffset.x + rect.size.width);
+      const centerY = ui.px2vp(rect.windowOffset.y + rect.size.height / 2);
+      const bottom = this.toolbarAtBottom();
+      const edge = (bottom ? this.windowHeight - centerY : centerY) + 12;
+      const width = Math.min(this.windowWidth - 16, kind === 'tabs' ? 240 : 164);
+      if (width <= 0 || edge < 0 || edge >= this.windowHeight) { return; }
+      const x = Math.max(8, Math.min(this.windowWidth - width - 8, kind === 'home' ? left : right - width));
+      const pivot = Math.max(0, Math.min(100, ((left + right) / 2 - x) * 100 / width)) + '%';
+      this.toolbarPopup = { kind, id: tab.id, priv: this.privateMode, group: tab.group, x, edge, width, bottom, pivot };
+      phoneHaptic();
+    } catch (_) { /* The button was detached during a toolbar layout change. */ }
+  }
+
+  private toolbarGroupLabel(popup: ToolbarPopup): string {
+    const model = this.groupModel(popup.priv);
+    const tab = model.find((item: PhoneTab) => item.id === popup.id);
+    if (!tab || tab.group !== popup.group || tab.pinned || tab.groupShared) { return ''; }
+    if (!model.some((item: PhoneTab) => !!item.group && !item.groupShared && item.group !== tab.group)) {
+      return '添加到新标签页组';
+    }
+    return tab.group ? '将标签页移至分组' : '向分组添加标签页';
+  }
+
+  private placeToolbarTab(request: GroupSelection, group?: string, confirmed: boolean = false): void {
+    if (this.lockCoversTabs() || request.ids.length !== 1) { return; }
+    if (request.fromGroupDialog) {
+      if (!this.tabSheet || this.hubPrivate !== request.priv ||
+          (this.groupId !== request.sourceGroup && (this.groupId || !this.tabQuery.trim()))) { return; }
+    } else if (this.tabSheet || this.privateMode !== request.priv || this.activeId !== request.ids[0]) { return; }
+    const model = this.groupModel(request.priv);
+    const tab = model.find((item: PhoneTab) => item.id === request.ids[0]);
+    if (!tab || tab.pinned || tab.groupShared || tab.group !== request.sourceGroup ||
+        (group && (group === tab.group || !model.some((item: PhoneTab) => item.group === group && !item.groupShared)))) {
+      return;
+    }
+    if (!tab.group) {
+      this.addToGroup(request.ids, request.priv, group);
+      return;
+    }
+    const params: GroupParams = { ids: request.ids, sourceGroup: tab.group, group, fromGroupDialog: request.fromGroupDialog,
+      sourceCount: model.filter((item: PhoneTab) => item.group === tab.group).length,
+      color: group ? undefined : this.nextGroupColor(request.priv) };
+    if (params.sourceCount === 1 && !confirmed) {
+      this.promptGroup('remove', tab, request.priv, params);
+      return;
+    }
+    if (request.fromGroupDialog) { this.groupId = ''; }
+    if (request.priv) { this.privateCommand('groupTabs', JSON.stringify(params)); }
+    else { this.send('groupTabs', JSON.stringify(params)); }
+  }
+
+  private toolbarAction(popup: ToolbarPopup, action: string): void {
+    if (!this.toolbarPopup || this.toolbarPopup.id !== popup.id || this.toolbarPopup.kind !== popup.kind ||
+        this.toolbarPopup.priv !== popup.priv) { return; }
+    this.dismissToolbarPopup();
+    if (this.activeId !== popup.id || this.privateMode !== popup.priv || !this.tabCanReturnToTop()) { return; }
+    if (action === 'home' || action === 'shortcut') {
+      this.action('open', 'chrome://settings/');
+      if (this.library !== 'settings') { return; }
+      if (action === 'home') {
+        this.homeDraft = this.customHome;
+        this.homeInvalid = false;
+        this.pushSetting('首页', false);
+      } else {
+        this.pushSetting('外观', false);
+        this.pushSetting('工具栏中的快捷方式', false);
+      }
+    } else if (action === 'close') {
+      this.closeStripTab(popup.id);
+    } else if (action === 'new' || action === 'private') {
+      this.switchMode(action === 'private');
+    } else if (action === 'group' && this.toolbarGroupLabel(popup)) {
+      const request: GroupSelection = { toolbar: true, ids: [popup.id], priv: popup.priv, sourceGroup: popup.group };
+      if (this.groupModel(popup.priv).some((item: PhoneTab) => !!item.group && !item.groupShared && item.group !== popup.group)) {
+        this.groupPicker = request;
+      } else { this.placeToolbarTab(request); }
+    }
+  }
+
+  @Builder
+  toolbarPopupMenu(popup: ToolbarPopup) {
+    Stack({ alignContent: popup.bottom ? Alignment.BottomStart : Alignment.TopStart }) {
+      Column().width('100%').height('100%').accessibilityLevel('no').onClick(() => this.dismissToolbarPopup())
+      Scroll() {
+        Column() {
+          if (popup.kind === 'home') {
+            this.menuItem($r('app.media.phone_omnibox_edit'), '修改主页', () => this.toolbarAction(popup, 'home'))
+          } else if (popup.kind === 'shortcut') {
+            Button({ type: ButtonType.Normal }) {
+              Text('修改快捷方式').fontSize(16).fontColor(this.colors.ink)
+            }.height(48).width('100%').borderRadius(0).backgroundColor(Color.Transparent)
+              .padding({ left: 16, right: 16 }).align(Alignment.Start).onClick(() => this.toolbarAction(popup, 'shortcut'))
+          } else {
+            this.menuItem($r('app.media.phone_close'), '关闭标签页', () => this.toolbarAction(popup, 'close'))
+            this.menuDivider()
+            this.menuItem($r('app.media.phone_menu_new_tab'), '打开新的标签页', () => this.toolbarAction(popup, 'new'))
+            this.menuItem($r('app.media.phone_menu_incognito'), '打开新的无痕式标签页', () => this.toolbarAction(popup, 'private'))
+            if (this.toolbarGroupLabel(popup)) {
+              this.menuItem($r('app.media.phone_menu_group'), this.toolbarGroupLabel(popup), () => this.toolbarAction(popup, 'group'))
+            }
+          }
+        }.width('100%').padding({ top: popup.kind === 'tabs' ? 4 : 8, bottom: popup.kind === 'tabs' ? 4 : 8 })
+      }.id('phoneToolbarPopupMenu').width(popup.width).scrollBar(BarState.Auto)
+        .constraintSize({ maxHeight: Math.max(0, this.windowHeight - popup.edge - (popup.bottom ? this.topInset : this.bottomInset) - 8) })
+        .margin({ left: popup.x, top: popup.bottom ? 0 : popup.edge, bottom: popup.bottom ? popup.edge : 0 })
+        .backgroundColor(this.colors.menu).borderRadius(24).clip(true)
+        .shadow({ radius: 6, color: '#30000000', offsetY: 2 }).transition(popupTransition(popup.pivot, popup.bottom ? '100%' : '0%'))
+    }.width('100%').height('100%').transition(TransitionEffect.IDENTITY)
+  }
+
   @Builder
   menu() {
     Stack({ alignContent: (!this.tabSheet && this.toolbarAtBottom()) ? Alignment.BottomEnd : Alignment.TopEnd }) {
@@ -6263,6 +8592,12 @@ struct PhoneBrowser {
             this.menuItem($r('app.media.phone_menu_group'), '新建标签页组', () => this.hubCommand({ command: 'newGroup' }))
             this.menuItem($r('app.media.phone_close'), '关闭所有标签页', () => this.closeAllFromMenu(), this.hubTabs().length > 0)
             this.menuItem($r('app.media.phone_menu_select'), '选择标签页', () => this.chooseTabs(), this.hubTabs().length > 0)
+            if (!this.hubPrivate) {
+              this.menuItem($r('app.media.phone_inactive_tabs'), '闲置标签页设置', () => {
+                this.menuOpen = false;
+                this.inactiveScene = 'settings';
+              })
+            }
             this.menuItem($r('app.media.phone_history_delete'), '删除浏览数据', () => this.openClearBrowsingData())
           } else {
             if (this.tabs.some((tab: PhoneTab) => tab.id === this.activeId && !tab.group)) {
@@ -6368,12 +8703,17 @@ struct PhoneBrowser {
     });
   }
 
-  @Builder
-  settingToggle(label: string, on: () => boolean, enabled: () => boolean, change: (selected: boolean) => void) {
-    Row({space: 12}) {
-      Text(label).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
-      Toggle({type: ToggleType.Switch, isOn: on()}).selectedColor(this.colors.accent).enabled(enabled()).onChange(change)
-    }.width('100%').height(56).padding({left: 20, right: 20})
+  private pageRule(key: string): SiteSetting | undefined {
+    return this.pageRules.find((item: SiteSetting) => item.key === key);
+  }
+
+  private setPageRule(key: string, on: boolean): void {
+    const rule = this.pageRule(key);
+    if (!rule?.editable || rule.enabled === on) { return; }
+    const change: Record<string, string | number> = {};
+    change['origin'] = this.siteOrigin;
+    change[key] = on ? (rule.ask ? 0 : 1) : 2;
+    this.send('pageSettings', JSON.stringify(change));
   }
 
   private backgroundUri(): string {
@@ -6559,18 +8899,18 @@ struct PhoneBrowser {
         Column() {
           PhonePageScroll({ fit: true }) {
             Column() {
-              ForEach(this.pageRules, (rule: SiteSetting) => {
-                this.settingToggle(siteLabels.get(rule.key) || rule.key, () => rule.enabled, () => rule.editable, (on: boolean) => {
-                  const change: Record<string, string | number> = {};
-                  change['origin'] = this.siteOrigin; change[rule.key] = on ? (rule.ask ? 0 : 1) : 2;
-                  this.send('pageSettings', JSON.stringify(change));
-                })
-              }, (rule: SiteSetting) => rule.key + rule.enabled)
+              ForEach(this.pageRules.map((rule: SiteSetting) => rule.key), (key: string) => {
+                PreferenceSwitch({ label: siteLabels.get(key) || key, rowStyle: 'site',
+                  isOn: !!this.pageRule(key)?.enabled, available: !!this.pageRule(key)?.editable,
+                  change: (on: boolean) => this.setPageRule(key, on) })
+              }, (key: string) => key)
             }.width('100%')
           }
         }.width('100%').height(this.windowHeight / 2)
       } else if (pane === 'Cookie 和网站数据') {
-        this.settingToggle('允许第三方 Cookie', () => !!this.siteDetails.thirdPartyCookies, () => !!this.siteDetails.canEditCookies, (on: boolean) => this.send('pageSettings', JSON.stringify({origin: this.siteOrigin, thirdPartyCookies: on})))
+        PreferenceSwitch({ label: '允许第三方 Cookie', rowStyle: 'site',
+          isOn: !!this.siteDetails.thirdPartyCookies, available: !!this.siteDetails.canEditCookies,
+          change: (on: boolean) => this.send('pageSettings', JSON.stringify({origin: this.siteOrigin, thirdPartyCookies: on})) })
         if (this.siteDetails.allowedSites !== undefined) {
           Text('允许的网站：' + this.siteDetails.allowedSites + '　已屏蔽的网站：' + (this.siteDetails.blockedSites || 0))
             .width('100%').padding(20).fontSize(14).fontColor(this.colors.subtle)
@@ -7174,14 +9514,15 @@ struct PhoneBrowser {
               PreferenceSwitch({ label: '同步所有内容', isOn: this.account.all,
                 change: (on: boolean) => this.setGoogleOption('all', on, false) })
             }
-            ForEach(this.orderedSyncTypes(), (item: SyncTypeRow) => {
-              PreferenceSwitch({ label: syncNames.get(item.key) || item.key,
-                detail: item.key === 'passwords' && item.on ?
+            // ForEach retains the original item. Bind live values by key so a
+            // sync acknowledgement animates the existing thumb instead of replacing it.
+            ForEach(this.orderedSyncTypes().map((item: SyncTypeRow) => item.key), (key: string) => {
+              PreferenceSwitch({ label: syncNames.get(key) || key,
+                detail: key === 'passwords' && this.syncType(key)?.on ?
                   passkeySyncSummary(this.account.passkeySync, this.account.passkeyReady) : '',
-                isOn: item.on, available: item.editable,
-                change: (on: boolean) => this.setGoogleOption(item.key, on, false) })
-            }, (item: SyncTypeRow) => item.key + String(item.on) + String(item.editable) +
-              (item.key === 'passwords' ? (this.account.passkeySync || '') + String(this.account.passkeyReady) : ''))
+                isOn: !!this.syncType(key)?.on, available: !!this.syncType(key)?.editable,
+                change: (on: boolean) => this.setGoogleOption(key, on, false) })
+            }, (key: string) => key)
           }
         }
         PreferenceHeading({ label: '高级设置' })
@@ -7256,6 +9597,10 @@ struct PhoneBrowser {
         if (this.phraseError) { Text(this.phraseError).fontSize(14).width('calc(100% - 64vp)').fontColor(this.colors.ink) }
       }.padding({ top: 16, bottom: 16 }).width('100%')
     }
+  }
+
+  private syncType(key: string): SyncTypeRow | undefined {
+    return this.account.types.find((item: SyncTypeRow) => item.key === key);
   }
 
   private orderedSyncTypes(): SyncTypeRow[] {
@@ -7368,6 +9713,7 @@ struct PhoneBrowser {
     if (name.startsWith('site/')) { return this.siteStatus(name.substring(5)); }
     if (name === '通行密钥') { return this.passkeyProviderLabel(); }
     if (name === '搜索引擎') { return this.engine; }
+    if (name === '已停用') { return this.inactiveDays ? '闲置 ' + this.inactiveDays + ' 天后' : '一律不'; }
     if (name === '首页') { return this.showHome ? '已启用' : '关闭'; }
     if (name === '工具栏中的快捷方式') { return this.shortcutEnabled ? this.shortcutAction : '关闭'; }
     if (name === '主题') { return this.browserColorScheme === 'dark' ? '深色' : this.browserColorScheme === 'light' ? '浅色' : '系统默认设置'; }
@@ -7461,17 +9807,29 @@ struct PhoneBrowser {
     }
   }
 
+  private preferenceEnabled(key: string): boolean {
+    return !!this.preferences.find((pref: SiteSetting) => pref.key === key)?.enabled;
+  }
+
+  private writePhoneSwitch(key: string, on: boolean): void {
+    const pref = this.preferences.find((item: SiteSetting) => item.key === key);
+    if (!pref?.editable || pref.enabled === on) { return; }
+    pref.enabled = on;
+    this.preferences = this.preferences.slice();
+    const change: Record<string, boolean> = {};
+    change[key] = on;
+    this.send('phonePreferences', JSON.stringify(change));
+  }
+
   @Builder
   nativeSwitch(key: string, label: string, detail: string = '') {
-    ForEach(this.preferences.filter((pref: SiteSetting) => pref.key === key), (pref: SiteSetting) => {
-      PreferenceSwitch({ label: label || (pref.enabled ? '已启用' : '关闭'), detail: detail,
-        isOn: pref.enabled, available: pref.editable,
-        change: (on: boolean) => {
-          const change: Record<string, boolean> = {};
-          change[key] = on;
-          this.send('phonePreferences', JSON.stringify(change));
-        } })
-    }, (pref: SiteSetting) => pref.key + ':' + pref.enabled + ':' + pref.editable)
+    // Keep the same switch mounted across the native acknowledgement.
+    if (this.preferences.some((pref: SiteSetting) => pref.key === key)) {
+      PreferenceSwitch({ label: label || (this.preferenceEnabled(key) ? '已启用' : '关闭'), detail: detail,
+        isOn: this.preferenceEnabled(key),
+        available: !!this.preferences.find((pref: SiteSetting) => pref.key === key)?.editable,
+        change: (on: boolean) => this.writePhoneSwitch(key, on) })
+    }
   }
 
   private openAppPermissions(): void {
@@ -7722,7 +10080,7 @@ struct PhoneBrowser {
       if (mode !== 'preferred' || item.editable) {
         Button({type:ButtonType.Circle}) { this.icon(() => $r('app.media.phone_more'), 24) }
           .padding(0).width(48).height(48).backgroundColor(Color.Transparent).accessibilityText(item.title + '的选项')
-          .bindMenu(this.languageMenu(item, index, mode))
+          .bindMenu(this.languageMenu(item, index, mode), menuBlurOptions(this.colors))
       }
     }.width('100%').height(64).padding({left:16,right:8}).backgroundColor(this.colors.module)
       .translate({y:this.languageDrag === item.id ? this.languageOffset : 0}).zIndex(this.languageDrag === item.id ? 1 : 0)
@@ -7812,7 +10170,7 @@ struct PhoneBrowser {
   }
 
   private readSites(query: SiteQuery = {}): void {
-    this.readingSites = true;
+    this.readingSites = query.precise === undefined || !this.siteData.some((site: SiteData) => site.host === this.siteHost);
     query.rulesFor = 'all';
     query.siteRequest = ++this.siteRequest;
     this.send('siteSettings', JSON.stringify(query));
@@ -7830,12 +10188,13 @@ struct PhoneBrowser {
   @Builder
   sitePreferences(category: string) {
     if (category) {
-      ForEach(this.siteSettings.filter((item:SiteSetting) => item.key === category), (item:SiteSetting) => {
-        PhoneSiteCategory({item:item,bottom:this.bottomInset,rules:this.rulesFor === category ? this.siteRules : [],
+      if (this.siteSettings.some((item: SiteSetting) => item.key === category)) {
+        PhoneSiteCategory({item:this.siteSettings.find((item: SiteSetting) => item.key === category)!,
+          bottom:this.bottomInset,rules:this.rulesFor === category ? this.siteRules : [],
           showGroup:(group:SiteAccessGroup) => { this.accessGroup = group; this.openPreference('网站访问权限'); },
           added:this.siteAdded,change:(data:string) => this.send('siteSettings',data),
           permissions:() => this.openAppPermissions(),notifications:() => this.openNotificationSettings()})
-      }, (item:SiteSetting) => JSON.stringify(item))
+      }
     } else {
       PhonePageScroll({endInset:this.bottomInset}) {
         Column() {
@@ -8001,6 +10360,9 @@ struct PhoneBrowser {
           }
         } else if (name === '标签页和标签页分组') {
           PreferenceGroup() {
+            PreferenceRow({ label: '移至“闲置”部分', summary: this.prefSummary('已停用'),
+              open: () => this.openPreference('已停用') })
+            this.nativeSwitch('autoOpenSyncedTabGroups', '自动打开其他设备的标签页分组')
             PreferenceRow({ label: '标签页组',
               open: () => {
                 this.library = ''; this.showTabs(); this.groupsPane = true;
@@ -8182,7 +10544,11 @@ struct PhoneBrowser {
 
   @Builder
   settingsBody(name: string, match: string = '') {
-      if (name === '账号') {
+      if (name === '已停用') {
+        PhoneInactiveSettings({ days: this.inactiveDays, duplicates: this.archiveDuplicates(),
+          autoClose: this.inactiveAutoClose, bottomInset: this.bottomInset,
+          onSetting: (key: string, value: number) => this.inactiveSetting(key, value) })
+      } else if (name === '账号') {
         this.accountPage()
       } else if (name === 'Google 服务') {
         this.servicesPage()
@@ -8390,6 +10756,99 @@ struct PhoneBrowser {
   }
 
   @Builder
+  paintPlayer(frame: StartupPaint) {
+    Scroll(this.paintScroller) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        ForEach(this.paintTiles, (tile: PaintTile) => {
+          Image(tile.source).width(frame.width * this.paintZoom)
+            .height(tile.height * frame.width * this.paintZoom)
+            .position({ x:0, y:tile.top * frame.width * this.paintZoom })
+            .objectFit(ImageFit.Fill).draggable(false).accessibilityLevel('no')
+            .onComplete((event) => {
+              if (event?.loadingStatus === 1 && tile.row === 0 && !this.paintVisible) {
+                this.paintDecoded(frame);
+                this.updatePaintTiles(frame);
+              }
+            })
+            .onError(() => { this.paintTileFailed(frame, tile.row); })
+        }, (tile: PaintTile) => frame.key + ':' + tile.row.toString())
+      }.width(frame.width * this.paintZoom).height(frame.height * this.paintZoom)
+    }.id('phonePaintPreview').width('100%').height('100%').clip(true)
+      .scrollable(ScrollDirection.FREE).edgeEffect(EdgeEffect.None).scrollBar(BarState.Off)
+      .initialOffset({xOffset:0, yOffset:frame.width * frame.offset})
+      .onAreaChange((_: Area, area: Area) => {
+        this.layoutPaint(frame, Number(area.width), Number(area.height));
+      })
+      .onDisAppear(() => { if (this.paint?.key === frame.key) { this.clearPaint(); } })
+      // Fade one clipped image layer over the live surface. Applying alpha
+      // independently to the tiles and an opaque backing causes a dark pulse.
+      .renderGroup(true)
+      .opacity(this.paintVisible ? this.paintOpacity : 0)
+      .hitTestBehavior(this.paintVisible && !this.paintFading ? HitTestMode.Block : HitTestMode.None)
+      .onTouch((event: TouchEvent) => {
+        this.paintTouch = event.type !== TouchType.Up && event.type !== TouchType.Cancel;
+        if (!this.paintTouch && this.paintReady) {
+          this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => this.finishPaint()));
+        }
+      })
+      .onDidScroll(() => { this.updatePaintTiles(frame); })
+      .onScrollStart(() => { this.paintScrolling = true; })
+      .onScrollStop(() => {
+        if (frame.key !== this.paint?.key) { return; }
+        this.paintScrolling = false;
+        this.settledPaintPoint = this.paintPoint(frame, 0, 0);
+        this.finishPaint();
+      })
+      .onClick((event: ClickEvent) => {
+        if (!this.paintVisible || this.paint?.key !== frame.key || this.paintReady) { return; }
+        this.send('paintLink', JSON.stringify(this.paintPoint(frame, event.x, event.y)));
+      })
+      .parallelGesture(PinchGesture()
+        .onActionStart((event: GestureEvent) => {
+          this.settledPaintPoint = undefined;
+          this.paintPinch = this.paintPoint(frame, event.pinchCenterX, event.pinchCenterY);
+        })
+        .onActionUpdate((event: GestureEvent) => {
+          const anchor = this.paintPinch;
+          if (!anchor || anchor.key !== this.paint?.key) { return; }
+          this.paintZoom = Math.max(1, Math.min(3, anchor.scale * event.scale));
+          const width = frame.width * this.paintZoom;
+          const x = anchor.x * width - event.pinchCenterX;
+          const y = anchor.y * width - event.pinchCenterY;
+          this.getUIContext().postFrameCallback(new PhoneMotionFrame(() => {
+            if (this.paint?.key === anchor.key) {
+              this.paintScroller.scrollTo({xOffset:Math.max(0, x), yOffset:Math.max(0, y), animation:false});
+              this.updatePaintTiles(frame);
+            }
+          }));
+        })
+        .onActionEnd(() => { this.paintPinch = undefined; this.finishPaint(); })
+        .onActionCancel(() => { this.paintPinch = undefined; this.finishPaint(); }))
+  }
+
+  // A covered tab stays mounted while the overlay handles its own scrolling.
+  private tabCanReturnToTop(): boolean {
+    return this.pageVisible && !this.pageFullscreen && !this.lockCoversTabs() &&
+      !this.tabSheet && !this.hubFlying && !this.openingTab && !this.toolbarSwipePreview &&
+      !this.library && !this.editing && !this.menuOpen && !this.toolbarPopup && this.stripMenuId < 0 &&
+      !this.signinStage && !this.signinSheet && !this.customizingHome && !this.voiceRequest &&
+      !this.siteSheet && !this.bookmarkSheet && !this.zoomPanel && !this.translationPicker &&
+      !this.imagePreviewOpen && !this.imageFlightOpen && !this.selectionMenu;
+  }
+
+  private regularPageCanReturnToTop(): boolean {
+    return !this.privateMode && this.activeId >= 0 && !this.awaitingRestore &&
+      !this.restoringWebPage && !this.showStartPage && !this.nativeScene() &&
+      !this.pdfPreview && this.tabCanReturnToTop();
+  }
+
+  private returnWebPageToTop(): void {
+    if (this.regularPageCanReturnToTop() && !this.sitePromptId) {
+      scrollWebToTop(this.nativeContext, this.windowId, this.activeId);
+    }
+  }
+
+  @Builder
   tabSurfaces() {
     Stack() {
       if (this.useNodes) {
@@ -8399,6 +10858,9 @@ struct PhoneBrowser {
         WebWindow({ phoneUi: true,
           onPhoneStartup: (state: BrowserStartupState, retry: () => void) => this.updateStartup(state, retry) })
       }
+      if (this.regularPageCanReturnToTop()) {
+        StatusBarBackToTop({ onBackToTop: () => this.returnWebPageToTop() })
+      }
     }.width('100%').height('100%').accessibilityLevel(this.editing || this.tabSheet || this.showStartPage || this.nativeScene() ? 'no-hide-descendants' : 'auto')
     .hitTestBehavior(this.nativeScene() ? HitTestMode.None : HitTestMode.Default)
     .visibility(this.privateMode ? Visibility.Hidden : Visibility.Visible)
@@ -8406,14 +10868,22 @@ struct PhoneBrowser {
       Column() {
         Refresh({refreshing:this.privateRefreshId === id}) {
         Web({ src: 'about:blank', controller: this.privatePages.get(id)!.controller, incognitoMode: true })
+          .backToTop(this.privateMode && this.activePrivate === id && !this.showStartPage &&
+            !this.nativeScene() && this.tabCanReturnToTop())
           .javaScriptOnDocumentStart([{script: PRIVATE_LOGIN_SCRIPT, scriptRules: ['*']}])
           .javaScriptAccess(true).domStorageAccess(true).databaseAccess(true).fileAccess(false)
           .onTextSelectionChange((text: string) => {
             if (this.privateMode && this.activePrivate === id) { this.privateSelectionText = text; }
           })
           .enableAutoFill(false)
-          .onContextMenuShow((event) => event ? this.privatePasswordContext(id, event) : false)
-          .onContextMenuHide(() => { if (this.activePrivate === id) { this.closePrivatePasswordMenu(); } })
+          .onContextMenuShow((event) => event ?
+            this.privatePasswordContext(id, event) || this.privateLinkContext(id, event) : false)
+          .onContextMenuHide(() => {
+            if (this.activePrivate === id) {
+              this.privateLinkAnswer?.('hidden');
+              this.closePrivatePasswordMenu();
+            }
+          })
           .editMenuOptions(this.privateEditMenu(id))
           .onTouch((event: TouchEvent) => {
             if (event.type === TouchType.Up && this.activePrivate === id) { this.schedulePrivateFill(id); }
@@ -8541,32 +11011,43 @@ struct PhoneBrowser {
         } else if (this.pdfPreview && !this.privateMode && !this.signinStage && !this.nativeScene()) {
           ForEach([this.pdfPreview], (source: string) => {
             Column() {
-              PhonePdf({source:source, retry:() => this.action('reload')})
+              PhonePdf({source:source, retry:() => this.action('reload'), backToTop:this.tabCanReturnToTop()})
             }.width('100%').height('100%').padding({
               top: this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
               bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0
             })
           }, (source: string) => this.activeId.toString() + ':' + source)
-        } else if (this.restoringWebPage && !this.privateMode && !this.signinStage &&
+        } else if ((this.restoringWebPage || this.paintFading) && !this.privateMode && !this.signinStage &&
             !this.pageFullscreen && !this.nativeScene()) {
           Column() {
             Stack() {
-              if (this.restoreImage()) {
-                this.cachedTabImage(this.restoreImage()!)
-              } else {
-                LoadingProgress().width(32).height(32).color(this.colors.accent)
+              if (!this.paintVisible) {
+                if (this.restoreImage()) {
+                  this.cachedTabImage(this.restoreImage()!)
+                } else {
+                  LoadingProgress().width(32).height(32).color(this.colors.accent)
+                }
               }
+              if (this.paint) { this.paintPlayer(this.paint) }
             }.id('phoneRestorePreview').width('100%').layoutWeight(1).clip(true)
-              .backgroundColor(this.colors.page).accessibilityText('正在恢复标签页')
+              .backgroundColor(this.paintFading ? Color.Transparent : this.colors.page)
+              .accessibilityText('正在恢复标签页')
               // Never send a tap on a static preview to the page behind it.
-              .hitTestBehavior(HitTestMode.Block).onClick(() => { this.restoringWebPage = false; })
+              .hitTestBehavior(this.paintFading ? HitTestMode.None : HitTestMode.Default).onClick(() => {
+                if (!this.paintVisible) {
+                  if (this.paint) { this.clearPaint(); }
+                  this.restoringWebPage = false;
+                }
+              })
           }.width('100%').height('100%').padding({
             top: this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
             bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0
-          })
+          }).hitTestBehavior(this.paintFading ? HitTestMode.None : HitTestMode.Default)
         }
       }.id('phoneTabSurface').width('100%').height('100%')
-        .translate({ x: this.toolbarDragX * 0.72, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
+        // Native Views already reserves the bottom address bar, if present.
+        .padding({ bottom: this.showGroupBar() ? PHONE_GROUP_BAR_HEIGHT + (this.toolbarAtBottom() ? 0 : this.bottomInset) : 0 })
+        .translate({ x: this.toolbarDragX, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
         .scale({ x: 1 - this.toolbarDragY / 1800, y: 1 - this.toolbarDragY / 1800 })
         .borderRadius(this.toolbarDragY * 0.16).clip(this.toolbarDragY > 0)
       this.toolbarSwipePlaceholder()
@@ -8608,6 +11089,15 @@ struct PhoneBrowser {
             .backgroundColor(this.toolbarSurface())
             .position(this.toolbarAtBottom() ? { left: 0, bottom: 0 } : { left: 0, top: 0 })
         }
+        if (this.showGroupBar() && (!this.tabSheet || this.groupFromPage) && !this.library && !this.hubFlying) {
+          Column() {
+            PhoneGroupBar({ tabs: this.tabs, activeId: this.activeId, incognito: this.privateMode,
+              icons: this.icons, fetch: (url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
+              onAction: (action: string, id: number) => this.groupBarAction(action, id) })
+          }.width('100%').padding({ bottom: this.toolbarAtBottom() ? 0 : this.bottomInset })
+            .backgroundColor(this.colors.toolbar)
+            .position({ left: 0, bottom: this.toolbarAtBottom() ? 56 + this.bottomInset : 0 })
+        }
         if (this.stripHeight() > 0) {
           Column() {
             PhoneTabStrip({ tabs: $tabs, selected: this.activeId,
@@ -8616,19 +11106,18 @@ struct PhoneBrowser {
               icons: this.icons, fetchIcon: (url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
               activate: (id: number) => this.action('select', String(id)),
               close: (id: number) => this.closeStripTab(id),
-              tabMenu: (id: number, anchor: number) => {
-                this.stripMenuAnchor = anchor;
-                this.stripMenuPrivate = this.privateMode;
-                this.stripMenuId = id;
-              },
+              collapsedGroups: $collapsedStripGroups, dark: this.darkArtwork(),
+              tabMenu: (id: number, anchor: number) => this.openStripMenu(id, anchor, false),
+              groupMenu: (id: number, anchor: number) => this.openStripMenu(id, anchor, true),
               moveTab: (from: number, to: number) => this.moveStripTab(from, to),
               addTab: () => this.switchMode(this.privateMode), toggleModel: () => this.changeModel(!this.privateMode, 'page') })
           }.width('100%').padding({top: this.topInset})
             .backgroundColor(this.colors.tabStrip)
         }
         if (this.translationPhase && !this.passwordNotice && !this.pageActionMessage && this.currentUrl && !this.privateMode && !this.editing && !this.finding) { this.translationMessage() }
-        if (this.loadProgress >= 0 && !this.showStartPage && !this.editing && !this.tabSheet && !this.finding) {
-          Progress({ value: this.loadProgress * 100, total: 100, type: ProgressType.Linear })
+        if (this.showWebProgress() && !this.showStartPage && !this.editing && !this.tabSheet && !this.finding) {
+          Progress({ value: this.loadProgress * 100,
+            total: 100, type: ProgressType.Linear })
             .id('phoneLoadProgress').width('100%').height(2)
             .position({ x: 0, y: this.toolbarAtBottom() ? '100%' : this.toolbarTop() + 56 }).translate({ y: this.toolbarAtBottom() ? -(58 + this.bottomInset) : 0 })
             .style({ strokeWidth: 2 }).color(this.colors.accent).backgroundColor(Color.Transparent)
@@ -8648,8 +11137,34 @@ struct PhoneBrowser {
           Column().width('100%').height('100%').backgroundColor('#52000000')
             .opacity(this.hubOpacity).hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
         }
-        this.tabGrid()
+        if (!this.groupFromPage) { this.tabGrid() }
         if (this.groupId) { this.groupDialog() }
+        if (this.inactiveScene && !this.hubPrivate) {
+          PhoneInactiveTabs({ scene: $inactiveScene, tabs: this.inactiveTabs, backRequest: this.inactiveBack,
+            thumbnailRatio: this.hubThumbnailRatio(),
+            days: this.inactiveDays, duplicates: this.archiveDuplicates(), autoClose: this.inactiveAutoClose,
+            notice: this.inactiveNotice, topInset: this.topInset, bottomInset: this.bottomInset,
+            windowWidth: this.windowWidth, largeScreen: this.largeScreen, icons: this.icons,
+            fetch: (url: string) => this.send('favicon', url),
+            preview: (tab: PhoneTab) => this.cardPreview(tab),
+            onAction: (action: string, ids: number[]) => this.inactiveAction(action, ids),
+            onSetting: (key: string, value: number) => this.inactiveSetting(key, value) })
+            .transition(settingsSearchTransition(this.largeScreen))
+        }
+        if (this.tileMenu) {
+          PhoneTileMenu({ tab: this.tileMenu, groupToolbar: this.groupToolbarMenu,
+            selecting: this.selectingMembers, selected: this.chosenTabs.length,
+            allSelected: this.selectingMembers && this.dragTiles().every((item: PhoneTab) => this.chosenTabs.includes(item.id)),
+            webSelected: this.selectingMembers && this.selectedWebMembers().length > 0,
+            hasGroups: this.hubTabs().some((t: PhoneTab) => !!t.group && !t.groupShared && t.group !== this.tileMenu?.group),
+            grouped: !!this.tileMenu.group && !this.groupId && !this.tabQuery.trim(),
+            canSaveGroups: this.canSaveGroups, canSend: this.tileCanSend,
+            incognito: this.hubPrivate, bookmarked: this.tileBookmarked, left: this.tileRect.x, top: this.tileRect.y,
+            cardWidth: this.tileRect.width, cardHeight: this.tileRect.height, windowWidth: this.windowWidth,
+            windowHeight: this.windowHeight, topInset: this.topInset, bottomInset: this.bottomInset,
+            onAction: (action: string) => this.tileAction(action) })
+        }
+        if (this.targetTab && !this.hubPrivate) { this.tileDevicePicker() }
       }
       if (this.hubFlying && this.flightTab) {
         // Mirror Android's ShrinkExpandHubLayoutAnimatorProvider. The bar
@@ -8678,8 +11193,8 @@ struct PhoneBrowser {
           }.width(this.flightPage.width).height(this.flightPage.height)
             .backgroundColor(this.isStart(this.flightTab.url) ? this.colors.ntp : this.colors.page)
             .constraintSize({minWidth:this.flightPage.width, minHeight:this.flightPage.height})
-            .position({x:0, y:0})
-            .scale({x:this.hubBounds.width / this.flightPage.width, y:this.hubBounds.width / this.flightPage.width,
+            .position({x:(this.hubBounds.width - this.flightImageWidth()) / 2, y:0})
+            .scale({x:this.flightImageWidth() / this.flightPage.width, y:this.flightImageWidth() / this.flightPage.width,
               centerX:0, centerY:0})
         }.width(this.hubBounds.width).height(this.hubBounds.height)
           .position({x:0, y:0}).translate({x:this.hubBounds.x, y:this.hubBounds.y})
@@ -8697,7 +11212,7 @@ struct PhoneBrowser {
     const bottomBar = this.toolbarAtBottom();
     const top = origin + (this.pageFullscreen || bottomBar ? 0 : 56);
     const bottom = this.windowHeight - Math.max(ui.px2vp(this.keyboardHeight),
-      this.pageFullscreen ? 0 : this.bottomInset + (bottomBar ? 56 : 0));
+      this.pageFullscreen ? 0 : this.bottomInset + this.groupBarHeight() + (bottomBar ? 56 : 0));
     const menuHeight = Math.max(selectionButtonHeight, ui.px2vp(ui.fp2px(selectionButtonHeight))) +
       2 * selectionMenuPadding;
     // ArkWeb owns the first row. Its expanded menu only has a touch point.
@@ -8844,7 +11359,7 @@ struct PhoneBrowser {
                 .accessibilityText('密码选项').bindMenu([
                   { value:'一律不保存', action:() => this.finishSiteDialog(model.id, 'never') },
                   { value:'修改密码', action:() => this.editPendingPassword(model) }
-                ])
+                ], menuBlurOptions(this.colors))
             }
             Divider().vertical(true).height(24).color(this.colors.outline)
           }
@@ -9141,7 +11656,8 @@ struct PhoneBrowser {
               !(this.tabSheet ? this.hubPrivate : this.privateMode))) {
           PhoneSnackbar({ item: bar, wide: this.largeScreen,
             bottom: this.bottomInset + Math.max(this.getUIContext().px2vp(this.keyboardHeight), this.bottomInset +
-              (!this.library && !this.tabSheet && !this.editing && this.toolbarAtBottom() ? 56 : 0)),
+              (!this.library && !this.tabSheet && !this.editing ?
+                this.groupBarHeight() + (this.toolbarAtBottom() ? 56 : 0) : 0)),
             finish: (undo: boolean) => this.dismissSnackbar(bar.id, undo),
             hold: (held: boolean) => {
               if (this.snackbars[0]?.id === bar.id) { this.startSnackbarTimer(held); }
@@ -9151,8 +11667,14 @@ struct PhoneBrowser {
       if (this.stripMenuId >= 0 && this.stripMenuPrivate === this.privateMode && this.stripHeight() > 0 &&
           !this.menuOpen && !this.tabSheet && !this.editing && !this.library) {
         ForEach(this.tabs.filter((tab: PhoneTab) => tab.id === this.stripMenuId), (tab: PhoneTab) => {
-          this.stripContextMenu(tab)
-        }, (tab: PhoneTab) => String(tab.id))
+          if (this.stripMenuGroup && this.stripMenuGroup === tab.group) {
+            this.stripGroupContextMenu(tab)
+          } else if (!this.stripMenuGroup) { this.stripContextMenu(tab) }
+        }, (tab: PhoneTab) => tab.id + ':' + tab.group + ':' + tab.groupColor + ':' + !!tab.groupShared)
+      }
+      if (this.toolbarPopup && this.toolbarPopup.id === this.activeId &&
+          this.toolbarPopup.priv === this.privateMode && !this.lockCoversTabs()) {
+        this.toolbarPopupMenu(this.toolbarPopup)
       }
       // Give the menu a separate target from the sign-in sheet. It must
       // cover the page and its embedded sheets without replacing the snackbar.
@@ -9168,6 +11690,29 @@ struct PhoneBrowser {
         PhoneVoiceSearch({ submit: (text: string) => this.submitVoiceSearch(text),
           cancel: () => { this.voiceRequest = undefined; } })
       }
+      if (this.groupPicker && !this.lockCoversTabs()) {
+        PhoneGroupPicker({ tabs: this.groupModel(this.groupPicker.priv), exclude: this.groupPicker.sourceGroup || '', dark: this.darkArtwork(),
+          incognito: this.groupPicker.priv, icons: this.icons,
+          fetchIcon: (url: string) => { if (this.groupPicker && !this.groupPicker.priv) { this.send('favicon', url); } },
+          bottomInset: this.bottomInset, dismiss: () => { this.groupPicker = undefined; },
+          select: (group?: string) => {
+            const request = this.groupPicker;
+            this.groupPicker = undefined;
+            if (request?.toolbar || request?.fromGroupDialog) { this.placeToolbarTab(request, group); }
+            else if (request?.selectionGroups) { this.groupHubSelection(request, group); }
+            else if (request) { this.addToGroup(request.ids, request.priv, group); }
+          } })
+      }
+      if (this.groupPrompt && !this.lockCoversTabs()) {
+        PhoneGroupDialogs({ action: this.groupPrompt.action, count: this.groupPrompt.saved?.count ?? this.groupPrompt.ids.length,
+          name: this.groupPrompt.name, color: this.groupPrompt.color, dark: this.darkArtwork(),
+          incognito: this.groupPrompt.priv, showSyncHint: this.groupPrompt.hint,
+          syncEmail: !this.groupPrompt.priv && this.account.tabGroupSyncActive ? this.account.email : '',
+          windowHeight: this.windowHeight, keyboardHeight: this.getUIContext().px2vp(this.keyboardHeight),
+          backRequest: this.groupBack, topInset: this.topInset,
+          bottomInset: this.bottomInset, finish: (accepted: boolean, name: string, color: number, skip: boolean) =>
+            this.finishGroupAction(accepted, name, color, skip) })
+      }
       if (this.quickDelete) { this.deletion(false) }
       if (this.startupState !== BrowserStartupState.Ready && !this.privateMode) {
         BrowserStartupNotice({ state: this.startupState, retry: () => this.retryStartup?.() })
@@ -9181,7 +11726,7 @@ struct PhoneBrowser {
               TransitionEffect.scale({ x: 0.86, y: 0.86 })))
         }.width('100%').height('100%').backgroundColor($r('app.color.start_window_background'))
           .transition(TransitionEffect.asymmetric(TransitionEffect.IDENTITY, TransitionEffect.OPACITY))
-          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+          .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no-hide-descendants')
       }
       if (this.lockCoversTabs()) { this.privateLockScreen() }
       if (this.needsWindowPrivacy() && !this.privacyProtected) {
