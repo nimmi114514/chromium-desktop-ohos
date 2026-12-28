@@ -14,7 +14,7 @@ const method = (src, name) => {
   return src.slice(start, end + 4);
 };
 const methods = ['archiveDuplicates', 'scanInactive', 'sendTabKeys', 'applyArchiveScan', 'inactiveSetting',
-  'inactiveAction', 'finishInactiveOpen', 'inactiveCount', 'sendTileCommand', 'tileAction'];
+  'inactiveSceneChanged', 'inactiveAction', 'finishInactiveOpen', 'inactiveCount', 'sendTileCommand', 'tileAction'];
 const code = stripTypeScriptTypes(read('PhoneInactivePolicy') + '\nconst $r = name => name;\n' +
   'export class Menu {\n' + method(menu, 'actions') + '\n}\nexport class Page {\n' +
   methods.map(name => method(browser, name)).join('\n') + '\n}');
@@ -99,16 +99,94 @@ test('opening a parked group restores all members before opening its dialog', ()
   page.finishInactiveOpen();
   assert.equal(page.groupId,'g');
   assert.equal(page.inactiveScene,'');
-  assert.deepEqual(events,[['restorePhoneTabs',[{id:2,key:'k2'},{id:3,key:'k3'}]]]);
+  assert.deepEqual(events,[['restorePhoneTabs',[{id:2,key:'k2',group:'g'},{id:3,key:'k3',group:'g'}]]]);
+});
+
+test('a changed inactive card invalidates the click even if the old group later returns', () => {
+  const a = tab(2,{group:'g'}), b = tab(3,{group:'g'});
+  for (const [parked, regular] of [
+    [[a], []], [[a,b,tab(4,{group:'g'})], []], [[b], [a]],
+    [[], [a,{...b,previewKey:'new'}]], [[], [{...a,group:'other'},b]],
+    [[], [tab(2),tab(3)]], [[], [b,a]]
+  ]) {
+    const {page, events} = overview([]);
+    page.inactiveTabs = [a,b];
+    page.inactiveAction('open',[2,3]);
+    page.inactiveTabs = parked;
+    page.regularTabs = regular;
+    page.finishInactiveOpen();
+    page.inactiveTabs = [];
+    page.regularTabs = [a,b];
+    page.finishInactiveOpen();
+    assert.equal(page.groupId,'');
+    assert.equal(page.inactiveScene,'list');
+    assert.equal(events.length,1);
+  }
+});
+
+test('another action or leaving the inactive list cancels a pending click', () => {
+  assert.match(browser, /@Watch\('inactiveSceneChanged'\) inactiveScene/);
+  for (const cancel of [
+    page => page.inactiveAction('restore',[2]),
+    page => page.inactiveAction('close',[2]),
+    page => page.inactiveSetting('days',0),
+    page => { page.inactiveScene = ''; page.inactiveSceneChanged(); page.inactiveScene = 'list'; }
+  ]) {
+    const {page,events} = overview([]);
+    page.inactiveTabs = [tab(2)];
+    page.inactiveAction('open',[2]);
+    page.finishInactiveOpen();
+    cancel(page);
+    const sent = events.length;
+    page.inactiveTabs = [];
+    page.regularTabs = [tab(2)];
+    page.finishInactiveOpen();
+    assert.equal(page.inactiveScene,'list');
+    assert.equal(events.length,sent);
+  }
+});
+
+test('only the latest complete click opens once across delayed full snapshots', () => {
+  const {page,events} = overview([]);
+  page.inactiveTabs = [tab(2),tab(3)];
+  page.inactiveAction('open',[2]);
+  page.inactiveAction('open',[3]);
+  page.regularTabs = [tab(2)];
+  page.inactiveTabs = [tab(3,{title:'refreshed'})];
+  page.finishInactiveOpen();
+  assert.equal(events.length,2);
+  page.regularTabs = [tab(2),tab(3)];
+  page.inactiveTabs = [];
+  page.finishInactiveOpen();
+  page.finishInactiveOpen();
+  assert.deepEqual(events.slice(2),[{command:'select',ids:[3]}]);
+  assert.equal(page.inactiveScene,'');
+});
+
+test('inactive close uses archive identities and cannot fall back to ordinary per-tab closure', () => {
+  const {page, events} = overview([]);
+  page.inactiveTabs = [tab(2,{group:'g'}),tab(3,{group:'g'}),tab(4)];
+  page.inactiveAction('close',[2,3,4]);
+  assert.deepEqual(events.splice(0),[['closeInactivePhoneTabs',[
+    {id:2,key:'k2',group:'g'},{id:3,key:'k3',group:'g'},{id:4,key:'k4'}]]]);
+  page.inactiveTabs.pop();
+  page.inactiveAction('close',[2,3,4]);
+  assert.deepEqual(events,[]);
+  page.hubPrivate = true;
+  page.inactiveAction('close',[2,3]);
+  assert.deepEqual(events,[]);
 });
 
 test('archived tabs survive ordinary close-all, undo and session restoration', () => {
   const native = readFileSync(new URL('../native/phone-ui.patch', import.meta.url), 'utf8');
-  assert.match(native,/all \? PhoneArchived\(tabs->GetTabAtIndex\(i\)\)/);
-  assert.match(native,/first_restored < 0 && !PhoneArchived\(tabs->GetTabAtIndex\(i\)\)\) first_restored = i;/);
+  assert.match(native,/PhoneArchived\(tabs->GetTabAtIndex\(i\)\) != from_archive/);
+  assert.match(native,/from_archive && group && !hiding\.contains\(\*group\)/);
+  assert.match(native,/first_restored < 0 && !pending->was_archived && !PhoneArchived\(tabs->GetTabAtIndex\(i\)\)/);
   // An archived-only rollback must still be saved, both for explicit undo
   // and when the closing group's membership changed during the undo window.
-  assert.match(native,/action == "undoPhoneClose" \|\| !changed\.empty\(\)\) \{[^}]+if \(first_restored >= 0\)\s*\+\s*FinishPhoneTabReopen\([^;]+;[^}]+session->Save\(\);/);
+  assert.match(native,/if \(rolled_back\) \{[^}]+if \(first_restored >= 0\)\s*\+\s*FinishPhoneTabReopen\([^;]+;[^}]+session->Save\(\);/);
+  assert.match(native,/action == "commitPhoneClose" && !stale_archive/);
+  assert.match(native,/if \(expire \|\| action == "closeInactivePhoneTabs"\)[^}]+UpdatePhoneTabClosure[^}]+from_archive=\*\/true/);
   assert.match(native,/WriteInt64\(PhonePreviewId::Get\(tab\)->archived_at\)/);
   assert.match(native,/id->archived_at = entry.archived_at/);
   assert.match(native,/replace_blank && archived_only/);

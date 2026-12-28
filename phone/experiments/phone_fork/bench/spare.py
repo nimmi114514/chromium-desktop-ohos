@@ -113,13 +113,28 @@ def classify(wait, navigation):
     return 'uncertain', 'navigation_does_not_match_either_case'
 
 
-def summarize(sample):
+def classify_with_background(wait, navigation):
+    """Also recognize a spare released while backgrounded in the OHOS trial."""
+    idle = {metric: {} for metric in MAX_BUCKET}
+    # Chromium 158: kKillAfterBackgrounded, then kOnceBackgrounded. Require
+    # complete reuse deltas for both windows to rule out another allocation.
+    released = {**idle, DISPATCH: {8: 1}}
+    missing = {**idle, ACTION: {0: 1}, NAVIGATION: {0: 1}, ABSENCE: {10: 1}}
+    if (wait['histograms'] == released and wait['reuse'] == dict.fromkeys(REUSE_KEYS, 0)
+            and navigation['histograms'] == missing
+            and navigation['reuse'] == {'fresh': 1, 'unassigned': 0, 'web': 1, 'reused': 0}):
+        return 'background_cold', 'background_release_followed_by_fresh_renderer'
+    return classify(wait, navigation)
+
+
+def summarize(sample, *, background_spare=False):
     if not isinstance(sample, dict) or not {'baseline', 'before', 'after'} <= sample.keys():
         raise ValueError('expected baseline, before and after snapshots')
     baseline, before, after = (snapshot(sample[key]) for key in ('baseline', 'before', 'after'))
     wait = changes(baseline, before)
     navigation = changes(before, after)
-    status, reason = classify(wait, navigation)
+    classify_sample = classify_with_background if background_spare else classify
+    status, reason = classify_sample(wait, navigation)
     return {'status': status, 'reason': reason, 'wait': wait, 'navigation': navigation}
 
 
@@ -132,11 +147,14 @@ def unique_keys(pairs):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--background-spare', action='store_true',
+                        help='also classify background_cold in the phone fork trial '
+                             '(requires CrForkReuse in all three snapshots)')
     parser.add_argument('sample', nargs='?', type=argparse.FileType('r', encoding='utf-8'),
                         default=sys.stdin)
     args = parser.parse_args()
     try:
-        print(json.dumps(summarize(json.load(args.sample, object_pairs_hook=unique_keys)),
-                         sort_keys=True))
+        sample = json.load(args.sample, object_pairs_hook=unique_keys)
+        print(json.dumps(summarize(sample, background_spare=args.background_spare), sort_keys=True))
     except (ValueError, RecursionError) as error:
         parser.error(str(error))

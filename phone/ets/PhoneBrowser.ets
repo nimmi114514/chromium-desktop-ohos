@@ -88,7 +88,7 @@ interface TabPreview extends SavedTabPreview {
   url: string;
 }
 
-interface PhoneTabKey { id: number; key: string; device?: string }
+interface PhoneTabKey { id: number; key: string; group?: string; device?: string }
 interface TileDevice { id: string; name: string; active: string }
 interface MemberBookmark {
   tile?: number;
@@ -1046,11 +1046,11 @@ struct PhoneBrowser {
   @StorageLink('phoneInactiveAutoClose') inactiveAutoClose: boolean = false;
   @StorageLink('phoneInactiveNotice') inactiveNotice: boolean = true;
   @State inactiveTabs: PhoneTab[] = [];
-  @State inactiveScene: string = '';
+  @State @Watch('inactiveSceneChanged') inactiveScene: string = '';
   @State inactiveBack: number = 0;
   private lastInactiveScan: number = 0;
   private applyInactiveSettings: boolean = false;
-  private openingInactive: number = -1;
+  private openingInactive?: PhoneTabKey[];
   @State tileMenu: PhoneTab | undefined = undefined;
   private groupPrefsRequested: boolean = false;
   @State groupToolbarMenu: boolean = false;
@@ -1479,8 +1479,9 @@ struct PhoneBrowser {
         // Do not replay an expired preview when returning from private mode.
         const regular = this.regularState;
         if (regular && regular.tabs[regular.active]?.id === state.navigationTab) {
-          // Progress messages lack an address. They can invalidate the offer,
-          // but only a full tab snapshot can establish a new committed URL.
+          // A progress message can invalidate the cached document and its
+          // continuation offer. Only a full snapshot establishes a new URL.
+          if (state.webDocument === false) { regular.webDocument = false; }
           if (regular.continuableDocument && !state.continuableDocument) {
             regular.continuableDocument = false;
             this.updateContinuation();
@@ -1925,7 +1926,7 @@ struct PhoneBrowser {
     }
     if (this.emptyRegularHub) {
       this.emptyRegularHub = false;
-      this.tabSheet = (this.keepHubOnUndo || !!this.inactiveScene || this.openingInactive >= 0) && this.tabSheet;
+      this.tabSheet = (this.keepHubOnUndo || !!this.inactiveScene || !!this.openingInactive) && this.tabSheet;
       this.keepHubOnUndo = false;
     }
     const activated = this.activeId !== tab.id || this.currentUrl !== tab.url;
@@ -2370,7 +2371,7 @@ struct PhoneBrowser {
       this.targetTab = undefined;
       this.tileDevices = [];
       this.inactiveScene = '';
-      this.openingInactive = -1;
+      this.openingInactive = undefined;
     }
     this.updateWindowPrivacy();
     this.syncBarColors();
@@ -2380,6 +2381,7 @@ struct PhoneBrowser {
   }
 
   private secondaryChanged(): void {
+    if (this.library) { this.openingInactive = undefined; }
     if (this.library && this.selectionMenu) { this.dismissSiteDialogs(); }
     this.homeOverlayChanged();
     const path = this.menuNav.getAllPathName() || [];
@@ -2782,6 +2784,7 @@ struct PhoneBrowser {
   }
 
   private onPrivateModeChanged(): void {
+    if (this.hubPrivate) { this.openingInactive = undefined; }
     this.toolbarPopup = undefined;
     this.syncBarColors();
     this.updateWindowPrivacy();
@@ -6592,13 +6595,15 @@ struct PhoneBrowser {
     this.send('scanPhoneTabs');
   }
 
-  private sendTabKeys(command: string, tabs: PhoneTab[], ids: number[]): void {
+  private sendTabKeys(command: string, tabs: PhoneTab[], ids: number[], open: boolean = false): void {
     const selected = new Set<number>(ids);
     const keys: PhoneTabKey[] = [];
     tabs.forEach((tab: PhoneTab) => {
-      if (selected.has(tab.id)) { keys.push({ id: tab.id, key: tab.previewKey || '' }); }
+      if (selected.has(tab.id)) { keys.push({ id: tab.id, key: tab.previewKey || '', group: tab.group }); }
     });
-    if (keys.length) { this.send(command, JSON.stringify(keys)); }
+    if (!keys.length || keys.length !== selected.size) { return; }
+    if (open) { this.openingInactive = keys; }
+    this.send(command, JSON.stringify(keys));
   }
 
   private applyArchiveScan(state: BrowserState): void {
@@ -6617,7 +6622,12 @@ struct PhoneBrowser {
     this.sendTabKeys('expirePhoneTabs', inactive, expiredInactive(inactive, this.inactiveAutoClose, now));
   }
 
+  private inactiveSceneChanged(): void {
+    this.openingInactive = undefined;
+  }
+
   private inactiveSetting(key: string, value: number): void {
+    this.openingInactive = undefined;
     if (key === 'days') { this.inactiveDays = value; }
     else if (key === 'duplicates') { this.inactiveDuplicates = value; }
     else if (key === 'autoClose') { this.inactiveAutoClose = value === 1; }
@@ -6625,25 +6635,36 @@ struct PhoneBrowser {
   }
 
   private inactiveAction(action: string, ids: number[]): void {
+    this.openingInactive = undefined;
     if (this.hubPrivate || !this.tabSheet) { return; }
     if (action === 'dismissNotice') { this.inactiveNotice = false; return; }
     if (action === 'help') { this.openExtra('帮助和反馈'); return; }
     if (!ids.length) { return; }
-    if (action === 'close') { this.hubCommand({ command: 'close', ids }); return; }
-    if (action === 'open') { this.openingInactive = ids[0]; }
+    if (action === 'close') { this.sendTabKeys('closeInactivePhoneTabs', this.inactiveTabs, ids); return; }
+    if (this.inactiveScene !== 'list') { return; }
     if (this.emptyRegularHub) { this.keepHubOnUndo = true; }
-    this.sendTabKeys('restorePhoneTabs', this.inactiveTabs, ids);
+    this.sendTabKeys('restorePhoneTabs', this.inactiveTabs, ids, action === 'open');
   }
 
   private finishInactiveOpen(): void {
-    if (this.openingInactive < 0) { return; }
-    const tab = this.regularTabs.find((item: PhoneTab) => item.id === this.openingInactive);
-    if (!tab) {
-      if (!this.inactiveTabs.some((item: PhoneTab) => item.id === this.openingInactive)) { this.openingInactive = -1; }
+    const expected = this.openingInactive;
+    if (!expected?.length) { return; }
+    this.openingInactive = undefined;
+    if (!this.tabSheet || this.hubPrivate || this.library || this.inactiveScene !== 'list') { return; }
+    // A full snapshot may still precede the native restore. Wait only while
+    // the original card is intact. Sync edits invalidate this click.
+    const first = expected[0];
+    const belongs = (tab: PhoneTab): boolean => first.group ? tab.group === first.group : tab.id === first.id;
+    const parked = this.inactiveTabs.filter(belongs);
+    const restored = this.regularTabs.filter(belongs);
+    if (parked.length && restored.length) { return; }
+    const members = parked.length ? parked : restored;
+    if (members.length !== expected.length || members.some((item: PhoneTab, i: number) =>
+      item.id !== expected[i].id || item.group !== expected[i].group || (item.previewKey || '') !== expected[i].key)) {
       return;
     }
-    this.openingInactive = -1;
-    if (!this.tabSheet || this.hubPrivate || this.library) { return; }
+    if (parked.length) { this.openingInactive = expected; return; }
+    const tab = restored[0];
     this.inactiveScene = '';
     if (tab.group) { this.groupId = tab.group; }
     else { this.hubCommand({ command: 'select', ids: [tab.id] }); }

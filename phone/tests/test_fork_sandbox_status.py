@@ -167,6 +167,12 @@ class ForkSandboxStatusTest(TestCase):
             processes=0, threads=0, same_uid=0, nnp=0, min_filters=None, max_filters=None,
             seccomp=dict(disabled=0, strict=0, filter=0)))
 
+    def test_unreadable_thread_directory_is_not_a_measurement_of_zero_threads(self):
+        shell = Mock(side_effect=[TREE, THREAD_LEADERS, 'THREAD_LIST_UNAVAILABLE\r\n'])
+        with self.assertRaisesRegex(ValueError, '^Renderer thread list unavailable$'):
+            sample(shell, renderer_threads=True)
+        self.assertEqual(shell.call_count, 3)
+
     def test_thread_changes_and_incomplete_snapshots_are_rejected(self):
         leader, worker, _ = FIRST_RENDERER.splitlines()
         for first in (

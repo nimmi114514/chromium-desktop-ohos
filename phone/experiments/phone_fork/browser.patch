@@ -26,3 +26,24 @@
          vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
        }
        vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');
+--- a/chromium/src/main/ets/entryability/EntryAbility.ets
++++ b/chromium/src/main/ets/entryability/EntryAbility.ets
+@@ -59,6 +59,18 @@
+
+   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+     previewMemory.notify(level);
++    if (level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL ||
++        typeof this.nativeContext?.ExecuteCommand !== 'function') { return; }
++    try {
++      if (!this.getWindow() || !this.xcomponentId.startsWith(ConfigData.WINDOW_PREFIX)) { return; }
++      const widget = this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length);
++      if (!/^[1-9]\d*$/.test(widget)) { return; }
++      this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {
++        url: 'critical', user_data: widget + '/phoneCriticalMemory', is_webapp: false, is_sync: false
++      });
++    } catch {
++      // The stage may have gone away. Never replay a stale warning on another window.
++    }
+   }
+
+   async onDestroy(): Promise<void> {

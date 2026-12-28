@@ -145,6 +145,47 @@ test('a redirect releases the old recording during drag without scrolling the de
   assert.deepEqual(sent, [['paintRelease', 'key']]);
 });
 
+test('a failed renderer drops the preview immediately, even during a zoom or pending handoff', t => {
+  const {page, sent, frames} = setup(t);
+  page.receivePaint(capture);
+  const frame = page.paint;
+  page.paintDecoded(frame);
+  Object.assign(page, {paintTouch:true, paintZoom:2, requestedPaintRow:1});
+  page.updateNavigation(loaded);
+  assert.equal(page.paintReady, true);
+  assert.equal(page.paintVisible, true);
+  page.updateNavigation({restorePreviewKey:'', startupContentReady:false, previewReady:false,
+    loading:false, loadProgress:-1});
+  assert.equal(page.paintVisible, false);
+  assert.equal(page.restoringWebPage, false);
+  assert.equal(page.paintTouch, false);
+  assert.equal(page.paintZoom, 1);
+  assert.equal(page.requestedPaintRow, undefined);
+  assert.deepEqual(sent, [['paintRelease', 'key']]);
+  page.receivePaint({...capture, paintRow:1});
+  page.paintDecoded(frame);
+  page.finishPaint();
+  assert.deepEqual(page.paintTiles, []);
+  assert.equal(page.paint, undefined);
+  assert.deepEqual(frames, []);
+  assert.ok(sent.every(([command]) => command === 'paintRelease'));
+  page.updateNavigation({restorePreviewKey:'', loading:true, loadProgress:0.2});
+  assert.equal(page.showWebProgress(), true);
+});
+
+test('a failed initial load clears the pending preview before its first tile arrives', t => {
+  const {page, sent} = setup(t);
+  page.updateNavigation({restorePreviewKey:'key', paintPending:true, loading:true, loadProgress:0.1});
+  assert.equal(page.paintPending, true);
+  page.updateNavigation({restorePreviewKey:'', startupContentReady:false, previewReady:false,
+    loading:false, loadProgress:-1});
+  page.receivePaint(capture);
+  assert.equal(page.paintPending, false);
+  assert.equal(page.restoringWebPage, false);
+  assert.equal(page.paint, undefined);
+  assert.deepEqual(sent, [['paintRelease', 'key']]);
+});
+
 test('switching B to A and back rejects late B tiles without replaying or reloading either tab', t => {
   const {page, sent} = setup(t);
   const b = page.regularTabs[0];

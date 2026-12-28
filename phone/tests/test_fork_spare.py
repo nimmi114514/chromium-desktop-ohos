@@ -49,7 +49,77 @@ def cold_sample():
     }
 
 
+def background_sample():
+    baseline = {
+        spare.DISPATCH: {1: 3, 8: 2}, spare.ACTION: {0: 5},
+        spare.NAVIGATION: {0: 5}, spare.ABSENCE: {2: 3, 10: 2},
+    }
+    before = {**baseline, spare.DISPATCH: {1: 3, 8: 3}}
+    after = {**before, spare.ACTION: {0: 6}, spare.NAVIGATION: {0: 6},
+             spare.ABSENCE: {2: 3, 10: 3}}
+    reuse = {'fresh': 7, 'unassigned': 1, 'web': 5, 'reused': 6}
+    return {
+        'baseline': snapshot(baseline, reuse.copy()), 'before': snapshot(before, reuse.copy()),
+        'after': snapshot(after, {**reuse, 'fresh': 8, 'web': 6}),
+    }
+
+
 class ForkSpareTest(TestCase):
+    def test_background_release_is_opt_in_and_separate_from_timeout(self):
+        sample = background_sample()
+        self.assertEqual(spare.summarize(sample)['status'], 'uncertain')
+        for control in (warm_sample(), cold_sample()):
+            self.assertEqual(spare.summarize(control, background_spare=True),
+                             spare.summarize(control))
+        result = spare.summarize(sample, background_spare=True)
+        self.assertEqual(result['status'], 'background_cold')
+        self.assertEqual(result['wait']['histograms'][spare.DISPATCH], {8: 1})
+        self.assertEqual(result['navigation']['histograms'][spare.ABSENCE], {10: 1})
+        command = [sys.executable, '-B', spare.__file__, '--background-spare']
+        run = subprocess.run(command, input=json.dumps(sample), capture_output=True,
+                             text=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), json.loads(json.dumps(result)))
+
+    def test_background_release_requires_complete_isolated_allocations(self):
+        for phase in ('baseline', 'before', 'after'):
+            sample = background_sample()
+            del sample[phase]['reuse']
+            with self.subTest(missing=phase):
+                self.assertEqual(spare.summarize(sample, background_spare=True)['status'],
+                                 'uncertain')
+        for phases, changes in [
+            (('before', 'after'), {'reused': 7}),
+            (('after',), {'unassigned': 2, 'web': 5}),
+            (('after',), {'fresh': 9, 'web': 7}),
+            (('after',), {'reused': 5}),
+        ]:
+            sample = background_sample()
+            for phase in phases:
+                sample[phase]['reuse'].update(changes)
+            with self.subTest(phases=phases, changes=changes):
+                self.assertEqual(spare.summarize(sample, background_spare=True)['status'],
+                                 'uncertain')
+
+    def test_background_release_rejects_conflicting_or_mixed_histograms(self):
+        for phases, metric, values in [
+            (('before', 'after'), spare.DISPATCH, {1: 4, 8: 3}),  # timeout too
+            (('before', 'after'), spare.DISPATCH, {1: 3, 8: 4}),  # two releases
+            (('before',), spare.DISPATCH, {1: 3, 8: 2}),  # release too late
+            (('after',), spare.ABSENCE, {2: 4, 10: 2}),  # timeout reason
+            (('after',), spare.ACTION, {0: 6, 4: 1}),  # spare also adopted
+            (('after',), spare.NAVIGATION, {0: 5}),  # no top-level allocation
+            (('after',), spare.DISPATCH, {1: 2, 8: 3}),  # counter regression
+        ]:
+            sample = background_sample()
+            for phase in phases:
+                records = sample[phase]['histograms']
+                i = next(i for i, row in enumerate(records) if row['name'] == spare.PREFIX + metric)
+                records[i] = histogram(metric, values)
+            with self.subTest(phases=phases, metric=metric, values=values):
+                self.assertEqual(spare.summarize(sample, background_spare=True)['status'],
+                                 'uncertain')
+
     def test_ready_spare_adoption_supports_missing_and_explicit_zero_buckets(self):
         sample = warm_sample()
         sample['baseline']['histograms'].append(histogram(spare.READY, {}))

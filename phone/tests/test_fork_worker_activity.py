@@ -2,6 +2,7 @@
 
 import json
 from http.client import HTTPConnection
+from pathlib import Path
 import shutil
 import subprocess
 from threading import Event, Thread
@@ -59,6 +60,16 @@ class ForkWorkerActivityTest(TestCase):
             self.assertEqual(event.call_args_list, [call('get', 'owner'), call('get', 'front'),
                                                    call('owner', 'wasDiscarded', '1')])
 
+    def test_duration_is_local_to_one_server(self):
+        with worker_activity.TrialServer(0, task_seconds=60) as other:
+            self.assertEqual(other.task_seconds, 60)
+            self.assertIn(b'Start 60-second request', other.page)
+            self.assertNotIn(b'{{TASK_SECONDS}}', other.page)
+            self.assertIn(b'Start 12-second request', self.server.page)
+        for seconds in [0, -1, 81, True, 1.5, '12']:
+            with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                worker_activity.TrialServer(0, task_seconds=seconds)
+
     def test_single_inflight_task_per_kind(self):
         started = Event()
         finish = Event()
@@ -87,105 +98,79 @@ class ForkWorkerActivityTest(TestCase):
             self.assertEqual(event.call_args_list, [call('task', 'started', 'shared'),
                                                    call('task', 'response', 'shared')] * 2)
 
+    def test_forward_requires_service_worker_marker(self):
+        origin = {'Origin': self.origin}
+        relay = {**origin, 'X-Worker-Relay': '1'}
+        for kind, script in (('forward', 'relay.js'), ('forwardshared', 'relayshared.js'),
+                             ('forwardpair', 'relaypair.js')):
+            with self.subTest(kind=kind), patch.object(self.server, 'task_seconds', 23), \
+                    patch.object(worker_activity, 'sleep') as wait, patch.object(self.server, 'event') as event:
+                task = f'task/{kind}'
+                self.assertEqual(self.request(f'owner/{script}')[0], 200)
+                self.assertEqual(self.request(f'front/{script}')[0], 404)
+                self.assertEqual(self.request(task, 'POST', origin)[0], 403)
+                self.assertEqual(self.request(task, 'POST', {**origin, 'X-Worker-Relay': '0'})[0], 403)
+                self.assertEqual(self.request(task, 'POST', {'X-Worker-Relay': '1'})[0], 403)
+                self.assertEqual(self.request(task + '?x', 'POST', relay)[0], 404)
+                self.assertEqual(self.request(task, 'POST', relay)[0], 204)
+                self.assertEqual(self.request(f'owner/received/{kind}', 'POST', origin)[0], 204)
+                self.assertEqual(self.request(f'front/received/{kind}', 'POST', origin)[0], 404)
+                wait.assert_called_once_with(23)
+                self.assertEqual(event.call_args_list, [call('task', 'rejected', kind)] * 2 +
+                                 [call('task', 'started', kind), call('task', 'response', kind),
+                                  call('owner', 'received', kind)])
+
+    def test_early_reply_and_background_completion_are_distinct(self):
+        origin = {'Origin': self.origin}
+        relay = {**origin, 'X-Worker-Relay': '1'}
+        with patch.object(self.server, 'task_seconds', 60), patch.object(worker_activity, 'sleep') as delay, \
+                patch.object(self.server, 'event') as event:
+            self.assertEqual(self.request('owner/relayafter.js')[0], 200)
+            self.assertEqual(self.request('front/relayafter.js')[0], 404)
+            self.assertEqual(self.request('task/after', 'POST', origin)[0], 403)
+            self.assertEqual(self.request('task/after?x', 'POST', relay)[0], 404)
+            self.assertEqual(self.request('owner/accepted/after', 'POST', origin)[0], 204)
+            self.assertEqual(self.request('task/after', 'POST', relay)[0], 204)
+            delay.assert_called_once_with(60)
+            for outcome in ('empty', 'present', 'unknown', 'failed'):
+                path = 'service/after/' + outcome
+                self.assertEqual(self.request(path, 'POST', origin)[0], 403)
+                self.assertEqual(self.request(path, 'POST', relay)[0], 204)
+            for path in ('owner/received/after', 'owner/peer/accepted/after', 'front/accepted/after',
+                         'service/after/empty?x', 'service/after/other'):
+                self.assertEqual(self.request(path, 'POST', relay)[0], 404)
+            self.assertEqual(event.call_args_list, [
+                call('task', 'rejected', 'after'), call('owner', 'accepted', 'after', '202'),
+                call('task', 'started', 'after'), call('task', 'response', 'after'),
+                call('service', 'received', 'after', 'empty'), call('service', 'received', 'after', 'present'),
+                call('service', 'received', 'after', 'unknown'), call('service', 'failed', 'after')])
+
+    def test_forward_pair_separate_receipts(self):
+        headers = {'Origin': self.origin}
+        with patch.object(self.server, 'event') as event:
+            self.assertEqual(self.request('owner/peer')[0], 200)
+            self.assertEqual(self.request('owner/peer/')[0], 404)
+            for client in ('owner/', 'owner/peer/'):
+                for receipt in ('loaded/0', 'connected/forwardpair', 'received/forwardpair', 'loaded/1'):
+                    self.assertEqual(self.request(client + receipt, 'POST', headers)[0], 204)
+            for path in ('front/connected/forwardpair', 'owner/peer/received/forwardshared',
+                         'owner/peer/received/forwardpair?x', 'owner/connected/forward'):
+                self.assertEqual(self.request(path, 'POST', headers)[0], 404)
+            expected = [call('get', 'peer')]
+            for role in ('owner', 'peer'):
+                expected.extend([call(role, 'wasDiscarded', '0'), call(role, 'connected', 'forwardpair'),
+                                 call(role, 'received', 'forwardpair'), call(role, 'wasDiscarded', '1')])
+            self.assertEqual(event.call_args_list, expected)
+
+    def run_script(self, case):
+        scripts = [self.server.page_script.decode(), self.server.worker_script.decode()]
+        subprocess.run(['node', Path(__file__).with_suffix('.cjs'), case],
+                       input=json.dumps(scripts), text=True, check=True, timeout=8)
+
     @skipUnless(shutil.which('node'), 'Node.js is required for Worker script tests')
     def test_worker_script(self):
-        source = self.server.worker_script.decode()
-        subprocess.run(['node', '-e', WORKER_DRIVER], input=json.dumps(source),
-                       text=True, check=True, timeout=8)
+        self.run_script('worker')
 
-
-WORKER_DRIVER = r"""
-const assert = require('node:assert/strict');
-const {runInNewContext} = require('node:vm');
-const script = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const {randomUUID} = require('node:crypto');
-const base = 'http://127.0.0.1:18795/worker-activity/test/';
-
-async function scenario(kind) {
-  const events = new Map();
-  const replies = [];
-  const instance = randomUUID();
-  let channel, finish, requests = 0;
-  let installed = false, activated = false, connected = false;
-  runInNewContext(script, {
-    self: {
-      location: {href: `${base}owner/${kind}.js`},
-      addEventListener: (name, listener) => events.set(name, listener),
-      skipWaiting: async () => { installed = true; },
-      clients: {claim: async () => { activated = true; }},
-    },
-    URL, AbortSignal, crypto: {randomUUID: () => instance},
-    BroadcastChannel: class {
-      constructor(name) {
-        assert.equal(name, '/worker-activity/test/');
-        channel = this;
-      }
-      postMessage(reply) { replies.push({...reply}); }
-    },
-    fetch(url, options) {
-      assert.equal(url.href, `${base}task/${kind}`);
-      assert.equal(options.method, 'POST');
-      assert.equal(options.credentials, 'omit');
-      requests++;
-      return new Promise(resolve => { finish = status => resolve({status}); });
-    },
-  });
-
-  function extendedEvent(name, data) {
-    let held;
-    events.get(name)({data, waitUntil: promise => { held = promise; }});
-    assert(held instanceof Promise || typeof held?.then === 'function');
-    return held;
-  }
-  if (kind === 'service') {
-    await extendedEvent('install');
-    await extendedEvent('activate');
-    assert(installed && activated);
-    assert.equal(channel.onmessage, undefined);
-  } else if (kind === 'shared') {
-    events.get('connect')({ports: [{start: () => { connected = true; }}]});
-    assert(connected);
-  }
-
-  function send(op, id = randomUUID(), target = kind) {
-    const data = {kind: target, op, id};
-    const pending = kind === 'service' ? extendedEvent('message', data) : channel.onmessage({data});
-    return {id, pending};
-  }
-  function expect(id, state) {
-    assert.deepEqual(replies.at(-1), {kind, id, state, instance});
-  }
-
-  assert.equal(replies.length, 0);
-  await send('task', 'invalid').pending;
-  await send('task', randomUUID(), 'other').pending;
-  assert.equal(requests, 0);
-  expect(send('probe').id, 'idle');
-  assert.equal(requests, 0);
-  const work = send('task');
-  expect(work.id, 'working');
-  expect(send('probe').id, 'working');
-  expect(send('task').id, 'busy');
-  assert.equal(requests, 1);
-  if (kind === 'service') {
-    const waiting = await Promise.race([work.pending, new Promise(resolve => setImmediate(() => resolve(true)))]);
-    assert.equal(waiting, true);
-  }
-  finish(204);
-  await work.pending;
-  await new Promise(setImmediate);
-  expect(work.id, 'done');
-  expect(send('probe').id, 'idle');
-  const failure = send('task');
-  finish(409);
-  await failure.pending;
-  await new Promise(setImmediate);
-  expect(failure.id, 'failed');
-  expect(send('probe').id, 'idle');
-  assert.equal(requests, 2);
-}
-
-(async () => {
-  for (const kind of ['dedicated', 'shared', 'service']) await scenario(kind);
-})().catch(error => { console.error(error); process.exitCode = 1; });
-"""
+    @skipUnless(shutil.which('node'), 'Node.js is required for Worker script tests')
+    def test_forward_scripts(self):
+        self.run_script('forward')

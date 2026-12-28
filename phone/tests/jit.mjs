@@ -20,8 +20,9 @@ try {
     input: patch.slice(start, patch.indexOf('diff --git ', start + 1)), encoding: 'utf8',
   });
   writeFileSync(helper, phone);
+  const forkPatch = readFileSync(new URL('../experiments/phone_fork/browser.patch', import.meta.url), 'utf8');
   forkExperiment = execFileSync('patch', ['--batch', '--silent', '--fuzz=0', '--output=-', helper], {
-    input: readFileSync(new URL('../experiments/phone_fork/browser.patch', import.meta.url)), encoding: 'utf8',
+    input: forkPatch.split('\n--- a/', 1)[0] + '\n', encoding: 'utf8',
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });

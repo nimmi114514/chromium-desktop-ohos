@@ -325,6 +325,27 @@ test('a background reply cannot replay an obsolete loading bar when returning to
   assert.equal(page.loadProgress, -1);
 });
 
+test('a failed regular document cannot be replayed after switching models', () => {
+  const page = browser();
+  page.privateMode = true;
+  page.regularState = {tabs:page.regularTabs, active:0, webDocument:true, continuableDocument:true};
+  let updates = 0;
+  page.updateContinuation = () => { ++updates; };
+  reply.call(page, {navigationTab:9, webDocument:false, continuableDocument:false});
+  assert.equal(page.regularState.webDocument, true);
+  reply.call(page, {navigationTab:8, loading:true, continuableDocument:true});
+  assert.equal(page.regularState.webDocument, true);
+  reply.call(page, {navigationTab:8, webDocument:false, continuableDocument:false});
+  assert.equal(updates, 1);
+  assert.equal(page.regularState.webDocument, false);
+  // This update still carries no committed URL.
+  reply.call(page, {navigationTab:8, webDocument:true, continuableDocument:true});
+  assert.equal(page.regularState.continuableDocument, false);
+  page.privateMode = false;
+  page.updateNavigation(page.regularState);
+  assert.equal(page.regularWebDocument, false);
+});
+
 test('phone paint recordings omit only an exact system face, never a name fallback', () => {
   const code = phoneHunks('components/paint_preview/common/serial_utils.cc');
   const ohos = code.split('#if BUILDFLAG(IS_OHOS)')[1]?.split('#elif BUILDFLAG(IS_ANDROID)')[0];

@@ -110,9 +110,18 @@ def read_leaders(shell, members):
             for pid, section in zip(members, sections, strict=True)}
 
 
+class ThreadListUnavailable(ValueError):
+    """HDC can read the process leader but cannot enumerate its threads."""
+
+
 def read_renderer_threads(shell, pid, leader):
-    cmd = f"for task in /proc/{pid}/task/[0-9]*; do\n{THREAD_READER}"
+    directory = f'/proc/{pid}/task'
+    cmd = (f'if [ -d {directory} ] && [ ! -r {directory} ]; then '
+           'echo THREAD_LIST_UNAVAILABLE; exit 0; fi\n'
+           f'for task in {directory}/[0-9]*; do\n{THREAD_READER}')
     report = shell(cmd).replace('\r', '').splitlines()
+    if report == ['THREAD_LIST_UNAVAILABLE']:
+        raise ThreadListUnavailable('Renderer thread list unavailable')
     if not report or report[-1] != 'END' or len(report) - 1 != leader['Threads']:
         raise ValueError('Missing Renderer thread status')
     threads = {}
@@ -211,6 +220,9 @@ def main():
         if shell('param get const.product.devicetype') != 'phone':
             parser.error('Expected a phone')
         print(json.dumps(sample(shell, renderer_threads=args.renderer_threads), sort_keys=True))
+    except ThreadListUnavailable:
+        parser.error('HDC cannot enumerate Renderer threads. Omit --renderer-threads '
+                     'to check process leaders only.')
     except (ValueError, OSError, subprocess.SubprocessError):
         parser.error('No reliable sample. Check HDC, process lifetimes and status field availability.')
 

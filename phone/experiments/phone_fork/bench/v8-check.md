@@ -70,15 +70,17 @@ python3 -B v8_histograms.py --layout 39bit after.json
 
 脚本检查桶、计数、加权和以及两份分布是否相容。`absent`、空样本、重复键、矛盾或缺失时以非零状态退出，应重新取整组数据。退出成功表示输入有效。示例在 39 位布局下有 2 个模式 0 样本及 1 个模式 2 样本，`all_mode_0` 为假。
 
-| 模式 | V8 预留 | Smi 地址范围 |
+| 模式 | V8 预留 | V8 已确认 Smi 低地址连续保护 |
 | --- | --- | --- |
-| 0，`kSecure` | 完整 | 不可访问 |
+| 0，`kSecure` | 完整 | 是 |
 | 1，`kInsecure` | 原因不明 | 未知 |
-| 2 | 部分 | 不可访问 |
-| 3 | 完整 | 可访问 |
-| 4 | 部分 | 可访问 |
+| 2 | 部分 | 是 |
+| 3 | 完整 | 否 |
+| 4 | 部分 | 否 |
 
-依据内核 `v8/src/api/api.cc` 的 `GetSandboxMode()`。Smi 指 V8 的小整数表示，这项检查关注低 4 GiB 地址范围。只有全部样本为模式 0 时 `all_mode_0` 才为真。`full` 和 `partial` 按大小桶计数，`smi_accessible` 与 `smi_inaccessible` 按模式桶计数，模式 1 单列 `unknown_reason`。
+依据内核 `v8/src/api/api.cc` 的 `GetSandboxMode()`。Smi 指 V8 的小整数表示。只有全部样本为模式 0 时 `all_mode_0` 才为真。`full` 和 `partial` 按大小桶计数，`smi_accessible` 与 `smi_inaccessible` 沿用 V8 模式名，模式 1 单列 `unknown_reason`。`smi_accessible` 表示缺少连续保护的证明，不能据此推断某个地址实际可读写。
+
+Chromium 158 的 `V8::IsSandboxConfiguredSecurely()` 只判断是否完整预留，模式 3 也会返回真。验收用 `GetSandboxMode() == kSecure`，同时要求 `v8/src/sandbox/sandbox.cc` 中的 `Sandbox::FinishInitialization()` 确认 `GetZeroSegmentSize()` 至少为 4 GiB 加 4 KiB。前者是沙箱自身的地址空间，后者是从地址零开始的保护区，两项独立记录。
 
 `gin/v8_initializer.cc` 在 V8 初始化时记录两项，尺寸按字节右移 30 位，单位为 GiB。按 `v8/include/v8-internal.h` 和 `v8/src/sandbox/sandbox.cc`，完整预留上报沙箱本体加两端各 64 GiB 的保护区，不含额外尾部区域。基线为 1152 GiB，39 位布局为 256 GiB。部分预留比本体小，可逐次减半至 8 GiB。基线的 256 GiB 也可能是部分预留，因此不能从大小猜布局。
 

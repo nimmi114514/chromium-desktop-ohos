@@ -1,5 +1,6 @@
 """Summarize V8 reservation diagnostics from a CDP Browser.getHistograms result."""
 import argparse
+from collections import Counter
 import json
 import re
 import sys
@@ -7,6 +8,8 @@ import sys
 
 PREFIX = 'V8.Sandbox.OhosTrial.'
 ROLES = {'Browser', 'Renderer', 'Utility', 'Other'}
+REQUEST = re.compile(r'(Hint|NoHint)\.([1-9][0-9]{0,9})'
+                     r'(?:\.Data(Below|Equal|Above|Unlimited|Zero|Changed|Unknown))?')
 MINIMUM = {
     'Layout': 8, 'Initial': 8, 'Reserved': 8, 'Mode': 0,
     'HighRetry': 0, 'Attempts': 1, 'AddressLimit': -2, 'DataLimit': -2,
@@ -35,11 +38,16 @@ def distribution(record, minimum, maximum=(1 << 31) - 1):
 
 
 def summarize(data):
-    """Return role summaries with independent marginal distributions."""
+    """Keep legacy marginals and, if reported, per-request soft-limit comparisons.
+
+    data_limit maps a byte comparison to errno counts. Unknown and Changed
+    mark missing or unequal snapshots. Never infer a pair from rounded GiB.
+    """
     if not isinstance(data, dict) or not isinstance(data.get('histograms'), list):
         raise ValueError('expected a Browser.getHistograms result object')
     roles = {}
     seen = set()
+    paired = {}
     for record in data['histograms']:
         if not isinstance(record, dict) or not isinstance(record.get('name'), str):
             raise ValueError('expected a named histogram')
@@ -55,17 +63,19 @@ def summarize(data):
             maximum = {'Mode': 4, 'Attempts': 80}.get(metric, (1 << 31) - 1)
             summary['metrics'][metric] = distribution(record, MINIMUM[metric], maximum)
             continue
-        match = re.fullmatch(r'(Hint|NoHint)\.([1-9][0-9]{0,9})', metric)
+        match = REQUEST.fullmatch(metric)
         if not match or not 8 <= int(match[2]) < (1 << 31):
             raise ValueError(f'{name}: unknown metric or invalid request size')
-        summary['mmap'].append({
-            'hint': match[1] == 'Hint',
-            'request_gib': int(match[2]),
-            'errno': distribution(record, 0),
-        })
+        hint, size = match[1] == 'Hint', int(match[2])
+        errors = distribution(record, 0)
+        if match[3]:
+            paired.setdefault((role, hint, size), {})[match[3]] = errors
+        else:
+            summary['mmap'].append({'hint': hint, 'request_gib': size, 'errno': errors})
 
     if 'Renderer' not in roles:
         raise ValueError('missing Renderer diagnostics')
+    has_pairs = bool(paired)
     for role, summary in roles.items():
         metrics = summary['metrics']
         if metrics.keys() != MINIMUM.keys():
@@ -77,8 +87,19 @@ def summarize(data):
         mmap = summary['mmap']
         if sum(sum(row['errno'].values()) for row in mmap) != attempts:
             raise ValueError(f'{role}: inconsistent mmap attempt total')
+        if has_pairs:
+            for row in mmap:
+                group = paired.pop((role, row['hint'], row['request_gib']), {})
+                combined = Counter()
+                for errors in group.values():
+                    combined.update(errors)
+                if combined != row['errno']:
+                    raise ValueError(f'{role}: missing or inconsistent data limit comparisons')
+                row['data_limit'] = group
         mmap.sort(key=lambda row: (row['request_gib'], row['hint']))
         summary.update(samples=counts.pop(), attempt_total=attempts)
+    if paired:
+        raise ValueError('data limit comparison without a matching request')
     return roles
 
 

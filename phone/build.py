@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Assemble the phone-only HAP from shared sources using the Windows API 26 SDK."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
+import re
 import sys
 from tempfile import TemporaryDirectory
 import json
@@ -28,6 +29,23 @@ PHONE_MANIFESTS = {
 def copy(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
+
+
+@contextmanager
+def verified_outputs(output, artifacts, kinds):
+    """Publish only after all requested HAPs have passed the same checks."""
+    artifacts.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=artifacts) as directory:
+        staged = []
+        for kind in kinds:
+            path = Path(directory) / f'Chromium_phone_{kind}.hap'
+            copy(output / f'chromium-default-{kind}.hap', path)
+            staged.append(path)
+        yield tuple(staged)
+        for path in staged:
+            dest = artifacts / path.name
+            path.replace(dest)
+            print(dest, flush=True)
 
 
 def win(path):
@@ -151,6 +169,20 @@ def stage_child_probe(project, studio, fork_dir=None):
     ], check=True)
 
 
+def stage_phone_libraries(project, runtime, port, args):
+    """Keep the verification list in sync with the libraries staged here."""
+    native = project / 'chromium/libs/arm64-v8a'
+    libs = ['libadapter.so', 'libchrome_main_web.so']
+    for lib in libs:
+        copy(runtime / lib, native / lib)
+    if args.experimental_phone_fork or args.phone_fork_probe:
+        copy(port / 'phone/fork/LICENSE', project / 'chromium/src/main/resources/rawfile/phone_fork.LICENSE')
+    if args.child_process_probe or args.phone_fork_probe:
+        stage_child_probe(project, args.studio, port / 'phone/fork' if args.phone_fork_probe else None)
+        libs.append('libchildprobe.so')
+    return native, libs
+
+
 def prepare_signing_profile(project, supplied):
     profile = project / 'build-profile.json5'
     if supplied:
@@ -196,18 +228,37 @@ def profile_has_web_fido(profile, project):
 
 
 FORK_LIMITS = (2, 3, 4)
+FORK_LAUNCH_OPTION = (rb'--(?:user-data-dir|remote-debugging-(?:port|address|pipe)|'
+                      rb'load-extension|disable-extensions-except|disable-sync|'
+                      rb'disable-background-networking|no-sandbox|disable-seccomp-filter-sandbox|'
+                      rb'renderer-process-limit)(?:=[^\x00\'"\r\n]*)?')
 V8_RUNTIME_FILES = ('libadapter.so', 'libchrome_main_web.so', 'resources.pak', 'snapshot_blob.bin')
 V8_RUNTIME_RECORD = 'v8-39bit.sha256'
+
+
+def check_fork_launch_options(helper, abc):
+    """Catch cached diagnostic ArkTS even when both native libraries match."""
+    # Skip comments (including the tokenizer's example switches) while keeping
+    # quoted URLs intact. Compare static literals to terminated ABC strings.
+    tokens = re.finditer(rb"""//[^\r\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                         helper, re.DOTALL)
+    literals = (match[0][1:-1] for match in tokens if not match[0].startswith(b'/'))
+    staged = {literal for literal in literals if re.fullmatch(FORK_LAUNCH_OPTION, literal)}
+    packed = set(re.findall(b'(' + FORK_LAUNCH_OPTION + rb')\x00', abc))
+    if staged != packed or not any(option.startswith(b'--user-data-dir=') for option in staged):
+        # Never print a profile directory or debugging address in a build log.
+        raise ValueError('Phone fork launch options differ from staged CmdArgsHelper.ets')
 
 
 def check_engine_process_mode(runtime, experimental):
     # The adapter defines these functions and the experimental engine imports them.
     fork_browser = b'_ZN4ohos10phone_fork18IsPhoneForkBrowserEv'
-    known_dead = b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi'
-    known_dead_support = []
+    fork_apis = (b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi',
+                 b'_ZN4ohos10phone_fork26IsPhoneForkServerConnectedEv')
+    supported_apis = []
     for library, undefined in (('libadapter.so', False), ('libchrome_main_web.so', True)):
         symbols = subprocess.check_output(['readelf', '--wide', '--dyn-syms', runtime / library])
-        roles = {fork_browser: set(), known_dead: set()}
+        roles = {name: set() for name in (fork_browser, *fork_apis)}
         for line in symbols.splitlines():
             fields = line.split(maxsplit=8)
             if len(fields) < 8 or fields[7] not in roles:
@@ -218,11 +269,12 @@ def check_engine_process_mode(runtime, experimental):
         expected_role = {(b'FUNC', b'GLOBAL', b'DEFAULT', undefined)}
         if roles[fork_browser] != (expected_role if experimental else set()):
             raise ValueError(f'Unexpected phone engine process configuration in {library}')
-        if roles[known_dead] and (not experimental or roles[known_dead] != expected_role):
-            raise ValueError(f'Unexpected phone fork ABI symbol in {library}')
-        known_dead_support.append(bool(roles[known_dead]))
+        for name in fork_apis:
+            if roles[name] and (not experimental or roles[name] != expected_role):
+                raise ValueError(f'Unexpected phone fork ABI symbol in {library}')
+        supported_apis.append({name for name in fork_apis if roles[name]})
 
-    if known_dead_support[0] != known_dead_support[1]:
+    if supported_apis[0] != supported_apis[1]:
         raise ValueError('Mismatched phone fork ABI. Rebuild libadapter.so and libchrome_main_web.so together')
 
 
@@ -382,9 +434,6 @@ def build_phone(args, parser, stack):
     # Materialize a separate DevEco project. The desktop signing profile and
     # desktop build outputs are never inputs to the phone build.
     stage_shared_sources(project)
-    if args.experimental_phone_fork:
-        stage_fork_policy(project, args.phone_renderer_limit or 4,
-                          args.phone_process_per_site, args.phone_v8_optimize_for_size)
     # Both shells use the same HUKS session handling and BLE service filters.
     for name in ('PhoneCable.ets', 'PhoneGpmVerification.ets'):
         copy(ROOT / 'web_engine/src/main/ets/passkeys' / name,
@@ -441,6 +490,9 @@ def build_phone(args, parser, stack):
                        ('ets/PhoneTileMenu.ets', 'chromium/src/main/ets/pages/PhoneTileMenu.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
+    if args.experimental_phone_fork:
+        stage_fork_policy(project, args.phone_renderer_limit or 4,
+                          args.phone_process_per_site, args.phone_v8_optimize_for_size)
     stage_domain_suffixes(port, project)
     # The starting window draws at intrinsic pixel size. Its density variants
     # in phone/resources are separate from both high-resolution launcher icons.
@@ -464,15 +516,9 @@ def build_phone(args, parser, stack):
         # prepare_chromium_runtime staged the desktop snapshot. The engine and
         # its startup snapshot must use the same sandboxed pointer layout.
         copy(runtime / 'snapshot_blob.bin', project / 'web_engine/src/main/resources/resfile/snapshot_blob.bin')
-    native = project / 'chromium/libs/arm64-v8a'
-    libs = ['libadapter.so', 'libchrome_main_web.so']
-    for lib in libs:
-        copy(runtime / lib, native / lib)
-    if args.experimental_phone_fork or args.phone_fork_probe:
-        copy(port / 'phone/fork/LICENSE', project / 'chromium/src/main/resources/rawfile/phone_fork.LICENSE')
-    if probe:
-        stage_child_probe(project, args.studio, port / 'phone/fork' if args.phone_fork_probe else None)
-        libs.append('libchildprobe.so')
+    native, libs = stage_phone_libraries(project, runtime, port, args)
+    if args.experimental_phone_fork:
+        launch_helper = (project / 'web_engine/src/main/ets/utils/CmdArgsHelper.ets').read_bytes()
     subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                     '-File', win(PHONE / 'build.ps1'), '-Project', win(project),
                     '-Studio', win(args.studio)], check=True)
@@ -495,75 +541,55 @@ def build_phone(args, parser, stack):
         artifacts /= 'native-passkeys'
     elif args.without_native_passkeys:
         artifacts /= 'compat'
-    if args.phone_v8_39bit:
-        artifacts.mkdir(parents=True, exist_ok=True)
-        publication = Path(stack.enter_context(TemporaryDirectory(dir=artifacts)))
-        expected_libraries = {lib: allocated_sections(runtime / lib) for lib in libs}
+    expected_libraries = {lib: allocated_sections(native / lib) for lib in libs}
+    if args.experimental_phone_fork:
         for lib, sections in expected_libraries.items():
-            if allocated_sections(native / lib) != sections:
-                raise ValueError(f'Staged native code differs from the 39-bit phone runtime: {lib}')
-    for kind in kinds:
-        hap = output / f'chromium-default-{kind}.hap'
-        if args.phone_v8_39bit:
-            # Verify the private file that will actually replace the output.
-            dest = publication / f'Chromium_phone_{kind}.hap'
-            copy(hap, dest)
-            hap = dest
-        with ZipFile(hap) as archive, TemporaryDirectory() as temp:
-            metadata = json.loads(archive.read('module.json'))
-            if args.phone_v8_39bit:
-                check_v8_hap_resources(archive, runtime)
-            if ('libs/arm64-v8a/libchildprobe.so' in archive.namelist()) != probe:
-                raise ValueError('Unexpected child process probe packaging')
-            abc = archive.read('ets/modules.abc')
-            if (b'--ohos-phone-fork' in abc) != args.experimental_phone_fork:
-                raise ValueError('Unexpected phone fork launch policy')
-            if (b'--ohos-phone-v8-optimize-for-size' in abc) != args.phone_v8_optimize_for_size:
-                raise ValueError('Unexpected V8 size trial in phone HAP')
-            if args.experimental_phone_fork:
-                limits = [n for n in FORK_LIMITS if f'--renderer-process-limit={n}'.encode() in abc]
-                if limits != [args.phone_renderer_limit or 4]:
-                    raise ValueError('Unexpected renderer reuse threshold in phone HAP')
-                if (b'--process-per-site' in abc) != args.phone_process_per_site:
-                    raise ValueError('Unexpected process-per-site configuration in phone HAP')
-            check_passkey_permission(metadata['module'], web_fido)
-            summary = json.loads(archive.read('pack.info'))['summary']['app']
-            for key in ('bundleName', 'versionName', 'versionCode'):
-                if metadata['app'][key] != identity[key]:
-                    raise ValueError(f'Unexpected {key} in module.json')
-            if (summary['bundleName'] != identity['bundleName'] or
-                    summary['version']['name'] != identity['versionName'] or
-                    summary['version']['code'] != identity['versionCode']):
-                raise ValueError('Unexpected phone bundle or version in pack.info')
-            assert metadata['module']['deviceTypes'] == ['phone']
-            if [ability['name'] for ability in metadata['module']['abilities']] != ['EntryAbility']:
-                raise ValueError('The phone HAP must have one browser UIAbility')
-            if any(Path(name).name in {'libphoneprivate.so', 'libphoneprivate158.so'} for name in archive.namelist()):
-                raise ValueError('The phone HAP contains a second incognito runtime')
-            assert archive.testzip() is None
-            for lib in libs:
-                member = 'libs/arm64-v8a/' + lib
-                if args.phone_v8_39bit and archive.namelist().count(member) != 1:
-                    raise ValueError(f'Expected one {lib} in the 39-bit phone HAP')
-                packed = archive.extract(member, temp)
-                sections = expected_libraries[lib] if args.phone_v8_39bit else allocated_sections(native / lib)
-                if allocated_sections(Path(packed)) != sections:
-                    raise ValueError(f'Packaged native code differs from phone build: {lib}')
-        if args.phone_v8_39bit:
-            continue
-        dest = artifacts / f'Chromium_phone_{kind}.hap'
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=dest.parent) as stage:
-            staged = Path(stage) / dest.name
-            shutil.copy2(hap, staged)
-            staged.replace(dest)
-        print(dest, flush=True)
-    if args.phone_v8_39bit:
-        for kind in kinds:
-            name = f'Chromium_phone_{kind}.hap'
-            dest = artifacts / name
-            (publication / name).replace(dest)
-            print(dest, flush=True)
+            if allocated_sections(runtime / lib) != sections:
+                raise ValueError(f'Staged native code differs from the phone fork runtime: {lib}')
+    with verified_outputs(output, artifacts, kinds) as packages:
+        for hap in packages:
+            with ZipFile(hap) as archive, TemporaryDirectory() as temp:
+                metadata = json.loads(archive.read('module.json'))
+                if args.phone_v8_39bit:
+                    check_v8_hap_resources(archive, runtime)
+                if ('libs/arm64-v8a/libchildprobe.so' in archive.namelist()) != probe:
+                    raise ValueError('Unexpected child process probe packaging')
+                abc = archive.read('ets/modules.abc')
+                if (b'--ohos-phone-fork' in abc) != args.experimental_phone_fork:
+                    raise ValueError('Unexpected phone fork launch policy')
+                if (b'/phoneCriticalMemory' in abc) != args.experimental_phone_fork:
+                    raise ValueError('Unexpected phone fork memory notification policy')
+                if (b'--ohos-phone-v8-optimize-for-size' in abc) != args.phone_v8_optimize_for_size:
+                    raise ValueError('Unexpected V8 size trial in phone HAP')
+                if args.experimental_phone_fork:
+                    check_fork_launch_options(launch_helper, abc)
+                    limits = [n for n in FORK_LIMITS if f'--renderer-process-limit={n}'.encode() in abc]
+                    if limits != [args.phone_renderer_limit or 4]:
+                        raise ValueError('Unexpected renderer reuse threshold in phone HAP')
+                    if (b'--process-per-site' in abc) != args.phone_process_per_site:
+                        raise ValueError('Unexpected process-per-site configuration in phone HAP')
+                check_passkey_permission(metadata['module'], web_fido)
+                summary = json.loads(archive.read('pack.info'))['summary']['app']
+                for key in ('bundleName', 'versionName', 'versionCode'):
+                    if metadata['app'][key] != identity[key]:
+                        raise ValueError(f'Unexpected {key} in module.json')
+                if (summary['bundleName'] != identity['bundleName'] or
+                        summary['version']['name'] != identity['versionName'] or
+                        summary['version']['code'] != identity['versionCode']):
+                    raise ValueError('Unexpected phone bundle or version in pack.info')
+                assert metadata['module']['deviceTypes'] == ['phone']
+                if [ability['name'] for ability in metadata['module']['abilities']] != ['EntryAbility']:
+                    raise ValueError('The phone HAP must have one browser UIAbility')
+                if any(Path(name).name in {'libphoneprivate.so', 'libphoneprivate158.so'} for name in archive.namelist()):
+                    raise ValueError('The phone HAP contains a second incognito runtime')
+                assert archive.testzip() is None
+                for lib in libs:
+                    member = 'libs/arm64-v8a/' + lib
+                    if archive.namelist().count(member) != 1:
+                        raise ValueError(f'Expected one {lib} in the phone HAP')
+                    packed = archive.extract(member, temp)
+                    if allocated_sections(Path(packed)) != expected_libraries[lib]:
+                        raise ValueError(f'Packaged native code differs from phone build: {lib}')
     if not args.build_profile:
         (artifacts / 'Chromium_phone_signed.hap').unlink(missing_ok=True)
 

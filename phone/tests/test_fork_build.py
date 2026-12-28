@@ -7,16 +7,100 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from phone.build import (PHONE, ROOT, check_engine_process_mode, check_v8_runtime,
-                         check_v8_hap_resources, main, stage_fork_policy, stage_manifests,
-                         stage_v8_runtime)
+from phone.build import (PHONE, ROOT, check_engine_process_mode, check_fork_launch_options,
+                         check_v8_hap_resources, check_v8_runtime, main, stage_fork_policy,
+                         stage_manifests, stage_phone_libraries, stage_v8_runtime, verified_outputs)
 
 
 class PhoneForkBuildTest(unittest.TestCase):
+    def test_stage_and_check_probe_library_only_in_probe_packages(self):
+        with TemporaryDirectory() as root:
+            port = Path(root)
+            fork = port / 'phone/fork'
+            fork.mkdir(parents=True)
+            (fork / 'LICENSE').write_bytes(b'license')
+            main = {'libadapter.so', 'libchrome_main_web.so'}
+            for name in main:
+                (port / name).write_bytes(name.encode())
+
+            def probe_library(project, studio, fork_dir):
+                (project / 'chromium/libs/arm64-v8a/libchildprobe.so').write_bytes(b'probe')
+
+            for mode in ('regular', 'experimental_phone_fork', 'child_process_probe', 'phone_fork_probe'):
+                project = port / mode
+                args = SimpleNamespace(studio=port, experimental_phone_fork=mode == 'experimental_phone_fork',
+                                       child_process_probe=mode == 'child_process_probe',
+                                       phone_fork_probe=mode == 'phone_fork_probe')
+                with self.subTest(mode=mode), patch('phone.build.stage_child_probe',
+                                                   side_effect=probe_library) as probe:
+                    native, libs = stage_phone_libraries(project, port, port, args)
+                    expected = main.copy()
+                    if mode.endswith('_probe'):
+                        expected.add('libchildprobe.so')
+                        probe.assert_called_once_with(project, port, fork if args.phone_fork_probe else None)
+                    else:
+                        probe.assert_not_called()
+                    self.assertCountEqual(libs, expected)
+                    self.assertCountEqual((item.name for item in native.iterdir()), expected)
+                    license_path = project / 'chromium/src/main/resources/rawfile/phone_fork.LICENSE'
+                    self.assertEqual(license_path.exists(), 'phone_fork' in mode)
+
+    def test_reject_cached_diagnostic_launch_options(self):
+        helper = b"""["--user-data-dir=/app/regular", '--renderer-process-limit=4']"""
+        abc = b'--renderer-process-limit=4\x00--user-data-dir=/app/regular\x00'
+        check_fork_launch_options(helper, abc)
+        stale = [abc.replace(b'regular', b'regular-test'), abc.replace(b'=4', b'=40'),
+                 abc.split(b'\x00', 1)[0] + b'\x00']
+        for extra in (b'--remote-debugging-port=1234', b'--remote-debugging-address=localhost',
+                      b'--remote-debugging-pipe', b'--load-extension=/fixture',
+                      b'--disable-extensions-except=/fixture', b'--disable-sync',
+                      b'--disable-background-networking', b'--no-sandbox',
+                      b'--disable-seccomp-filter-sandbox', b'--user-data-dir=/app/other'):
+            stale.append(abc + extra + b'\x00')
+        for index, candidate in enumerate(stale):
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'launch options') as e:
+                check_fork_launch_options(helper, candidate)
+            self.assertNotIn('/app/', str(e.exception))
+
+    def test_compare_staged_literals_without_pinning_a_profile(self):
+        helper = b"""/* '--no-sandbox' */
+            ["https://example.test/", '--user-data-dir=/app/other',
+             "--renderer-process-limit=3"] // "--load-extension=/other"
+        """
+        abc = b'--user-data-dir=/app/other\x00--renderer-process-limit=3\x00--other\x00'
+        check_fork_launch_options(helper, abc)
+        with self.assertRaisesRegex(ValueError, 'launch options'):
+            check_fork_launch_options(b'', b'')
+
+    def test_late_verification_failure_preserves_both_packages(self):
+        with TemporaryDirectory() as root:
+            output, artifacts = Path(root) / 'input', Path(root) / 'output'
+            output.mkdir()
+            artifacts.mkdir()
+            kinds = ('unsigned', 'signed')
+            for kind in kinds:
+                (output / f'chromium-default-{kind}.hap').write_bytes(b'new')
+                (artifacts / f'Chromium_phone_{kind}.hap').write_bytes(b'old')
+            with self.assertRaisesRegex(OSError, 'second package'):
+                with verified_outputs(output, artifacts, kinds) as packages:
+                    self.assertEqual(len(packages), 2)
+                    self.assertEqual(packages[0].read_bytes(), b'new')
+                    raise OSError('second package')
+            self.assertEqual(sorted(p.read_bytes() for p in artifacts.iterdir()),
+                             [b'old', b'old'])
+            with patch('sys.stdout', new=StringIO()):
+                with verified_outputs(output, artifacts, kinds) as packages:
+                    for package in packages:
+                        self.assertEqual(package.read_bytes(), b'new')
+                    (output / 'chromium-default-signed.hap').write_bytes(b'replaced')
+            self.assertEqual(sorted(p.read_bytes() for p in artifacts.iterdir()),
+                             [b'new', b'new'])
+
     def test_39bit_runtime_requires_the_same_four_build_outputs(self):
         files = ('libadapter.so', 'libchrome_main_web.so', 'resources.pak', 'snapshot_blob.bin')
         with TemporaryDirectory() as directory:
@@ -113,19 +197,22 @@ class PhoneForkBuildTest(unittest.TestCase):
     def test_matching_adapter_and_engine_required_for_either_process_mode(self):
         fork_browser = b'_ZN4ohos10phone_fork18IsPhoneForkBrowserEv'
         known_dead = b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi'
+        connected = b'_ZN4ohos10phone_fork26IsPhoneForkServerConnectedEv'
 
         def symbol_row(section, name):
             return b'  81: 0000000000000000  0 FUNC GLOBAL DEFAULT %s %s\n' % (section, name)
 
-        for experimental, adapter, engine in product((False, True), range(3), range(3)):
+        for experimental, adapter, engine in product((False, True), range(4), range(4)):
             with self.subTest(experimental=experimental, adapter=adapter, engine=engine):
                 # Mode 0 has only similarly named functions, 1 has the old ABI,
-                # and 2 adds the KnownDead function to the same fork ABI.
+                # 2 adds child reaping, and 3 adds the server state query.
                 with patch('phone.build.subprocess.check_output', side_effect=[
                         symbol_row(section, fork_browser + b'_other')
                         + symbol_row(section, known_dead + b'_other')
+                        + symbol_row(section, connected + b'_other')
                         + (symbol_row(section, fork_browser) if mode else b'')
-                        + (symbol_row(section, known_dead) if mode == 2 else b'')
+                        + (symbol_row(section, known_dead) if mode >= 2 else b'')
+                        + (symbol_row(section, connected) if mode >= 3 else b'')
                         for section, mode in ((b'15', adapter), (b'UND', engine))
                 ]):
                     if adapter == engine and bool(adapter) == experimental:
@@ -137,6 +224,9 @@ class PhoneForkBuildTest(unittest.TestCase):
         adapter = symbol_row(b'15', fork_browser) + symbol_row(b'15', known_dead)
         engine = symbol_row(b'UND', fork_browser) + symbol_row(b'UND', known_dead)
         for adapter_symbols, engine_symbols, message in (
+                (adapter + symbol_row(b'UND', connected), engine, 'ABI symbol in libadapter'),
+                (adapter, engine + symbol_row(b'15', connected), 'ABI symbol in libchrome_main_web'),
+                (adapter, engine.replace(known_dead, connected), 'Mismatched phone fork ABI'),
                 (engine, engine, 'process configuration in libadapter'),
                 (adapter, adapter, 'process configuration in libchrome_main_web'),
                 (adapter.replace(symbol_row(b'15', known_dead), symbol_row(b'UND', known_dead)),
@@ -171,6 +261,8 @@ class PhoneForkBuildTest(unittest.TestCase):
 
     def test_limits_are_staged_only_in_the_generated_shell(self):
         relative = Path('web_engine/src/main/ets/utils/CmdArgsHelper.ets')
+        entry_source = (PHONE / 'ets/EntryAbility.ets').read_bytes()
+        self.assertNotIn(b'/phoneCriticalMemory', entry_source)
         patch = (PHONE / 'native/phone-hap.patch').read_text()
         start = patch.index(f'diff --git a/{relative} ')
         helper_patch = patch[start:].split('\ndiff --git ', 1)[0] + '\n'
@@ -178,6 +270,8 @@ class PhoneForkBuildTest(unittest.TestCase):
             project = Path(directory)
             helper = project / relative
             helper.parent.mkdir(parents=True)
+            entry = project / 'chromium/src/main/ets/entryability/EntryAbility.ets'
+            entry.parent.mkdir(parents=True)
             helper.write_bytes((ROOT / relative).read_bytes())
             subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], cwd=project,
                            input=helper_patch, text=True, check=True)
@@ -187,19 +281,26 @@ class PhoneForkBuildTest(unittest.TestCase):
             for limit, per_site, size_trial in product((2, 3, 4), (False, True), (False, True)):
                 with self.subTest(limit=limit, per_site=per_site, size_trial=size_trial):
                     helper.write_text(regular)
+                    entry.write_bytes(entry_source)
                     stage_fork_policy(project, limit, per_site, size_trial)
+                    self.assertEqual(entry.read_bytes().count(b'/phoneCriticalMemory'), 1)
                     staged = helper.read_text()
                     self.assertEqual(re.findall(r'--renderer-process-limit=(\d+)', staged),
                                      [str(limit)])
+                    profile = re.search(r'--user-data-dir=[^"\']+', staged).group().encode()
+                    check_fork_launch_options(helper.read_bytes(), profile + b'\x00' +
+                                               f'--renderer-process-limit={limit}\x00'.encode())
                     self.assertEqual('--process-per-site' in staged, per_site)
                     self.assertEqual('--ohos-phone-v8-optimize-for-size' in staged, size_trial)
                     self.assertEqual(staged.count('--enable-features'), regular.count('--enable-features'))
                     self.assertIn('--ohos-phone-fork', staged)
                     self.assertIn('--ohos-phone-renderer-fallback', staged)
             helper.write_text(regular)
+            entry.write_bytes(entry_source)
             with self.assertRaises(ValueError):
                 stage_fork_policy(project, 1)
             self.assertEqual(helper.read_text(), regular)
+            self.assertEqual(entry.read_bytes(), entry_source)
 
     def test_limit_requires_opt_in(self):
         modes = ([], ['--phone-fork-probe'], ['--child-process-probe'])
