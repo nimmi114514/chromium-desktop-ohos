@@ -21,6 +21,7 @@ export interface SettingsGroup {
 // Only index settings metadata. In particular, don't search account identities,
 // custom URLs, site exceptions, form values or the user's browsing history.
 export interface SettingsSearchState {
+  siteSearchEnabled?: boolean;
   largeScreen: boolean;
   showHome: boolean;
   signedIn: boolean;
@@ -49,17 +50,27 @@ function normalized(value: string): string {
 // Use Android SettingsIndexData's title / partial title / summary order,
 // keeping the original preference order within each rank. Descendants inherit their top-level settings category.
 class SettingsIndex {
+  private recent: string[] = [];
+  private current = new Map<string, SettingsMatch>();
   private query: string;
   private sections = new Map<string, string>();
   private ranks: Map<string, SettingsMatch[]>[] = [
     new Map<string, SettingsMatch[]>(), new Map<string, SettingsMatch[]>(), new Map<string, SettingsMatch[]>()
   ];
 
-  constructor(query: string) {
+  constructor(query: string, recent: string[]) {
+    this.recent = recent;
     this.query = normalized(query);
   }
 
   add(heading: string, title: string, summary: string = '', page: string = heading): void {
+    if (!this.query) {
+      const key = settingsKey(page, title);
+      if (this.recent.includes(key) && !this.current.has(key)) {
+        this.current.set(key, { title, summary, page });
+      }
+      return;
+    }
     const name = normalized(title);
     const rank = name === this.query ? 0 : name.includes(this.query) ? 1 : 2;
     if (rank === 2 && !normalized(summary).includes(this.query)) { return; }
@@ -82,6 +93,14 @@ class SettingsIndex {
   }
 
   results(): SettingsGroup[] {
+    if (!this.query) {
+      const items: SettingsMatch[] = [];
+      this.recent.forEach((key: string) => {
+        const item = this.current.get(key);
+        if (item) { items.push(item); }
+      });
+      return items.length ? [{ heading: '最近用过', items }] : [];
+    }
     const byPage = new Map<string, SettingsGroup>();
     this.ranks.forEach((groups: Map<string, SettingsMatch[]>) => {
       groups.forEach((items: SettingsMatch[], heading: string) => {
@@ -202,6 +221,7 @@ function siteSettings(index: SettingsIndex, sites: SiteSetting[]): void {
   index.link(parent, '缩放');
   index.link(parent, '已存储的数据');
   sites.forEach((site: SiteSetting) => {
+    const parent = site.key === 'darkWeb' ? '外观' : '网站设置';
     const title = siteLabels.get(site.key);
     if (!title) { return; }
     const page = 'site/' + site.key;
@@ -223,10 +243,37 @@ function siteSettings(index: SettingsIndex, sites: SiteSetting[]): void {
   });
 }
 
-export function searchSettings(query: string, state: SettingsSearchState): SettingsGroup[] {
-  if (!query.trim()) { return []; }
-  const index = new SettingsIndex(query.trim());
+// Android RecentSearchQueue uses insertion order. Keep only entry keys, never
+// the typed query or summaries. Resolve them against the current settings index.
+function settingsKey(page: string, title: string): string {
+  return page + '\n' + title;
+}
+
+function recentKeys(saved: string): string[] {
+  if (!saved || saved === '[]') { return []; }
+  try {
+    const keys = JSON.parse(saved) as string[];
+    if (Array.isArray(keys) && keys.length <= 3 &&
+      keys.every((key: string) => typeof key === 'string' && key.includes('\n'))) {
+      return keys.filter((key: string, i: number) => keys.indexOf(key) === i);
+    }
+  } catch (_) {}
+  return [];
+}
+
+export function rememberSetting(saved: string, page: string, title: string): string {
+  const keys = recentKeys(saved);
+  const key = settingsKey(page, title);
+  if (page && title && !keys.includes(key)) { keys.push(key); }
+  return JSON.stringify(keys.slice(-3));
+}
+
+export function searchSettings(query: string, state: SettingsSearchState, saved: string = '[]'): SettingsGroup[] {
+  const recent = query.trim() ? [] : recentKeys(saved);
+  if (!query.trim() && !recent.length) { return []; }
+  const index = new SettingsIndex(query.trim(), recent);
   accountSettings(index, state);
+  if (state.siteSearchEnabled) { index.link('搜索引擎', '管理搜索引擎和网站搜索'); }
   basicSettings.forEach((page: string) => {
     if (!state.largeScreen || page !== '地址栏') { index.add('基本', page, state.summary(page), page); }
   });

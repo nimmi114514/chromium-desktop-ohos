@@ -64,7 +64,8 @@ import lazy { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch
 import lazy { ClearPreview, PhoneDeletion } from './PhoneDeletion';
 import lazy { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
-import { advancedSettings, basicSettings, toolbarActions, searchSettings, SettingsGroup } from './PhoneSettingsSearch';
+import { PhoneSiteSearch, SiteSearchEngine } from './PhoneSiteSearch';
+import { advancedSettings, basicSettings, toolbarActions, searchSettings, rememberSetting, SettingsGroup } from './PhoneSettingsSearch';
 import { PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import lazy { PhoneHelp } from './PhoneHelp';
 import lazy { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
@@ -176,13 +177,8 @@ interface HubIntent {
   group?: string;
   title?: string;
 }
-interface SearchEngine {
-  id: string;
-  title: string;
+interface SearchEngine extends SiteSearchEngine {
   recent?: boolean;
-  keyword?: string;
-  site?: string;
-  google?: boolean;
 }
 interface PhoneLanguage {
   id: string;
@@ -505,6 +501,8 @@ interface BrowserState extends PhoneSiteDetails {
   zoomOrigin?: string;
   zoomPercent?: number;
   selectedEngineId?: string;
+  siteSearchEnabled?: boolean;
+  engineError?: string;
   homeProvider?: HomeProvider;
   discoverRequest?: number;
   discoverStatus?: string;
@@ -561,6 +559,7 @@ PersistentStorage.persistProp('phoneShowHome', true);
 PersistentStorage.persistProp('phonePrivateLock', false);
 PersistentStorage.persistProp('phoneGoogleBiometrics', true);
 PersistentStorage.persistProp('phoneShowZoom', false);
+PersistentStorage.persistProp('phoneRecentSettings', '[]');
 PersistentStorage.persistProp('phoneCustomHome', '');
 PersistentStorage.persistProp('phoneToolbarShortcutEnabled', false);
 PersistentStorage.persistProp('phoneToolbarShortcutAction', '分享此页');
@@ -790,6 +789,7 @@ struct PhoneBrowser {
   @State libraryReply: LibraryReply = { request: 0, rows: [], next: '' };
   @State searchingSettings: boolean = false;
   @State settingsQuery: string = '';
+  @StorageLink('phoneRecentSettings') recentSettings: string = '[]';
   @State preferences: SiteSetting[] = [];
   private googleVerification: PhoneGpmVerification = new PhoneGpmVerification();
   @StorageLink('phoneGoogleBiometrics') googleBiometrics: boolean = true;
@@ -950,6 +950,9 @@ struct PhoneBrowser {
   @State historyNotice: HistoryNotice = { request: 0, otherForms: false };
   @State historyClearResult: number = 0;
   @State engines: SearchEngine[] = [];
+  @State siteSearchEnabled: boolean = false;
+  @State engineResult: number = 0;
+  @State engineError: string = '';
   @State siteSettings: SiteSetting[] = [];
   @State suggestions: SearchSuggestion[] = [];
   @State @Watch('syncBarColors') finding: boolean = false;
@@ -1659,6 +1662,14 @@ struct PhoneBrowser {
         return;
       }
       if (state.imageSearchFailed) { this.showNotice('无法使用此图片搜索'); return; }
+      if (state.siteSearchEnabled !== undefined) { this.siteSearchEnabled = state.siteSearchEnabled; }
+      if (state.engineError !== undefined) {
+        this.engineError = state.engineError;
+        this.engineResult++;
+        if (this.engineError && this.currentSettingsPage() !== '管理搜索引擎和网站搜索') {
+          this.showNotice(this.engineError);
+        }
+      }
       if (state.engine !== undefined) {
         const provider: HomeProvider = state.homeProvider ||
           { google: false, hasLogo: false, images: false, site: '' };
@@ -9690,7 +9701,7 @@ struct PhoneBrowser {
     if (name === '账号') { this.openAccount(); return; }
     if (name === '删除浏览数据') { this.advancedDeletion(6); return; }
     if (name === '通知') { this.openNotificationSettings(); return; }
-    if (name === '网站设置') { this.send('siteSettings'); }
+    if (name === '网站设置' || name === '外观') { this.send('siteSettings'); }
     if (name === '缩放') {
       this.siteZooms = [];
       this.send('siteSettings', JSON.stringify({rulesFor:'zoom'}));
@@ -9705,7 +9716,7 @@ struct PhoneBrowser {
       this.siteRules = [];
       this.send('siteSettings', JSON.stringify({rulesFor:this.rulesFor}));
     }
-    if (name === '搜索引擎') { this.send('engines'); }
+    if (name === '搜索引擎' || name === '管理搜索引擎和网站搜索') { this.send('engines'); }
     this.pushSetting(name, true, match);
   }
 
@@ -9722,8 +9733,10 @@ struct PhoneBrowser {
   }
 
   private settingsMatches(): SettingsGroup[] {
-    if (!this.settingsQuery.trim()) { return []; }
+    const saved = this.privateMode ? '[]' : this.recentSettings;
+    if (!this.settingsQuery.trim() && saved === '[]') { return []; }
     return searchSettings(this.settingsQuery, {
+      siteSearchEnabled: this.siteSearchEnabled,
       largeScreen: this.largeScreen, showHome: this.showHome, signedIn: !!this.account.email,
       canSignout: !!this.account.canSignout, canEncrypt: !!this.account.canEncrypt, syncAll: this.account.full,
       syncTypes: this.orderedSyncTypes().map((item: SyncTypeRow) => syncNames.get(item.key) || item.key),
@@ -9733,7 +9746,7 @@ struct PhoneBrowser {
       systemPasskeyDetail: this.passkeySystemDetail(), googlePasskeyDetail: this.passkeyGoogleDetail(),
       biometrics: this.googleBiometricAvailable,
       sites: this.siteSettings, summary: (page: string) => this.prefSummary(page)
-    });
+    }, saved);
   }
 
   private openSettingsSearch(): void {
@@ -10214,7 +10227,7 @@ struct PhoneBrowser {
                 open:() => this.openPreference('第三方 Cookie')})
             }
             this.siteCategory(['javascript','images','popups','sound','intrusive','protectedMedia','identity',
-              'antiAbuse','siteData','desktop','darkWeb','backgroundSync','automaticDownloads','optimizer'])
+              'antiAbuse','siteData','desktop','backgroundSync','automaticDownloads','optimizer'])
             PreferenceRow({label:'缩放',open:() => this.openPreference('缩放')})
             PreferenceRow({label:'已存储的数据',open:() => this.openPreference('已存储的数据')})
             this.nativeSwitch('unusedPermissions','移除未使用的网站的权限','自动移除您最近未访问的网站的权限')
@@ -10326,7 +10339,7 @@ struct PhoneBrowser {
             isSelected: this.bottomToolbar,
             choose: () => { this.bottomToolbar = true; } })
         } else if (name === '外观') {
-          this.preferencesList(() => ['主题', '工具栏中的快捷方式'])
+          this.preferencesList(() => ['主题', 'site/darkWeb', '工具栏中的快捷方式'])
         } else if (name === '工具栏中的快捷方式') {
           Image($r('app.media.phone_toolbar_shortcut_header')).width('100%').constraintSize({maxWidth:360})
             .height(120).objectFit(ImageFit.Contain).accessibilityLevel('no')
@@ -10520,7 +10533,11 @@ struct PhoneBrowser {
             PhoneSettingsResults({ groups: this.settingsMatches(), query: this.settingsQuery,
               bottom: Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight)),
               topSpacing: this.windowHeight / 6,
-              open: (page: string, title: string) => this.openSettingsResult(page, title), help: () => this.openSettingsResult('帮助和反馈') })
+              clearRecent: () => { this.recentSettings = '[]'; },
+              open: (page: string, title: string) => {
+                if (!this.privateMode) { this.recentSettings = rememberSetting(this.recentSettings, page, title); }
+                this.openSettingsResult(page, title);
+              }, help: () => this.openSettingsResult('帮助和反馈') })
           }.width('100%').height('100%').constraintSize({ maxWidth: WIDE_CONTENT_WIDTH })
             .backgroundColor(this.colors.ntp).transition(settingsSearchTransition(splitSettings(this.windowWidth)))
         }
@@ -10601,11 +10618,25 @@ struct PhoneBrowser {
         }
       } else if (name === '网站设置' || name.startsWith('site/')) {
         this.sitePreferences(name.startsWith('site/') ? name.substring(5) : '')
+      } else if (name === '管理搜索引擎和网站搜索' && this.siteSearchEnabled) {
+        PhoneSiteSearch({ engines: this.engines, selected: this.selectedEngineId, bottom: this.bottomInset,
+          result: this.engineResult, error: this.engineError, icons: this.icons,
+          send: (action: string, value: string) => this.send(action, value) })
       } else if (name === '搜索引擎') {
         PhonePageScroll({ endInset: this.bottomInset }) {
           Column() {
-            this.engineChoices(() => this.engines.filter((item: SearchEngine) => !item.recent))
-            if (this.engines.some((e: SearchEngine) => !!e.recent)) {
+            this.engineChoices(() => this.engines.filter((item: SearchEngine) => this.siteSearchEnabled ?
+              item.id === this.selectedEngineId || (!item.custom && !!item.canDefault) : !item.recent))
+            if (this.siteSearchEnabled) {
+              PreferenceGroup() {
+                Row({ space: 16 }) {
+                  Text('管理搜索引擎和网站搜索').fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+                  Image($r('app.media.phone_theme_chevron')).width(24).height(24)
+                    .fillColor(this.colors.subtle).accessibilityLevel('no')
+                }.width('100%').padding(16).backgroundColor(this.colors.module).borderRadius(4)
+                  .accessibilityGroup(true).focusable(true).onClick(() => this.openPreference('管理搜索引擎和网站搜索'))
+              }
+            } else if (this.engines.some((e: SearchEngine) => !!e.recent)) {
               PreferenceHeading({ label: '最近用过的搜索引擎' })
               this.engineChoices(() => this.engines.filter((item: SearchEngine) => !!item.recent))
             }
@@ -10637,6 +10668,7 @@ struct PhoneBrowser {
     PhoneDeletion({ advanced: advanced, initialPeriod: this.clearPeriod, bottomInset: this.bottomInset,
       signedIn: !!this.account.email, historySync: !!this.account.email && this.account.types.some((item: SyncTypeRow) => item.key === 'typedUrls' && item.on),
       preview: this.clearPreview, result: this.historyClearResult, busy: $deleting,
+      cacheCleared: () => { this.recentSettings = '[]'; },
       close: () => this.exitDeletion(), more: (period: number) => this.advancedDeletion(period),
       link: (url: string) => { this.quickDelete = false; this.googleLink(url); },
       command: (action: string, value: string) => this.send(action, value) })

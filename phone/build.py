@@ -218,6 +218,7 @@ def main():
                        ('ets/PhoneWallpaper.ets', 'chromium/src/main/ets/pages/PhoneWallpaper.ets'),
                        ('ets/PhoneSecurityModel.ets', 'chromium/src/main/ets/pages/PhoneSecurityModel.ets'),
                        ('ets/PhoneSettingsSearch.ets', 'chromium/src/main/ets/pages/PhoneSettingsSearch.ets'),
+                       ('ets/PhoneSiteSearch.ets', 'chromium/src/main/ets/pages/PhoneSiteSearch.ets'),
                        ('ets/PhoneSync.ets', 'chromium/src/main/ets/pages/PhoneSync.ets'),
                        ('ets/PhoneVault.ets', 'chromium/src/main/ets/pages/PhoneVault.ets'),
                        ('ets/PhoneSiteSettings.ets', 'chromium/src/main/ets/pages/PhoneSiteSettings.ets'),

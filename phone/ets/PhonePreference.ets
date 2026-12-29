@@ -270,6 +270,7 @@ export struct PhoneSettingsResults {
   @Prop topSpacing: number;
   open: (page: string, title: string) => void = () => {};
   help: () => void = () => {};
+  clearRecent: () => void = () => {};
 
   private queryChanged(): void {
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -292,7 +293,17 @@ export struct PhoneSettingsResults {
           ForEach(this.groups, (group: SettingsGroup) => {
             // ContainmentItemController gives categories 16dp below the
             // heading and adds 8dp after the last row in each section.
-            PreferenceHeading({ label: group.heading, searchResult: true })
+            if (!this.query.trim()) {
+              Row() {
+                Text(group.heading).layoutWeight(1).fontSize(14).fontWeight(FontWeight.Medium)
+                  .fontColor(this.colors.subtle).lineHeight('20fp')
+                Button('删除').id('phoneDeleteRecentSettings').height(48).fontSize(14)
+                  .fontColor(this.colors.accent).backgroundColor(Color.Transparent)
+                  .accessibilityText('删除最近用过的设置记录').onClick(() => this.clearRecent())
+              }.width('100%').padding({ left: 32, right: 16 }).constraintSize({ minHeight: 52 })
+            } else {
+              PreferenceHeading({ label: group.heading, searchResult: true })
+            }
             PreferenceGroup({ searchResult: true }) {
               ForEach(group.items, (item: SettingsMatch) => {
                 PreferenceRow({ label: item.title, summary: item.summary, searchResult: true,

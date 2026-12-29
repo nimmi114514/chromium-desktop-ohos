@@ -309,7 +309,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,286 @@
+@@ -2,17 +2,289 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -514,6 +514,9 @@
 +#include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 +#include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 +#include "chrome/browser/search_engines/template_url_service_factory.h"
++#include "chrome/browser/ui/search_engines/keyword_editor_controller.h"
++#include "components/omnibox/common/omnibox_features.h"
++#include "components/search_engines/search_engine_settings_data_provider.h"
 +#include "components/search_engines/template_url_service.h"
 +#include "components/search_engines/ai_mode_button_service.h"
 +#include "components/search_engines/util.h"
@@ -596,7 +599,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -31,10 +300,30 @@
+@@ -31,10 +303,30 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -627,7 +630,7 @@
 
  using namespace ohos::adapter;
 
-@@ -77,6 +366,6865 @@
+@@ -77,6 +369,6989 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -5940,6 +5943,89 @@
 +                   base::DictValue().Set("addressUnavailable", true));
 +}
 +
++// Share the Android TemplateUrlService validators and the desktop policy
++// checks. IDs can disappear while a dialog is open (e.g. through sync).
++bool PhoneEngineVisible(TemplateURLService* service, const TemplateURL* engine) {
++  return engine && engine->type() == TemplateURL::NORMAL &&
++         engine->starter_pack_id() ==
++             template_url_starter_pack_data::StarterPackId::kNone &&
++         !service->HiddenFromLists(engine);
++}
++
++std::string UpdatePhoneEngine(TemplateURLService* service,
++                              KeywordEditorController& editor,
++                              const std::string& action,
++                              const std::string& value) {
++  if (action != "saveEngine") {
++    auto* engine = service->GetTemplateURLForGUID(value);
++    if (!PhoneEngineVisible(service, engine))
++      return "找不到该搜索引擎";
++    if (action == "removeEngine" && editor.CanRemove(engine)) {
++      service->Remove(engine);
++    } else if (action == "activateEngine" && editor.CanActivate(engine) &&
++               editor.CanEdit(engine)) {
++      service->SetIsActiveTemplateURL(engine, true);
++    } else if (action == "deactivateEngine" && editor.CanDeactivate(engine) &&
++               editor.CanEdit(engine)) {
++      service->SetIsActiveTemplateURL(engine, false);
++    } else {
++      return "无法更改此搜索引擎";
++    }
++    return {};
++  }
++
++  auto request = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++  const auto* id = request ? request->FindString("id") : nullptr;
++  const auto* name = request ? request->FindString("title") : nullptr;
++  const auto* shortcut = request ? request->FindString("keyword") : nullptr;
++  const auto* url = request ? request->FindString("url") : nullptr;
++  if (!id || !name || !shortcut || !url)
++    return "无法保存此搜索引擎";
++  TemplateURL* engine = id->empty() ? nullptr : service->GetTemplateURLForGUID(*id);
++  if (!id->empty() &&
++      (!PhoneEngineVisible(service, engine) || !editor.CanEdit(engine)))
++    return "无法修改此搜索引擎";
++
++  const auto title = base::CollapseWhitespace(base::UTF8ToUTF16(*name), true);
++  const auto keyword = base::CollapseWhitespace(base::UTF8ToUTF16(*shortcut), true);
++  if (!IsSearchEngineNameValidToUse(title))
++    return "请输入名称";
++  if (!IsSearchEngineKeywordValidToUse(keyword, service, engine))
++    return "快捷字词无效或已被使用";
++
++  std::string fixed;
++  if (engine && engine->prepopulate_id()) {
++    // Preinstalled engines can contain internal replacement tokens.
++    fixed = engine->url();
++  } else {
++    if (!IsSearchEngineURLValidToUse(*url, service, engine))
++      return "请输入有效的网址";
++    fixed = GetFixedUpSearchEngineUrl(*url, service->search_terms_data());
++    TemplateURLData candidate;
++    candidate.SetURL(fixed);
++    TemplateURL parsed(candidate);
++    const GURL target(parsed.url_ref().ReplaceSearchTerms(
++        TemplateURLRef::SearchTermsArgs(u"x"), service->search_terms_data()));
++    if (!target.is_valid() || !target.SchemeIsHTTPOrHTTPS() ||
++        target.has_username() || target.has_password())
++      return "请输入有效的网址";
++  }
++
++  if (engine) {
++    service->ResetTemplateURL(engine, title, keyword, fixed);
++  } else {
++    TemplateURLData data;
++    data.SetShortName(title);
++    data.SetKeyword(keyword);
++    data.SetURL(fixed);
++    data.safe_for_autoreplace = false;
++    data.is_active = TemplateURLData::ActiveStatus::kTrue;
++    if (!service->Add(std::make_unique<TemplateURL>(data)))
++      return "无法添加此搜索引擎";
++  }
++  return {};
++}
++
 +void RunPhoneAction(BrowserWindowInterface* browser, const std::string& action,
 +                    const std::string& value) {
 +  if (action == "phoneGpmReply") {
@@ -6430,7 +6516,9 @@
 +      SendPhoneMessage(PhoneWidget(browser),
 +                       base::DictValue().Set("addressUnavailable", true));
 +    }
-+  } else if (action == "engines" || action == "setEngine" || action == "searchSelection") {
++  } else if (action == "engines" || action == "setEngine" || action == "searchSelection" ||
++             action == "saveEngine" || action == "removeEngine" ||
++             action == "activateEngine" || action == "deactivateEngine") {
 +    auto* service = TemplateURLServiceFactory::GetForProfile(browser->GetProfile());
 +    if (!service)
 +      return;
@@ -6463,26 +6551,65 @@
 +      }
 +      return;
 +    }
++    const bool site_search = base::FeatureList::IsEnabled(omnibox::kOmniboxSiteSearch) &&
++                             !browser->GetProfile()->IsOffTheRecord();
++    std::unique_ptr<KeywordEditorController> editor;
++    if (site_search)
++      editor = std::make_unique<KeywordEditorController>(browser->GetProfile());
++    base::DictValue message;
++    message.Set("siteSearchEnabled", site_search);
 +    if (action == "setEngine") {
 +      auto* engine = service->GetTemplateURLForGUID(value);
-+      if (engine && service->CanMakeDefault(engine))
++      if (PhoneEngineVisible(service, engine) && service->CanMakeDefault(engine)) {
 +        service->SetUserSelectedDefaultSearchProvider(engine);
++        message.Set("engineError", "");
++      } else {
++        message.Set("engineError", "无法设为默认搜索引擎");
++      }
++    } else if (action != "engines") {
++      message.Set("engineError", editor ? UpdatePhoneEngine(service, *editor, action, value)
++                                         : "无法更改此搜索引擎");
 +    }
 +    const auto* selected = service->GetDefaultSearchProvider();
 +    base::ListValue engines;
-+    for (const auto& engine : service->GetTemplateURLs()) {
-+      if (engine != selected && !service->CanMakeDefault(engine))
-+        continue;
-+      base::DictValue row;
-+      row.Set("id", engine->sync_guid());
-+      row.Set("recent", engine->prepopulate_id() == 0 && engine != selected);
-+      row.Set("keyword", base::UTF16ToUTF8(engine->keyword()));
-+      row.Set("site", engine->GenerateSearchURL(service->search_terms_data()).GetWithEmptyPath().spec());
-+      row.Set("google", engine->GetEngineType(service->search_terms_data()) == SEARCH_ENGINE_GOOGLE);
-+      row.Set("title", base::UTF16ToUTF8(engine->short_name()));
-+      engines.Append(std::move(row));
++    auto append = [&](const TemplateURL::TemplateURLVector& list, bool recent) {
++      for (const TemplateURL* engine : list) {
++        const bool can_default = service->CanMakeDefault(engine);
++        if ((engine != selected && !editor && !can_default) ||
++            (engine != selected && editor && !PhoneEngineVisible(service, engine)))
++          continue;
++        base::DictValue row;
++        row.Set("id", engine->sync_guid());
++        row.Set("recent", recent);
++        row.Set("keyword", base::UTF16ToUTF8(engine->keyword()));
++        row.Set("site", engine->GenerateSearchURL(service->search_terms_data()).GetWithEmptyPath().spec());
++        row.Set("google", engine->GetEngineType(service->search_terms_data()) == SEARCH_ENGINE_GOOGLE);
++        row.Set("title", base::UTF16ToUTF8(engine->short_name()));
++        if (editor) {
++          const bool editable = PhoneEngineVisible(service, engine) && editor->CanEdit(engine);
++          row.Set("custom", !engine->prepopulate_id());
++          row.Set("active", service->ShowInDefaultList(engine) || service->ShowInActivesList(engine));
++          row.Set("canDefault", can_default);
++          row.Set("editable", editable);
++          row.Set("removable", editable && editor->CanRemove(engine));
++          row.Set("canActivate", editable && editor->CanActivate(engine));
++          row.Set("canDeactivate", editable && editor->CanDeactivate(engine));
++          row.Set("urlLocked", engine->prepopulate_id() != 0);
++          row.Set("url", base::UTF16ToUTF8(engine->url_ref().DisplayURL(service->search_terms_data())));
++        }
++        engines.Append(std::move(row));
++      }
++    };
++    auto provider = service->CreateSearchEngineSettingsDataProvider();
++    if (editor) {
++      auto lists = provider->GetCategorizedTemplateURLs();
++      append(lists.active_site_shortcuts, false);
++      append(lists.inactive_site_shortcuts, false);
++    } else {
++      auto lists = provider->GetPrepopulatedAndRecentlyVisitedTemplateURLs();
++      append(lists.prepopulated_urls, false);
++      append(lists.recently_visited_urls, true);
 +    }
-+    base::DictValue message;
 +    message.Set("selectedEngineId", selected ? selected->sync_guid() : "");
 +    if (selected) {
 +      const auto& terms = service->search_terms_data();
@@ -7493,7 +7620,7 @@
  }
 
  // static
-@@ -127,12 +7275,68 @@
+@@ -127,12 +7402,68 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -18083,3 +18210,16 @@
    tab_strip_model->ChangeTabGroupVisuals(tab_group_id, visual_data);
 
    const std::optional<SavedTabGroup> saved_group2 =
+--- a/chrome/browser/about_flags.cc
++++ b/chrome/browser/about_flags.cc
+@@ -7208,6 +7208,10 @@
+                                     kOmniboxDiagnosticsAndroidVaiants,
+                                     "Diagnostics")},
+
++#elif BUILDFLAG(IS_OHOS)
++    {"omnibox-site-search", flag_descriptions::kOmniboxSiteSearchName,
++     "Enables keyword-based site search and search engine management.",
++     kOsOHOS, FEATURE_VALUE_TYPE(omnibox::kOmniboxSiteSearch)},
+ #endif  // BUILDFLAG(IS_ANDROID)
+ #if BUILDFLAG(IS_WIN)
+     {"omnibox-on-device-head-suggestions",

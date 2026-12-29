@@ -21,6 +21,7 @@ export struct PhoneDeletion {
   @Link busy: boolean;
   command: (action: string, value: string) => void = () => {};
   close: () => void = () => {};
+  cacheCleared: () => void = () => {};
   more: (period: number) => void = () => {};
   link: (url: string) => void = () => {};
   @State period: number = 6;
@@ -46,6 +47,7 @@ export struct PhoneDeletion {
     if (this.result < 0) {
       showPhoneNotice(this.getUIContext().getHostContext(), '部分浏览数据未能删除');
     } else {
+      if (this.selected.includes('cache')) { this.cacheCleared(); }
       this.close();
       showPhoneNotice(this.getUIContext().getHostContext(), '已删除浏览数据');
     }

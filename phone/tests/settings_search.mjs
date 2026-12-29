@@ -7,7 +7,7 @@ const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const moduleURL = source => 'data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source));
 const securityURL = moduleURL(read('../ets/PhoneSecurityModel.ets'));
 const security = await import(securityURL);
-const { searchSettings, advancedSettings, basicSettings } = await import(moduleURL(
+const { searchSettings, rememberSetting, advancedSettings, basicSettings } = await import(moduleURL(
   read('../ets/PhoneSettingsSearch.ets').replaceAll("'./PhoneSecurityModel'", JSON.stringify(securityURL))));
 const ui = read('../ets/PhoneBrowser.ets');
 const setting = key => ({ key, enabled: true, editable: true });
@@ -363,5 +363,68 @@ test('auto-open synced groups links to the tab settings on both layouts, includi
     assert.equal(result.title, label);
     assert.equal(result.page, '标签页和标签页分组');
     assert.equal(matches(label, {largeScreen, preferences:[]}).length, 0);
+  }
+});
+
+test('recent settings persist the last three distinct destinations in Android insertion order', () => {
+  const remember = (saved, item) => rememberSetting(saved, item.page, item.title);
+  const entries = ['搜索引擎', '地址栏', '主题', '下载内容'].map(q => matches(q)[0]);
+  const three = entries.slice(0, 3).reduce(remember, '[]');
+  assert.equal(remember(three, entries[0]), three);
+  const saved = remember(three, entries[3]);
+  assert.equal(JSON.parse(saved).length, 3);
+  assert.deepEqual(searchSettings(' ', state, saved), [{heading: '最近用过', items: entries.slice(1)}]);
+  assert.deepEqual(searchSettings('dns', state, saved), searchSettings('dns', state));
+  assert.deepEqual(searchSettings('', state, '[]'), []);
+  for (const bad of ['broken', '{}', '[42]', '[null]', '["gone\\nmissing"]']) {
+    assert.deepEqual(searchSettings('', state, bad), []);
+  }
+});
+
+test('recent settings resolve current entries without saving summaries, credentials or queries', () => {
+  const selected = matches('通知').filter(r => r.title === '通知');
+  const saved = [...selected, matches('主题')[0]].reduce((s, r) => rememberSetting(s, r.page, r.title), '[]');
+  assert.ok(!saved.includes('深色'));
+  const [group] = searchSettings('', { ...state, summary: () => '浅色' }, saved);
+  assert.deepEqual(group.items.map(r => r.page), ['通知', 'site/notifications', '主题']);
+  assert.equal(group.items[2].summary, '浅色');
+  const hidden = rememberSetting('[]', '地址栏', '顶部');
+  assert.deepEqual(searchSettings('', { ...state, largeScreen: true }, hidden), []);
+  assert.equal(searchSettings('', state, hidden)[0].items[0].title, '顶部');
+});
+
+test('only normal settings result clicks persist, with explicit deletion and cache removal', () => {
+  assert.match(ui, /if \(!this.privateMode\) \{ this.recentSettings = rememberSetting\(this.recentSettings, page, title\)/);
+  assert.match(ui, /this.privateMode \? '\[\]' : this.recentSettings/);
+  for (const action of ['clearRecent', 'cacheCleared']) {
+    assert.ok(ui.includes(action + ": () => { this.recentSettings = '[]'; }"));
+  }
+  const deletion = read('../ets/PhoneDeletion.ets');
+  const completed = deletion.slice(deletion.indexOf('  private completed()'), deletion.indexOf('  private historySummary()'));
+  const run = Function('showPhoneNotice', stripTypeScriptTypes('class Page {\n' + completed + '\n}') + '\nreturn Page;')(() => {});
+  for (const [result, selected, expected] of [[1, ['cache'], 1], [1, ['tabs'], 0], [-1, ['cache'], 0]]) {
+    let calls = 0;
+    const page = Object.assign(new run(), { result, selected, busy: true, cacheCleared: () => calls++,
+      close() {}, getUIContext: () => ({getHostContext() {}}) });
+    page.completed();
+    assert.equal(calls, expected);
+  }
+});
+
+test('automatic darkening lives in Appearance with the original exceptions page', () => {
+  const groups = searchSettings('自动调暗网站', state);
+  assert.deepEqual(groups.map(g => g.heading), ['外观']);
+  assert.equal(groups[0].items[0].page, 'site/darkWeb');
+  assert.match(ui, /\['主题', 'site\/darkWeb', '工具栏中的快捷方式'\]/);
+  assert.doesNotMatch(ui.slice(ui.indexOf('  sitePreferences(category:'), ui.indexOf('  preferenceDetail(name:')), /darkWeb/);
+});
+
+test('site search management follows the experiment, including recent settings', () => {
+  const name = '管理搜索引擎和网站搜索';
+  const saved = rememberSetting('[]', name, name);
+  const enabled = {...state, siteSearchEnabled: true};
+  for (const query of ['', name]) {
+    assert.deepEqual(searchSettings(query, state, saved), []);
+    assert.equal(searchSettings(query, enabled, saved)[0].items[0].page, name);
   }
 });
