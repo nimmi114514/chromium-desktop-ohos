@@ -630,7 +630,7 @@
 
  using namespace ohos::adapter;
 
-@@ -77,6 +369,6989 @@
+@@ -77,6 +369,7005 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -1925,15 +1925,28 @@
 +                web_contents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
 +  }
 +
-+  void UpdatePull(float distance_dip) override {
-+    if (tracking_)
-+      SetPullDistance(static_cast<int>(std::clamp(distance_dip, 0.f, 96.f)) / 2 * 2);
++  void StartPull() override { pulling_ = tracking_; }
++  bool PullActive() const override { return pulling_; }
++
++  void MovePull(float delta_dip) override {
++    if (!pulling_)
++      return;
++    // Android SwipeRefreshLayout.pull: integrate signed touch deltas, not
++    // compositor overscroll (which stops being reported on reversal).
++    constexpr float limit = kPullTarget / 3.f;
++    motion_ += std::clamp(delta_dip * .5f, -limit, limit);
++    // Quantize only the UI message. A long pull must unwind its full travel.
++    const int distance = static_cast<int>(std::clamp(motion_, 0.f, 96.f)) / 2 * 2;
++    SetPullDistance(motion_ > kPullTarget ? distance
++                                          : std::min(distance, 62));
 +  }
 +
 +  void EndPull(bool released) override {
-+    const bool reload = released && tracking_ && pull_distance_ >= 64 &&
++    const bool reload = released && pulling_ && motion_ > kPullTarget &&
 +        web_contents()->GetVisibility() == content::Visibility::VISIBLE;
 +    tracking_ = false;
++    pulling_ = false;
++    motion_ = 0;
 +    SetPullDistance(0, reload);
 +    if (reload) {
 +      OnHapticFeedback(Feedback::kRefresh);
@@ -2071,7 +2084,10 @@
 +  }
 +
 +  base::TimeTicks last_feedback_;
++  static constexpr float kPullTarget = 64.f;
 +  bool tracking_ = false;
++  bool pulling_ = false;
++  float motion_ = 0;
 +  int pull_distance_ = 0;
 +  const int widget_;
 +  const int tab_id_;
@@ -9475,7 +9491,7 @@
        break;
 --- /dev/null
 +++ b/content/public/browser/ohos_phone_gesture_client.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,37 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9498,8 +9514,18 @@
 +  enum class Feedback { kLongPress, kHandleMove, kRefresh };
 +  virtual void OnHapticFeedback(Feedback gesture) = 0;
 +  virtual void BeginPull(bool at_top) = 0;
-+  virtual void UpdatePull(float distance_dip) = 0;
++  virtual void StartPull() = 0;
++  virtual void MovePull(float delta_dip) = 0;
++  void TouchY(float y, bool moved) {
++    if (moved)
++      MovePull(y - last_y_);
++    last_y_ = y;
++  }
++  virtual bool PullActive() const = 0;
 +  virtual void EndPull(bool released) = 0;
++
++ private:
++  float last_y_ = 0;
 +};
 +}  // namespace content
 +#endif  // CONTENT_PUBLIC_BROWSER_OHOS_PHONE_GESTURE_CLIENT_H_
@@ -9532,7 +9558,7 @@
    window_->layer()->AsSurface()->SetFallbackBackgroundColor(background_color);
  }
 
-@@ -1368,8 +1381,32 @@
+@@ -1368,8 +1381,34 @@
    }
  }
  
@@ -9554,11 +9580,13 @@
 +    if (auto* client = OhosPhoneGestureClient::FromHost(host())) {
 +      const auto& delta = params.accumulated_overscroll;
 +      const float down = -delta.y();
-+      if (!params.overscroll_behavior.PropagatesYScroll() ||
-+          down < std::abs(delta.x())) {
-+        client->EndPull(false);
-+      } else {
-+        client->UpdatePull(down / GetDeviceScaleFactor());
++      if (!client->PullActive()) {
++        if (params.overscroll_behavior.PropagatesYScroll() &&
++            down > std::abs(delta.x())) {
++          client->StartPull();
++        } else {
++          client->EndPull(false);
++        }
 +      }
 +    }
 +  }
@@ -9582,7 +9610,7 @@
 +            host()->render_frame_metadata_provider()->LastRenderFrameMetadata()
 +                .is_scroll_offset_at_top);
 +      } else if (event_type == Type::kGestureScrollEnd) {
-+        client->EndPull(true);
++        client->EndPull(false);
 +      } else if (event_type == Type::kGesturePinchBegin) {
 +        client->EndPull(false);
 +      }
@@ -9591,28 +9619,6 @@
    if (event_type == blink::WebGestureEvent::Type::kGestureScrollBegin ||
        event_type == blink::WebGestureEvent::Type::kGestureScrollEnd) {
      if (host()->delegate()) {
-@@ -2861,6 +2917,10 @@
-     return;
-   }
-   ScopedInputDispatchPin pin(this);
-+  if (event->type() == ui::EventType::kTouchCancelled) {
-+    if (auto* client = OhosPhoneGestureClient::FromHost(host()))
-+      client->EndPull(false);
-+  }
-   last_pointer_type_ = event->pointer_details().pointer_type;
- 
- #if BUILDFLAG(IS_WIN)
-@@ -2906,6 +2966,10 @@
-     return;
-   }
-   ScopedInputDispatchPin pin(this);
-+  if (event->type() == ui::EventType::kScrollFlingStart) {
-+    if (auto* client = OhosPhoneGestureClient::FromHost(host()))
-+      client->EndPull(event->details().velocity_y() > 0);
-+  }
-   last_pointer_type_ = event->details().primary_pointer_type();
-   event_handler_->OnGestureEvent(event);
- }
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -3,6 +3,8 @@
@@ -18240,3 +18246,57 @@
  #endif  // BUILDFLAG(IS_ANDROID)
  #if BUILDFLAG(IS_WIN)
      {"omnibox-on-device-head-suggestions",
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.cc
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/renderer_host/render_widget_host_view_event_handler.h"
++
++#include "content/public/browser/ohos_phone_gesture_client.h"
+
+ #include "base/command_line.h"
+ #include "base/metrics/user_metrics.h"
+@@ -509,6 +511,17 @@
+     return;
+   }
+
++  // Android OverscrollControllerAndroid tracks the finger even when the
++  // renderer consumes the reverse motion. Keep forwarding raw touch events.
++  if (auto* client = OhosPhoneGestureClient::FromHost(host_)) {
++    const float y = event->root_location_f().y();
++    if (had_no_pointer || pointer_state_.GetPointerCount() != 1 ||
++        event->type() == ui::EventType::kTouchCancelled) {
++      client->EndPull(false);
++    }
++    client->TouchY(y, event->type() == ui::EventType::kTouchMoved);
++  }
++
+   blink::WebTouchEvent touch_event;
+   bool handled =
+       delegate_->selection_controller()->WillHandleTouchEvent(pointer_state_);
+@@ -578,6 +591,24 @@
+   }
+
+   blink::WebGestureEvent gesture = ui::MakeWebGestureEvent(*event);
++  if (gesture.SourceDevice() == blink::WebGestureDevice::kTouchscreen) {
++    auto* client = OhosPhoneGestureClient::FromHost(host_);
++    if (client && client->PullActive()) {
++      if (event->type() == ui::EventType::kGestureScrollUpdate) {
++        event->SetHandled();
++        return;
++      }
++      if (event->type() == ui::EventType::kScrollFlingStart) {
++        // Match OverscrollRefresh's reverse-fling tolerance in physical px/s.
++        client->EndPull(gesture.data.fling_start.velocity_y *
++                            host_view_->GetDeviceScaleFactor() > -500.f);
++        gesture.data.fling_start.velocity_x = .01f;
++        gesture.data.fling_start.velocity_y = .01f;
++      } else if (event->type() == ui::EventType::kGestureScrollEnd) {
++        client->EndPull(true);
++      }
++    }
++  }
+   if (event->type() == ui::EventType::kGestureTapDown) {
+     // Webkit does not stop a fling-scroll on tap-down. So explicitly send an
+     // event to stop any in-progress flings.
