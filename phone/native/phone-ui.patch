@@ -16033,12 +16033,29 @@
      return;
    }
    FillUsernameAndPasswordElements(
-@@ -921,6 +922,22 @@
+@@ -921,6 +922,39 @@
    // filling condition could be made similar to the password one and selection
    // range setting could be skipped.
    WebFormControlElement focused_element = last_queried_element();
 +  if (suggestion_source ==
 +      AutofillSuggestionTriggerSource::kManualFallbackPasswords) {
++    // Identifier-first forms may already contain the next step's hidden
++    // password input. Only fill the explicitly focused username in this
++    // step. Never write a password to a non-focusable control.
++    if (password_element && !password_element.IsFocusable() &&
++        password_element.FormControlTypeForAutofill() == kInputPassword &&
++        username_element && !username.empty() && username_element.IsFocusable() &&
++        username_element.GetDocument().FocusedElement() == username_element &&
++        (!focused_element || focused_element == username_element) &&
++        IsElementEditable(username_element)) {
++      const auto type = username_element.FormControlTypeForAutofill();
++      if (type == blink::mojom::FormControlType::kInputEmail ||
++          type == blink::mojom::FormControlType::kInputText ||
++          type == blink::mojom::FormControlType::kInputTelephone) {
++        DoFillField(username_element, username, GetFieldFlags(suggestion_source));
++      }
++      return false;
++    }
 +    // An explicit selection by field ID can return after a system sheet
 +    // detached the IME. Never substitute the newly focused form.
 +    if (!password_element || !password_element.IsFocusable() ||
