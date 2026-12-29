@@ -192,6 +192,7 @@ def main():
                        ('ets/PhoneNotice.ets', 'web_engine/src/main/ets/utils/PhoneNotice.ets'),
                        ('ets/PhoneSnackbar.ets', 'chromium/src/main/ets/pages/PhoneSnackbar.ets'),
                        ('ets/PhoneMotion.ets', 'chromium/src/main/ets/pages/PhoneMotion.ets'),
+                       ('ets/PhoneBrowserControls.ets', 'chromium/src/main/ets/pages/PhoneBrowserControls.ets'),
                        ('ets/PhonePreviewMemory.ets', 'chromium/src/main/ets/pages/PhonePreviewMemory.ets'),
                        ('ets/PhoneHaptics.ets', 'chromium/src/main/ets/pages/PhoneHaptics.ets'),
                        ('ets/PhoneImagePreview.ets', 'chromium/src/main/ets/pages/PhoneImagePreview.ets'),

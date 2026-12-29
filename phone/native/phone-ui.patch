@@ -59,7 +59,7 @@
 +}
 +
 +ADAPTER_EXPORT_API void PublishPhoneBrowserState(int widget, std::string state) {
-+  if (auto* callback = GetJSFunction("PhoneBrowser.State")) {
++  if (auto* callback = aki::JSBind::GetJSFunction("PhoneBrowser.State")) {
 +    callback->InvokeAsync<void>(widget, std::move(state));
 +  }
 +}
@@ -309,7 +309,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,289 @@
+@@ -2,17 +2,293 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -483,6 +483,10 @@
 +#include "content/public/browser/web_contents_observer.h"
 +#include "content/public/browser/navigation_handle.h"
 +#include "content/public/browser/ohos_phone_gesture_client.h"
++#include "content/public/browser/render_widget_host.h"
++#include "cc/input/browser_controls_state.h"
++#include "cc/input/browser_controls_offset_tag_modifications.h"
++#include "cc/input/ohos_phone_controls.h"
 +#include "components/signin/public/base/signin_client.h"
 +#include "components/unified_consent/pref_names.h"
 +#include "components/unified_consent/unified_consent_service.h"
@@ -599,7 +603,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -31,10 +303,30 @@
+@@ -32,10 +308,40 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -621,16 +625,26 @@
 +}
 +}
 +namespace {
-+DEFINE_UI_CLASS_PROPERTY_KEY(int, kPhoneBottomToolbarInset, 0)
-+}
-+int PhoneBottomToolbarInset(const views::View* view) {
-+  return view ? view->GetProperty(kPhoneBottomToolbarInset) : 0;
-+}
++DEFINE_UI_CLASS_PROPERTY_KEY(bool, kPhoneControlsResizeView, true)
++DEFINE_UI_CLASS_PROPERTY_KEY(int, kPhoneFullTopHeight, 56)
++DEFINE_UI_CLASS_PROPERTY_KEY(int, kPhoneFullBottomHeight, 0)
 +
++void UpdatePhoneControls(content::WebContents* contents, bool locked) {
++  auto* view = contents->GetRenderWidgetHostView();
++  if (!view || contents->IsBeingDestroyed())
++    return;
++  cc::BrowserControlsOffsetTagModifications tags;
++  tags.tags.content_offset_tag =
++      cc::PhoneContentTag(view->GetRenderWidgetHost()->GetFrameSinkId());
++  const auto state = locked ? cc::BrowserControlsState::kShown
++                            : cc::BrowserControlsState::kBoth;
++  contents->UpdateBrowserControlsState(state, state, false, tags);
++}
++}
 
  using namespace ohos::adapter;
 
-@@ -77,6 +369,7005 @@
+@@ -78,6 +384,7149 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -1919,6 +1933,91 @@
 +    SendPhoneMessage(widget_, std::move(state));
 +  }
 +
++  cc::BrowserControlsParams PhoneControlsParams(float scale) const override {
++    cc::BrowserControlsParams params;
++    auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
++    auto* window = tab && tab->IsActivated() ? tab->GetBrowserWindowInterface() : nullptr;
++    if (!window || window->IsDeleteScheduled())
++      return params;
++    auto* view = BrowserView::GetBrowserViewForBrowser(window);
++    if (!view || view->IsFullscreen())
++      return params;
++    params.top_controls_height = view->GetProperty(kPhoneFullTopHeight) * scale;
++    params.bottom_controls_height = view->GetProperty(kPhoneFullBottomHeight) * scale;
++    params.browser_controls_shrink_blink_size = view->GetProperty(kPhoneControlsResizeView);
++    return params;
++  }
++
++  void BeginPhoneScroll() override {
++    CancelPhoneScroll();
++    if (pulling_ || !CanScrollControls() ||
++        chrome_security_state::GetSecurityLevel(web_contents()) ==
++            security_state::DANGEROUS) {
++      LockControls();
++      return;
++    }
++    scroll_start_ = base::TimeTicks::Now();
++    UpdatePhoneControls(web_contents(), false);
++    SendScroll("begin");
++  }
++
++  void CancelPhoneScroll() override {
++    if (!scroll_start_.is_null()) {
++      scroll_start_ = base::TimeTicks();
++      SendScroll("cancel");
++    }
++  }
++
++  void OnPhoneViewportScroll(float, float, float, double time_ms,
++                             bool, bool ended) override {
++    // ScrollEnd in cc follows the fling. A stale end from a previous touch
++    // must not release the sizing hold of a newer gesture.
++    if (!ended || scroll_start_.is_null() || !std::isfinite(time_ms) ||
++        time_ms < scroll_start_.since_origin().InMillisecondsF())
++      return;
++    scroll_start_ = base::TimeTicks();
++    SendScroll("end");
++  }
++
++  void OnPhoneControlsRatio(float ratio) override {
++    if (web_contents()->GetVisibility() == content::Visibility::VISIBLE)
++      SendScroll("ratio", ratio);
++  }
++
++  void DidStartNavigation(content::NavigationHandle* handle) override {
++    if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
++      controls_navigations_.insert(handle->GetNavigationId());
++      LockControls();
++    }
++  }
++
++  void OnFocusChangedInPage(const content::FocusedNodeDetails&) override {
++    if (web_contents()->IsFocusedElementEditable())
++      LockControls();
++  }
++
++  void DidChangeVisibleSecurityState() override {
++    if (chrome_security_state::GetSecurityLevel(web_contents()) ==
++        security_state::DANGEROUS) {
++      LockControls();
++    }
++  }
++
++  void OnRendererUnresponsive(content::RenderProcessHost* process) override {
++    if (process == web_contents()->GetPrimaryMainFrame()->GetProcess()) {
++      renderer_unresponsive_ = true;
++      LockControls();
++    }
++  }
++
++  void OnRendererResponsive(content::RenderProcessHost* process) override {
++    if (process == web_contents()->GetPrimaryMainFrame()->GetProcess())
++      renderer_unresponsive_ = false;
++  }
++
++  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
++    LockControls();
++  }
 +  void BeginPull(bool at_top) override {
 +    EndPull(false);
 +    tracking_ = at_top && !web_contents()->IsFullscreen() &&
@@ -1956,6 +2055,7 @@
 +
 +  void OnVisibilityChanged(content::Visibility visibility) override {
 +    if (visibility != content::Visibility::VISIBLE) {
++      CancelPhoneScroll();
 +      web_contents()->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
 +      EndPull(false);
 +    } else if (navigation_deferred_) {
@@ -1966,6 +2066,8 @@
 +  }
 +
 +  void PrimaryPageChanged(content::Page&) override {
++    renderer_unresponsive_ = false;
++    LockControls();
 +    EndPull(false);
 +    PublishNavigation();
 +  }
@@ -1976,6 +2078,13 @@
 +  void DidFinishNavigation(content::NavigationHandle* handle) override {
 +    if (!handle->IsInPrimaryMainFrame())
 +      return;
++    // Match TabStateBrowserControlsVisibilityDelegate: even a cancelled
++    // navigation holds controls until the last primary navigation settles.
++    if (!handle->IsSameDocument()) {
++      controls_navigations_.erase(handle->GetNavigationId());
++      if (controls_navigations_.empty())
++        controls_unlock_ = base::TimeTicks::Now() + base::Seconds(3);
++    }
 +    if (handle->HasCommitted() && !handle->IsSameDocument()) {
 +      auto& page = web_contents()->GetPrimaryPage();
 +      page.RemoveUserData(&PhoneLinkClick::kKey);
@@ -2001,6 +2110,7 @@
 +  void NavigationEntriesDeleted() override { SchedulePhoneNavigationSave(web_contents()); }
 +  void DidToggleFullscreenModeForTab(bool entered, bool) override {
 +    EndPull(false);
++    CancelPhoneScroll();
 +    // Deliver exits even while the ability is hidden. The phone shell filters
 +    // messages by tab ID and also reads the current state on tab activation.
 +    base::DictValue state;
@@ -2049,6 +2159,37 @@
 +  }
 +
 + private:
++  bool CanScrollControls() const {
++    auto* page = web_contents();
++    if (!controls_navigations_.empty() || renderer_unresponsive_ ||
++        base::TimeTicks::Now() < controls_unlock_ || page->IsBeingDestroyed() ||
++        page->GetVisibility() != content::Visibility::VISIBLE ||
++        page->IsFullscreen() || page->IsCrashed() ||
++        page->GetPrimaryMainFrame()->IsErrorDocument() ||
++        page->IsFocusedElementEditable() ||
++        page->GetLastCommittedURL().SchemeIs("chrome") ||
++        page->GetLastCommittedURL().SchemeIs("chrome-native")) {
++      return false;
++    }
++    auto* tab = tabs::TabInterface::MaybeGetFromContents(page);
++    return tab && tab->IsActivated();
++  }
++
++  void LockControls() {
++    scroll_start_ = base::TimeTicks();
++    if (web_contents()->GetVisibility() == content::Visibility::VISIBLE) {
++      UpdatePhoneControls(web_contents(), true);
++      SendScroll("lock");
++    }
++  }
++
++  void SendScroll(const char* phase, float ratio = 1.f) {
++    base::DictValue state;
++    state.Set("scrollTab", tab_id_);
++    state.Set("scrollPhase", phase);
++    state.Set("scrollRatio", ratio);
++    SendPhoneMessage(widget_, std::move(state));
++  }
 +  void PublishCommittedTab() {
 +    snapshot_pending_ = false;
 +    if (!web_contents() || web_contents()->IsBeingDestroyed())
@@ -2083,6 +2224,10 @@
 +      ohos::adapter::PublishPhoneBrowserState(widget_, std::move(*json));
 +  }
 +
++  std::set<int64_t> controls_navigations_;
++  base::TimeTicks controls_unlock_;
++  base::TimeTicks scroll_start_;
++  bool renderer_unresponsive_ = false;
 +  base::TimeTicks last_feedback_;
 +  static constexpr float kPullTarget = 64.f;
 +  bool tracking_ = false;
@@ -6238,13 +6383,26 @@
 +    return;
 +  }
 +  if (action == "toolbarInset") {
-+    int inset;
++    const auto parts = base::SplitString(value, ",", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++    int top, bottom, full_top, full_bottom, safe;
 +    auto* view = BrowserView::GetBrowserViewForBrowser(browser);
-+    if (view && base::StringToInt(value, &inset) && inset >= 0 && inset <= 200 &&
-+        view->GetProperty(kPhoneBottomToolbarInset) != inset) {
-+      view->SetProperty(kPhoneBottomToolbarInset, inset);
-+      view->InvalidateLayout();
++    if (!view || parts.size() != 5 || !base::StringToInt(parts[0], &top) ||
++        !base::StringToInt(parts[1], &bottom) || !base::StringToInt(parts[2], &full_top) ||
++        !base::StringToInt(parts[3], &full_bottom) || !base::StringToInt(parts[4], &safe) ||
++        top < 0 || top > full_top || full_top > 200 || safe < 0 || safe > 300 ||
++        bottom < safe || bottom - safe > full_bottom || full_bottom > 200) {
++      return;
 +    }
++    const bool resize = top == full_top && bottom == full_bottom;
++    const bool changed = view->GetProperty(kPhoneFullTopHeight) != full_top ||
++        view->GetProperty(kPhoneFullBottomHeight) != full_bottom ||
++        view->GetProperty(kPhoneControlsResizeView) != resize;
++    view->SetProperty(kPhoneFullTopHeight, full_top);
++    view->SetProperty(kPhoneFullBottomHeight, full_bottom);
++    view->SetProperty(kPhoneControlsResizeView, resize);
++    if (changed)
++      content::OhosPhoneGestureClient::ResizePhoneViewport(contents->GetRenderWidgetHostView());
++    UpdatePhoneControls(contents, resize);
 +    return;
 +  }
 +  if (action == "writeHub") { WritePhoneHub(browser, value); return; }
@@ -7636,7 +7794,7 @@
  }
 
  // static
-@@ -127,12 +7402,68 @@
+@@ -128,12 +7577,68 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -7695,7 +7853,7 @@
 +              !(action == "siteSettings" && param.url.empty()) &&
 +              action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
 +              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
-+              action != "keyboardShown" && action != "phoneGpmReply" &&
++              action != "toolbarInset" && action != "keyboardShown" && action != "phoneGpmReply" &&
 +              action != "phoneCable" && action != "phoneCableAdvert" &&
 +              action != "phonePasskeySettings" && action != "privatePasswords" && action != "library" &&
 +              action != "find" && action != "findPrevious")
@@ -7734,7 +7892,7 @@
  #if BUILDFLAG(IS_CHROMEOS)
        // Immersive mode allows the toolbar to be shown, so do not show the
        // bubble. However, do show the bubble in a managed guest session (see
-@@ -2403,6 +2414,10 @@
+@@ -2403,6 +2422,10 @@
  }
  
  void BrowserView::UpdateToolbar(content::WebContents* contents) {
@@ -7768,18 +7926,15 @@
        return NormalBrowserSupportsWindowFeature(feature, check_can_support);
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -3,6 +3,10 @@
+@@ -3,6 +3,7 @@
  // found in the LICENSE file.
- 
+
  #include "chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.h"
 +#include "base/command_line.h"
-+#if BUILDFLAG(IS_OHOS)
-+namespace chrome { int PhoneBottomToolbarInset(const views::View* view); }
-+#endif
- 
+
  #include <algorithm>
  #include <memory>
-@@ -283,6 +287,12 @@
+@@ -283,6 +284,12 @@
  BrowserViewTabbedLayoutImpl::SeparatorInfo
  BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
    SeparatorInfo info;
@@ -7792,25 +7947,8 @@
 
    const bool has_side_panel = layout_data_->horizontal_layout.has_side_panel();
    const bool is_force_to_top =
-@@ -842,6 +852,16 @@
-   }
- 
-   BrowserLayoutParams params = layout_data_->revised_params;
-+#if BUILDFLAG(IS_OHOS)
-+  // ArkUI removes both toolbar placements in page fullscreen.
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
-+      !is_fullscreen(layout_data_->window_state)) {
-+    if (const int bottom = chrome::PhoneBottomToolbarInset(views().browser_view))
-+      params.Inset(gfx::Insets::TLBR(0, 0, bottom, 0));
-+    else
-+      params.SetTop(std::max(params.visual_client_area.y(), 56));
-+  }
-+#endif
-   bool needs_exclusion = true;
-   const HorizontalLayout& horizontal_layout = layout_data_->horizontal_layout;
- 
-@@ -1594,6 +1614,12 @@
- 
+@@ -1594,6 +1601,12 @@
+
  void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      const BrowserLayoutParams& params) {
 +#if BUILDFLAG(IS_OHOS)
@@ -9491,7 +9629,7 @@
        break;
 --- /dev/null
 +++ b/content/public/browser/ohos_phone_gesture_client.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,46 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9500,10 +9638,12 @@
 +#define CONTENT_PUBLIC_BROWSER_OHOS_PHONE_GESTURE_CLIENT_H_
 +
 +#include "base/supports_user_data.h"
++#include "cc/trees/browser_controls_params.h"
 +#include "content/common/content_export.h"
 +
 +namespace content {
 +class RenderWidgetHostImpl;
++class RenderWidgetHostView;
 +
 +// Installed on WebContents with a native phone toolbar. The compositor reports
 +// unused root scroll, so scrolling nested elements does not trigger a reload.
@@ -9513,6 +9653,13 @@
 +  static OhosPhoneGestureClient* FromHost(RenderWidgetHostImpl* host);
 +  enum class Feedback { kLongPress, kHandleMove, kRefresh };
 +  virtual void OnHapticFeedback(Feedback gesture) = 0;
++  virtual cc::BrowserControlsParams PhoneControlsParams(float scale) const = 0;
++  static void ResizePhoneViewport(RenderWidgetHostView* view);
++  virtual void OnPhoneControlsRatio(float ratio) = 0;
++  virtual void BeginPhoneScroll() = 0;
++  virtual void CancelPhoneScroll() = 0;
++  virtual void OnPhoneViewportScroll(float y, float max_y, float delta_y,
++                                     double time_ms, bool inertial, bool ended) = 0;
 +  virtual void BeginPull(bool at_top) = 0;
 +  virtual void StartPull() = 0;
 +  virtual void MovePull(float delta_dip) = 0;
@@ -9534,12 +9681,12 @@
 @@ -175,6 +175,9 @@
                               static_cast<InputScope>(-1))
  #endif
- 
+
 +#include "content/browser/web_contents/web_contents_impl.h"
 +#include "content/public/browser/ohos_phone_gesture_client.h"
 +
  namespace content {
- 
+
  BASE_FEATURE(kPreventReentrantInternalSetBounds,
 @@ -870,6 +873,16 @@
    SkColor4f background_color =
@@ -9558,10 +9705,42 @@
    window_->layer()->AsSurface()->SetFallbackBackgroundColor(background_color);
  }
 
-@@ -1368,8 +1381,34 @@
+@@ -1002,6 +1015,31 @@
+   return event_handler_->mouse_locked();
+ }
+
++#if BUILDFLAG(IS_OHOS)
++void OhosPhoneGestureClient::ResizePhoneViewport(RenderWidgetHostView* view) {
++  if (view)
++    static_cast<RenderWidgetHostViewBase*>(view)->RequestRepaintOnNewSurface();
++}
++
++// RenderWidgetHostViewAndroid keeps the full physical backing independently
++// of the logical size set by CompositorViewHolder after scrolling stops.
++gfx::Size RenderWidgetHostViewAura::GetCompositorViewportPixelSize() {
++  return gfx::ScaleToCeiledSize(GetViewBounds().size(), GetDeviceScaleFactor());
++}
++
++gfx::Size RenderWidgetHostViewAura::GetRequestedRendererSize() {
++  auto size = GetViewBounds().size();
++  if (auto* client = OhosPhoneGestureClient::FromHost(host())) {
++    const auto params = client->PhoneControlsParams(1.f);
++    if (params.browser_controls_shrink_blink_size) {
++      size.Enlarge(0, -static_cast<int>(params.top_controls_height +
++                                        params.bottom_controls_height));
++    }
++  }
++  return size;
++}
++#endif
++
+ gfx::Size RenderWidgetHostViewAura::GetVisibleViewportSize() {
+   gfx::Rect requested_rect(GetRequestedRendererSize());
+   requested_rect.Inset(insets_);
+@@ -1368,8 +1406,40 @@
    }
  }
- 
+
 +const char OhosPhoneGestureClient::kUserDataKey = 0;
 +
 +OhosPhoneGestureClient* OhosPhoneGestureClient::FromHost(RenderWidgetHostImpl* host) {
@@ -9574,6 +9753,12 @@
 +      contents->GetUserData(&kUserDataKey));
 +}
 +
++void RenderWidgetHostViewAura::OnPhoneViewportScroll(
++    float y, float max_y, float delta_y, double time_ms, bool inertial, bool ended) {
++  if (auto* client = OhosPhoneGestureClient::FromHost(host())) {
++    client->OnPhoneViewportScroll(y, max_y, delta_y, time_ms, inertial, ended);
++  }
++}
  void RenderWidgetHostViewAura::DidOverscroll(
      const ui::DidOverscrollParams& params) {
 +  if (params.source_device == blink::WebGestureDevice::kTouchscreen) {
@@ -9593,7 +9778,7 @@
    if (overscroll_controller_)
      overscroll_controller_->OnDidOverscroll(params);
  }
-@@ -1381,6 +1418,25 @@
+@@ -1381,6 +1451,25 @@
    TRACE_EVENT1("input", "RenderWidgetHostViewAura::GestureEventAck", "type",
                 blink::WebInputEvent::GetName(event.GetType()));
    const blink::WebInputEvent::Type event_type = event.GetType();
@@ -9619,6 +9804,89 @@
    if (event_type == blink::WebGestureEvent::Type::kGestureScrollBegin ||
        event_type == blink::WebGestureEvent::Type::kGestureScrollEnd) {
      if (host()->delegate()) {
+@@ -2633,7 +2722,15 @@
+   } else {
+     last_pointer_type_ = ui::EventPointerType::kMouse;
+   }
++#if BUILDFLAG(IS_OHOS)
++  // Like ContentView, convert from the full backing to the content layer.
++  const gfx::PointF location = event->location_f();
++  event->set_location_f(location - gfx::Vector2dF(0, phone_content_offset_y_));
++#endif
+   event_handler_->OnMouseEvent(event);
++#if BUILDFLAG(IS_OHOS)
++  event->set_location_f(location);
++#endif
+ }
+
+ bool RenderWidgetHostViewAura::HasFallbackSurface() const {
+@@ -2852,7 +2949,15 @@
+     return;
+   }
+   ScopedInputDispatchPin pin(this);
++#if BUILDFLAG(IS_OHOS)
++  // Like ContentView, convert from the full backing to the content layer.
++  const gfx::PointF location = event->location_f();
++  event->set_location_f(location - gfx::Vector2dF(0, phone_content_offset_y_));
++#endif
+   event_handler_->OnScrollEvent(event);
++#if BUILDFLAG(IS_OHOS)
++  event->set_location_f(location);
++#endif
+ }
+
+ void RenderWidgetHostViewAura::OnTouchEvent(ui::TouchEvent* event) {
+@@ -2897,7 +3002,15 @@
+   }
+ #endif  // BUILDFLAG(IS_WIN)
+
++#if BUILDFLAG(IS_OHOS)
++  // Like ContentView, convert from the full backing to the content layer.
++  const gfx::PointF location = event->location_f();
++  event->set_location_f(location - gfx::Vector2dF(0, phone_content_offset_y_));
++#endif
+   event_handler_->OnTouchEvent(event);
++#if BUILDFLAG(IS_OHOS)
++  event->set_location_f(location);
++#endif
+ }
+
+ void RenderWidgetHostViewAura::OnGestureEvent(ui::GestureEvent* event) {
+@@ -2907,7 +3020,15 @@
+   }
+   ScopedInputDispatchPin pin(this);
+   last_pointer_type_ = event->details().primary_pointer_type();
++#if BUILDFLAG(IS_OHOS)
++  // Like ContentView, convert from the full backing to the content layer.
++  const gfx::PointF location = event->location_f();
++  event->set_location_f(location - gfx::Vector2dF(0, phone_content_offset_y_));
++#endif
+   event_handler_->OnGestureEvent(event);
++#if BUILDFLAG(IS_OHOS)
++  event->set_location_f(location);
++#endif
+ }
+
+ std::string_view RenderWidgetHostViewAura::GetLogContext() const {
+@@ -3040,6 +3161,18 @@
+
+   // TODO(crbug.com/40219248): Remove toSkColor and make all SkColor4f.
+   SetContentBackgroundColor(metadata.root_background_color.toSkColor());
++#if BUILDFLAG(IS_OHOS)
++  if (auto* client = OhosPhoneGestureClient::FromHost(host())) {
++    const auto& bars = metadata.browser_controls_metadata;
++    phone_content_offset_y_ = std::round(bars.top_controls_height *
++                                         bars.top_controls_shown_ratio) /
++                              GetDeviceScaleFactor();
++    if (phone_controls_ratio_ != bars.top_controls_shown_ratio) {
++      phone_controls_ratio_ = bars.top_controls_shown_ratio;
++      client->OnPhoneControlsRatio(phone_controls_ratio_);
++    }
++  }
++#endif
+   if (inset_surface_id_.is_valid() && metadata.local_surface_id &&
+       metadata.local_surface_id.value().is_valid() &&
+       metadata.local_surface_id.value().IsSameOrNewerThan(inset_surface_id_)) {
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -3,6 +3,8 @@
@@ -11322,7 +11590,21 @@
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
  #include "third_party/blink/public/mojom/frame/frame_replication_state.mojom-blink.h"
  #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
-@@ -1813,6 +1814,15 @@
+@@ -1386,6 +1387,13 @@
+   const bool old_viewport_shrink = GetBrowserControls().ShrinkViewport();
+   const float old_controls_height = GetBrowserControls().TotalHeight();
+
++#if BUILDFLAG(IS_OHOS)
++  // The phone starts with the controls shown, even before the first gesture.
++  if (!old_controls_height &&
++      (params.top_controls_height || params.bottom_controls_height)) {
++    GetBrowserControls().SetShownRatio(1.f, 1.f);
++  }
++#endif
+   GetBrowserControls().SetParams(params);
+
+   if (old_viewport_shrink != GetBrowserControls().ShrinkViewport()) {
+@@ -1813,6 +1821,15 @@
    settings->SetWebAppCustomManifestUrl(
        WebURL(KURL(prefs.web_app_custom_manifest_url)));
    settings->SetIsInitialProfile(prefs.is_initial_profile);
@@ -18257,7 +18539,7 @@
 
  #include "base/command_line.h"
  #include "base/metrics/user_metrics.h"
-@@ -509,6 +511,17 @@
+@@ -509,6 +511,18 @@
      return;
    }
 
@@ -18268,6 +18550,7 @@
 +    if (had_no_pointer || pointer_state_.GetPointerCount() != 1 ||
 +        event->type() == ui::EventType::kTouchCancelled) {
 +      client->EndPull(false);
++      client->CancelPhoneScroll();
 +    }
 +    client->TouchY(y, event->type() == ui::EventType::kTouchMoved);
 +  }
@@ -18275,12 +18558,18 @@
    blink::WebTouchEvent touch_event;
    bool handled =
        delegate_->selection_controller()->WillHandleTouchEvent(pointer_state_);
-@@ -578,6 +591,24 @@
+@@ -578,6 +592,30 @@
    }
 
    blink::WebGestureEvent gesture = ui::MakeWebGestureEvent(*event);
 +  if (gesture.SourceDevice() == blink::WebGestureDevice::kTouchscreen) {
 +    auto* client = OhosPhoneGestureClient::FromHost(host_);
++    if (client && event->type() == ui::EventType::kGestureScrollBegin &&
++        !gesture.data.scroll_begin.synthetic) {
++      client->BeginPhoneScroll();
++    } else if (client && event->type() == ui::EventType::kGesturePinchBegin) {
++      client->CancelPhoneScroll();
++    }
 +    if (client && client->PullActive()) {
 +      if (event->type() == ui::EventType::kGestureScrollUpdate) {
 +        event->SetHandled();
@@ -18300,3 +18589,359 @@
    if (event->type() == ui::EventType::kGestureTapDown) {
      // Webkit does not stop a fling-scroll on tap-down. So explicitly send an
      // event to stop any in-progress flings.
+--- a/cc/mojom/render_frame_metadata.mojom
++++ b/cc/mojom/render_frame_metadata.mojom
+@@ -180,6 +180,12 @@
+   OnRenderFrameMetadataChanged(
+       uint32 frame_token, RenderFrameMetadata metadata);
+
++  // Browser controls on OHOS phones are hosted in ArkUI. Send only
++  // compositor input that reached the viewport, not arbitrary frame changes.
++  [EnableIf=is_ohos]
++  OnPhoneViewportScroll(float y, float max_y, float delta_y, double time_ms,
++                        bool inertial, bool ended);
++
+   // Notified on all frame submissions.
+   OnFrameSubmissionForTesting(uint32 frame_token);
+
+--- a/cc/trees/render_frame_metadata_observer.h
++++ b/cc/trees/render_frame_metadata_observer.h
+@@ -31,6 +31,11 @@
+   // thread.
+   virtual void BindToCurrentSequence() = 0;
+
++#if BUILDFLAG(IS_OHOS)
++  virtual void OnPhoneViewportScroll(float y, float max_y, float delta_y,
++                                     double time_ms, bool inertial, bool ended) {}
++#endif
++
+   // Notification of the RendarFrameMetadata for the frame being submitted to
+   // the display compositor.
+   virtual void OnRenderFrameSubmission(
+--- a/cc/trees/layer_tree_host_impl.h
++++ b/cc/trees/layer_tree_host_impl.h
+@@ -250,6 +250,9 @@
+   ScrollTree& GetScrollTree() const override;
+   void ScrollAnimationAbort(ElementId element_id) const override;
+   float GetBrowserControlsTopOffset() const override;
++#if BUILDFLAG(IS_OHOS)
++  void NotifyPhoneViewportScroll(float delta_y, bool inertial, bool ended) const;
++#endif
+   void ScrollBegin() const override;
+   void ScrollEnd(const gfx::Vector2dF& compensated_scroll_delta) const override;
+   void StartScrollSequence(
+--- a/cc/trees/layer_tree_host_impl.cc
++++ b/cc/trees/layer_tree_host_impl.cc
+@@ -57,6 +57,9 @@
+ #include "cc/debug/rendering_stats_instrumentation.h"
+ #include "cc/input/browser_controls_offset_manager.h"
+ #include "cc/input/browser_controls_offset_tag_modifications.h"
++#if BUILDFLAG(IS_OHOS)
++#include "cc/input/ohos_phone_controls.h"
++#endif
+ #include "cc/input/page_scale_animation.h"
+ #include "cc/input/scrollbar_animation_controller.h"
+ #include "cc/layers/append_quads_context.h"
+@@ -2646,6 +2649,20 @@
+     last_draw_referenced_surfaces_ = referenced_surfaces;
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  // Chrome Android's slim LayerTree registers the content tag on the live
++  // texture. Aura embeds a SurfaceLayer instead. Resolve a tag only from
++  // its own provider. Surfaces without a matching value stay at zero.
++  if (settings_.is_layer_tree_for_ui &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    for (const auto& range : referenced_surfaces) {
++      metadata.offset_tag_definitions.emplace_back(
++          PhoneContentTag(range.end().frame_sink_id()), range,
++          viz::OffsetTagConstraints(0, 0, 0,
++                                    active_tree_->GetDeviceViewport().height()));
++    }
++  }
++#endif
+   metadata.min_page_scale_factor = active_tree_->min_page_scale_factor();
+
+   if (browser_controls_offset_manager_->TopControlsHeight() > 0) {
+@@ -2655,7 +2672,7 @@
+     metadata.top_controls_visible_height.emplace(visible_height);
+   }
+
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+   metadata.offset_tag_values =
+       browser_controls_offset_manager_->GetOffsetTagValues();
+ #endif
+@@ -2776,8 +2793,20 @@
+     }
+
+     allocate_new_local_surface_id =
++#if BUILDFLAG(IS_OHOS)
++        // As with Android's has_offset_tag, a ratio change is resolved in
++        // Viz. Only a change to the physical controls geometry needs a new ID.
++        (browser_controls_offset_manager_->GetOffsetTagModifications()
++                 .tags.content_offset_tag
++             ? metadata.browser_controls_metadata.top_controls_height !=
++                   last_draw_render_frame_metadata_->browser_controls_metadata
++                       .top_controls_height
++             : metadata.browser_controls_metadata.RequiresNewLocalSurfaceId(
++                   last_draw_render_frame_metadata_->browser_controls_metadata)) ||
++#else
+         metadata.browser_controls_metadata.RequiresNewLocalSurfaceId(
+             last_draw_render_frame_metadata_->browser_controls_metadata) ||
++#endif
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+         last_draw_render_frame_metadata_->tracked_element_rects !=
+             metadata.tracked_element_rects;
+@@ -4923,12 +4952,34 @@
+   return browser_controls_offset_manager_->ControlsTopOffset();
+ }
+
++#if BUILDFLAG(IS_OHOS)
++void LayerTreeHostImpl::NotifyPhoneViewportScroll(float delta_y,
++                                                 bool inertial,
++                                                 bool ended) const {
++  if (!render_frame_metadata_observer_ || !InnerViewportScrollNode() ||
++      !OuterViewportScrollNode() || DeviceScaleFactor() <= 0.f) {
++    return;
++  }
++  // Match BrowserControlsOffsetManager: compare the combined scroll offset
++  // and input delta to control sizes in the same units. Convert to DIPs once
++  // and timestamp here so UI and IPC delays do not affect velocity.
++  const float scale = DeviceScaleFactor();
++  render_frame_metadata_observer_->OnPhoneViewportScroll(
++      ViewportScrollOffset().y() / scale, MaxViewportScrollOffsetY() / scale,
++      delta_y / scale, base::TimeTicks::Now().since_origin().InMillisecondsF(),
++      inertial, ended);
++}
++#endif
++
+ void LayerTreeHostImpl::ScrollBegin() const {
+   return browser_controls_offset_manager_->ScrollBegin();
+ }
+
+ void LayerTreeHostImpl::ScrollEnd(
+     const gfx::Vector2dF& compensated_scroll_delta) const {
++#if BUILDFLAG(IS_OHOS)
++  NotifyPhoneViewportScroll(0.f, false, true);
++#endif
+   return browser_controls_offset_manager_->ScrollEnd(compensated_scroll_delta);
+ }
+
+--- a/third_party/blink/renderer/platform/widget/compositing/render_frame_metadata_observer_impl.h
++++ b/third_party/blink/renderer/platform/widget/compositing/render_frame_metadata_observer_impl.h
+@@ -39,6 +39,15 @@
+
+   // cc::RenderFrameMetadataObserver:
+   void BindToCurrentSequence() override;
++#if BUILDFLAG(IS_OHOS)
++  void OnPhoneViewportScroll(float y, float max_y, float delta_y, double time_ms,
++                             bool inertial, bool ended) override {
++    if (render_frame_metadata_observer_client_) {
++      render_frame_metadata_observer_client_->OnPhoneViewportScroll(
++          y, max_y, delta_y, time_ms, inertial, ended);
++    }
++  }
++#endif
+   void OnRenderFrameSubmission(
+       const cc::RenderFrameMetadata& render_frame_metadata,
+       viz::CompositorFrameMetadata* compositor_frame_metadata,
+--- a/content/public/browser/render_frame_metadata_provider.h
++++ b/content/public/browser/render_frame_metadata_provider.h
+@@ -36,6 +36,10 @@
+     virtual void OnRenderFrameMetadataChangedAfterActivation(
+         base::TimeTicks activation_time) = 0;
+     virtual void OnRenderFrameSubmission() = 0;
++#if BUILDFLAG(IS_OHOS)
++    virtual void OnPhoneViewportScroll(float y, float max_y, float delta_y,
++                                       double time_ms, bool inertial, bool ended) {}
++#endif
+
+     // Called to indicate that the viz::LocalSurfaceId within the
+     // RenderFrameMetadata has changed. Note that this is called as
+--- a/content/browser/renderer_host/render_frame_metadata_provider_impl.h
++++ b/content/browser/renderer_host/render_frame_metadata_provider_impl.h
+@@ -95,6 +95,14 @@
+       uint32_t frame_token,
+       const cc::RenderFrameMetadata& metadata) override;
+   void OnFrameSubmissionForTesting(uint32_t frame_token) override;
++#if BUILDFLAG(IS_OHOS)
++  void OnPhoneViewportScroll(float y, float max_y, float delta_y, double time_ms,
++                             bool inertial, bool ended) override {
++    for (Observer& observer : observers_) {
++      observer.OnPhoneViewportScroll(y, max_y, delta_y, time_ms, inertial, ended);
++    }
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+   void OnRootScrollOffsetChanged(
+       const gfx::PointF& root_scroll_offset) override;
+--- a/content/browser/renderer_host/render_widget_host_view_aura.h
++++ b/content/browser/renderer_host/render_widget_host_view_aura.h
+@@ -140,6 +140,10 @@
+   gfx::Rect GetViewBounds() override;
+   gfx::Rect GetViewBoundsWithoutTransform() override;
+   bool IsPointerLocked() override;
++#if BUILDFLAG(IS_OHOS)
++  gfx::Size GetRequestedRendererSize() override;
++  gfx::Size GetCompositorViewportPixelSize() override;
++#endif
+   gfx::Size GetVisibleViewportSize() override;
+   gfx::Size GetVisibleViewportSizeDevicePx() override;
+   void SetInsets(const gfx::Insets& insets) override;
+@@ -414,6 +418,10 @@
+                                const viz::LocalSurfaceId& id) override {}
+
+   // RenderFrameMetadataProvider::Observer implementation.
++#if BUILDFLAG(IS_OHOS)
++  void OnPhoneViewportScroll(float y, float max_y, float delta_y, double time_ms,
++                             bool inertial, bool ended) override;
++#endif
+   void OnRenderFrameMetadataChangedBeforeActivation(
+       const cc::RenderFrameMetadata& metadata) override {}
+   void OnRenderFrameMetadataChangedAfterActivation(
+@@ -788,6 +796,11 @@
+   // NOTE: this may be null during destruction.
+   std::unique_ptr<DelegatedFrameHost> delegated_frame_host_;
+
++#if BUILDFLAG(IS_OHOS)
++  float phone_content_offset_y_ = 0.f;
++  float phone_controls_ratio_ = 1.f;
++#endif
++
+   std::unique_ptr<WindowObserver> window_observer_;
+
+   // Tracks the ancestors of the RWHVA window for window location changes.
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/renderer_host/render_widget_host_impl.h"
++
++#if BUILDFLAG(IS_OHOS)
++#include "content/public/browser/ohos_phone_gesture_client.h"
++#endif
+
+ #include <math.h>
+
+@@ -1176,6 +1180,12 @@
+       rvh_delegate_view->GetBottomControlsHeight();
+   visual_properties.browser_controls_params.bottom_controls_min_height =
+       rvh_delegate_view->GetBottomControlsMinHeight();
++#if BUILDFLAG(IS_OHOS)
++  if (auto* client = OhosPhoneGestureClient::FromHost(this)) {
++    visual_properties.browser_controls_params =
++        client->PhoneControlsParams(GetDeviceScaleFactor());
++  }
++#endif
+
+   visual_properties.auto_resize_enabled = auto_resize_enabled_;
+   visual_properties.min_size_for_auto_resize = min_size_for_auto_resize_;
+--- a/cc/input/browser_controls_offset_manager.cc
++++ b/cc/input/browser_controls_offset_manager.cc
+@@ -14,6 +14,7 @@
+ #include <vector>
+
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -97,7 +98,11 @@
+       top_controls_min_height_offset_(0.0f),
+       bottom_controls_min_height_offset_(0.0f),
+       use_snap_animation_(base::FeatureList::IsEnabled(
+-          features::kBrowserControlsScrollSnapAnimation)),
++          features::kBrowserControlsScrollSnapAnimation)
++#if BUILDFLAG(IS_OHOS)
++          || base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")
++#endif
++          ),
+       extra_hide_gestures_enabled_(base::FeatureList::IsEnabled(
+           features::kBrowserControlsExtraHideGestures)),
+       in_viz_process_(in_viz_process),
+@@ -194,7 +199,13 @@
+     }
+
+     if (content_offset_tag) {
++#if BUILDFLAG(IS_OHOS)
++      // Aura embeds at y=0. StaticTabSceneLayer instead starts at the
++      // full toolbar height, so Android's translation is relative to it.
++      float offset = -visible_height;
++#else
+       float offset = TopControlsHeight() - visible_height;
++#endif
+
+       // ViewAndroid::OnTopControlsChanged() also rounds the offset before
+       // handing it off to Android.
+@@ -1426,6 +1437,19 @@
+       monotonic_time, start_time_, start_value_, stop_time_, stop_value_,
+       tween_type_);
+
++#if BUILDFLAG(IS_OHOS)
++  if (!jump_to_end_on_reset_ &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    // PhoneMotion.settingsPageSpring(0, 1, 342, 37). The two roots of
++    // x'' + 37x' + 342x = 0 are -18 and -19. Sample on the compositor
++    // clock so the offset tag and counter-scroll use the same tick.
++    const double t = std::max(0., (monotonic_time - start_time_).InSecondsF());
++    const double remaining = 19 * std::exp(-18 * t) - 18 * std::exp(-19 * t);
++    value = remaining < 0.001 ? FinalValue()
++                             : gfx::Tween::FloatValueBetween(
++                                   1 - remaining, start_value_, stop_value_);
++  }
++#endif
+   if (IsComplete(value)) {
+     value = FinalValue();
+     Reset();
+--- /dev/null
++++ b/cc/input/ohos_phone_controls.h
+@@ -0,0 +1,20 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CC_INPUT_OHOS_PHONE_CONTROLS_H_
++#define CC_INPUT_OHOS_PHONE_CONTROLS_H_
++
++#include "components/viz/common/quads/offset_tag.h"
++
++namespace cc {
++
++// A tag local to the embedding frame. The actual value is resolved only
++// from this SurfaceRange, just like the Android live content layer.
++inline viz::OffsetTag PhoneContentTag(const viz::FrameSinkId& id) {
++  return viz::OffsetTag(base::Token(uint64_t{1} << 32 | id.client_id(),
++                                    id.sink_id()));
++}
++
++}  // namespace cc
++#endif  // CC_INPUT_OHOS_PHONE_CONTROLS_H_
+--- a/cc/layers/surface_layer_impl.cc
++++ b/cc/layers/surface_layer_impl.cc
+@@ -16,6 +16,10 @@
+ #include "cc/debug/debug_colors.h"
+ #include "cc/layers/append_quads_data.h"
+ #include "cc/trees/layer_tree_impl.h"
++#if BUILDFLAG(IS_OHOS)
++#include "base/command_line.h"
++#include "cc/input/ohos_phone_controls.h"
++#endif
+ #include "cc/trees/occlusion.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/common/quads/solid_color_draw_quad.h"
+@@ -223,6 +227,13 @@
+     quad->SetNew(shared_quad_state, quad_rect, visible_quad_rect,
+                  surface_range_, background_color(),
+                  stretch_content_to_fill_bounds_);
++#if BUILDFLAG(IS_OHOS)
++    if (layer_tree_impl()->settings().is_layer_tree_for_ui &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      shared_quad_state->offset_tag =
++          PhoneContentTag(surface_range_.end().frame_sink_id());
++    }
++#endif
+     quad->is_reflection = is_reflection_;
+     if (override_child_paint_flags()) {
+       quad->override_child_filter_quality = GetFilterQuality();

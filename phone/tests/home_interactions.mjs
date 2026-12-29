@@ -257,6 +257,7 @@ test('web refresh uses the system spinner, honors a cancelled overscroll and sto
   const pull = browser.slice(browser.indexOf('if ((this.pullDistance >'), browser.indexOf('this.toolbarDragHint()'));
   assert.match(pull, /LoadingProgress\(\)/);
   assert.doesNotMatch(pull, /phone_refresh|\.rotate\(/);
+  page.controls = {hidden:false};
   page.updateWebPull(86);
   page.updateWebPull(0, false);
   assert.equal(page.webRefreshing, false);

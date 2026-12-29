@@ -28,7 +28,7 @@ function hub(width = 600) {
   Object.assign(page, {
     windowWidth:width, largeScreen:true, tabSheet:true, hubSearchOpen:false, hubSearchFocused:false,
     hubSearchRun:0, hubPrivate:false, groupsPane:false, tabQuery:'', getUIContext:() => ui,
-    lockCoversTabs:() => false, extraPage:() => false, syncBarColors() {}, clearSnackbars() {},
+    lockCoversTabs:() => false, extraPage:() => false, resetControls() {}, syncBarColors() {}, clearSnackbars() {},
     hubActive:() => 1, expandTab:id => events.push(['expand',id]), resetTabMotion() {},
     hideVisibleKeyboard() { events.push('hide'); },
     regularTabs:[{id:1,title:'Public',url:'https://example.test/public'}],

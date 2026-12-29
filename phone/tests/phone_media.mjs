@@ -183,7 +183,7 @@ test('a cancelled drag cannot expose a stale neighbour or select its replacement
     Object.assign(page, {pageVisible:true, privateMode:false, activeId:1, tabs, regularTabs:tabs,
       toolbarSwipeRun:0, toolbarSwipeRevealTimer:-1, windowWidth:390, windowHeight:760,
       toolbarSwipeTabPreview:() => ({key:target.previewKey, url:target.url}),
-      captureToolbarOutgoingPreview() {}, toolbarAtBottom:() => false, syncBarColors() {},
+      captureToolbarOutgoingPreview() {}, toolbarAtBottom:() => false, syncBarColors() {}, resetControls() {},
       pageBounds:() => ({x:0,y:0,width:390,height:760}), restorePreviewKey:'', isStart:() => false,
       getUIContext:() => ({px2vp:x => x, animateTo:(_options, apply) => apply()}),
       action:(cmd, id) => calls.push([cmd, id])});

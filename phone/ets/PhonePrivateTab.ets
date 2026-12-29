@@ -14,6 +14,8 @@ export class PhonePrivateTab {
   groupName?: string;
   groupColor?: number;
   attached: boolean = false;
+  controlsLocked: boolean = true;
+  controlsError: boolean = false;
   pending: string = '';
   nativeUrl: string = '';
   progress: number = -1;
