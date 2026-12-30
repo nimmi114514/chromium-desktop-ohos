@@ -5,7 +5,15 @@ import { dataTypes, cookieChoices, cookieDetails, secureDnsDescription, httpsSum
 
 export const toolbarActions: string[] = ['打开新的标签页', '分享此页', '添加到书签', '翻译'];
 export const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
-export const advancedSettings: string[] = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium'];
+export const DEVELOPER_OPTIONS = 'Developer options';
+export const SITE_SEARCH_TOGGLE = '手动添加搜索引擎';
+
+export function advancedSettings(developerEnabled: boolean): string[] {
+  const pages = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容'];
+  if (developerEnabled) { pages.push(DEVELOPER_OPTIONS); }
+  pages.push('关于 Chromium');
+  return pages;
+}
 
 export interface SettingsMatch {
   title: string;
@@ -21,6 +29,9 @@ export interface SettingsGroup {
 // Only index settings metadata. In particular, don't search account identities,
 // custom URLs, site exceptions, form values or the user's browsing history.
 export interface SettingsSearchState {
+  developerEnabled?: boolean;
+  siteSearchEnabled?: boolean;
+  hasRecentEngines?: boolean;
   largeScreen: boolean;
   showHome: boolean;
   signedIn: boolean;
@@ -49,20 +60,31 @@ function normalized(value: string): string {
 // Use Android SettingsIndexData's title / partial title / summary order,
 // keeping the original preference order within each rank. Descendants inherit their top-level settings category.
 class SettingsIndex {
+  private recent: string[] = [];
+  private current = new Map<string, SettingsMatch>();
   private query: string;
   private sections = new Map<string, string>();
   private ranks: Map<string, SettingsMatch[]>[] = [
     new Map<string, SettingsMatch[]>(), new Map<string, SettingsMatch[]>(), new Map<string, SettingsMatch[]>()
   ];
 
-  constructor(query: string) {
+  constructor(query: string, recent: string[]) {
+    this.recent = recent;
     this.query = normalized(query);
   }
 
-  add(heading: string, title: string, summary: string = '', page: string = heading): void {
+  add(heading: string, title: string, summary: string = '', page: string = heading, aliases: string[] = []): void {
+    if (!this.query) {
+      const key = settingsKey(page, title);
+      if (this.recent.includes(key) && !this.current.has(key)) {
+        this.current.set(key, { title, summary, page });
+      }
+      return;
+    }
     const name = normalized(title);
     const rank = name === this.query ? 0 : name.includes(this.query) ? 1 : 2;
-    if (rank === 2 && !normalized(summary).includes(this.query)) { return; }
+    if (rank === 2 && !normalized(summary).includes(this.query) &&
+        !aliases.some((alias: string) => normalized(alias).includes(this.query))) { return; }
     const item: SettingsMatch = { title, summary, page };
     const groups = this.ranks[rank];
     const section = this.sections.get(heading) || heading;
@@ -82,6 +104,14 @@ class SettingsIndex {
   }
 
   results(): SettingsGroup[] {
+    if (!this.query) {
+      const items: SettingsMatch[] = [];
+      this.recent.forEach((key: string) => {
+        const item = this.current.get(key);
+        if (item) { items.push(item); }
+      });
+      return items.length ? [{ heading: '最近用过', items }] : [];
+    }
     const byPage = new Map<string, SettingsGroup>();
     this.ranks.forEach((groups: Map<string, SettingsMatch[]>) => {
       groups.forEach((items: SettingsMatch[], heading: string) => {
@@ -196,17 +226,20 @@ function autofillSettings(index: SettingsIndex, state: SettingsSearchState): voi
   index.add('联系信息', '管理地址', 'Google 账号');
 }
 
-function siteSettings(index: SettingsIndex, sites: SiteSetting[]): void {
+function siteSettings(index: SettingsIndex, state: SettingsSearchState): void {
   const parent = '网站设置';
   index.link(parent, '所有网站');
   index.link(parent, '缩放');
   index.link(parent, '已存储的数据');
-  sites.forEach((site: SiteSetting) => {
+  state.sites.forEach((site: SiteSetting) => {
+    if (site.key === 'darkWeb' && !state.developerEnabled) { return; }
+    const parent = site.key === 'darkWeb' ? DEVELOPER_OPTIONS : '网站设置';
     const title = siteLabels.get(site.key);
     if (!title) { return; }
     const page = 'site/' + site.key;
     const choices = siteDescriptions.get(site.key);
-    index.add(parent, title, siteSummary(site), page);
+    index.add(parent, title, siteSummary(site), page,
+      site.key === 'darkWeb' ? ['自动调暗网站', '强制深色模式'] : []);
     if (choices) {
       index.add(parent, choices.allow, choices.detail, page);
       if (choices.block) { index.add(parent, choices.block, '', page); }
@@ -223,14 +256,53 @@ function siteSettings(index: SettingsIndex, sites: SiteSetting[]): void {
   });
 }
 
-export function searchSettings(query: string, state: SettingsSearchState): SettingsGroup[] {
-  if (!query.trim()) { return []; }
-  const index = new SettingsIndex(query.trim());
+// Android RecentSearchQueue uses insertion order. Keep only entry keys, never
+// the typed query or summaries. Resolve them against the current settings index.
+function settingsKey(page: string, title: string): string {
+  return page + '\n' + title;
+}
+
+function recentKeys(saved: string): string[] {
+  if (!saved || saved === '[]') { return []; }
+  try {
+    const keys = JSON.parse(saved) as string[];
+    if (Array.isArray(keys) && keys.length <= 3 &&
+      keys.every((key: string) => typeof key === 'string' && key.includes('\n'))) {
+      // Saved results use the displayed title as part of their key.
+      const renamed = keys.map((key: string) => {
+        if (key === settingsKey('site/darkWeb', '自动调暗网站')) {
+          return settingsKey('site/darkWeb', siteLabels.get('darkWeb')!);
+        }
+        return key;
+      });
+      return renamed.filter((key: string, i: number) => renamed.indexOf(key) === i);
+    }
+  } catch (_) {}
+  return [];
+}
+
+export function rememberSetting(saved: string, page: string, title: string): string {
+  const keys = recentKeys(saved);
+  const key = settingsKey(page, title);
+  if (page && title && !keys.includes(key)) { keys.push(key); }
+  return JSON.stringify(keys.slice(-3));
+}
+
+export function searchSettings(query: string, state: SettingsSearchState, saved: string = '[]'): SettingsGroup[] {
+  const recent = query.trim() ? [] : recentKeys(saved);
+  if (!query.trim() && !recent.length) { return []; }
+  const index = new SettingsIndex(query.trim(), recent);
   accountSettings(index, state);
+  if (state.developerEnabled) { index.add(DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE); }
+  if (state.siteSearchEnabled) {
+    index.add('搜索引擎', '网站搜索', '', '搜索引擎', ['添加网站', '未使用的快捷字词']);
+  } else if (state.hasRecentEngines) {
+    index.add('搜索引擎', '最近用过的搜索引擎');
+  }
   basicSettings.forEach((page: string) => {
     if (!state.largeScreen || page !== '地址栏') { index.add('基本', page, state.summary(page), page); }
   });
-  advancedSettings.forEach((page: string) => index.add('高级', page, state.summary(page), page));
+  advancedSettings(!!state.developerEnabled).forEach((page: string) => index.add('高级', page, state.summary(page), page));
   if (!state.largeScreen) { index.rows('地址栏', ['顶部', '底部']); }
   privacySettings(index, state);
   autofillSettings(index, state);
@@ -259,7 +331,7 @@ export function searchSettings(query: string, state: SettingsSearchState): Setti
   if (state.preferences.some((item: SiteSetting) => item.key === 'caret')) {
     index.add('无障碍', '使用光标浏览网页', '使用文本光标在网页中浏览');
   }
-  siteSettings(index, state.sites);
+  siteSettings(index, state);
   if (state.preferences.some((item: SiteSetting) => item.key === 'unusedPermissions')) {
     index.add('网站设置', '移除未使用的网站的权限', '自动移除您最近未访问的网站的权限');
   }

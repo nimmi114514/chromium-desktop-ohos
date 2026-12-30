@@ -1,4 +1,6 @@
 import { curves } from '@kit.ArkUI';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { showPhoneNotice } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { SettingsGroup, SettingsMatch } from './PhoneSettingsSearch';
 import { PhonePageScroll, settingsPageSpring } from './PhoneMotion';
 import { PhoneColors } from './PhoneThemeColors';
@@ -228,6 +230,95 @@ export struct PreferenceValue {
 }
 
 @Component
+export struct AboutPreference {
+  @Consume('phoneColors') colors: PhoneColors;
+  @Prop label: string;
+  @Prop detail: string;
+  open: () => void = () => {};
+
+  // Android LongClickCopySummaryPreference consumes the long press on the
+  // entire row. Keep it separate from navigation and the unlock counter.
+  private async copyDetail(): Promise<void> {
+    const context = this.getUIContext().getHostContext();
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.detail);
+      const property = data.getProperty();
+      property.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+      data.setProperty(property);
+      await pasteboard.getSystemPasteboard().setData(data);
+    } catch (_) {
+      showPhoneNotice(context, '未能复制' + this.label);
+      return;
+    }
+    showPhoneNotice(context, '已复制');
+  }
+
+  build() {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Column({ space: 4 }) {
+        Text(this.label).fontSize(16).fontColor(this.colors.ink).width('100%')
+        Text(this.detail).fontSize(14).fontColor(this.colors.subtle).width('100%')
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 72 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .borderRadius(4).backgroundColor(this.colors.module)
+      .onClick(() => this.open())
+      .priorityGesture(LongPressGesture({ duration: 500 }).onAction(() => this.copyDetail()))
+  }
+}
+
+@Component
+export struct KernelVersion {
+  @Prop label: string;
+  @Prop detail: string;
+  @Link developerEnabled: boolean;
+  private remaining: number = 7;
+  private toastId: number = -1;
+  private toastRequest: number = 0;
+
+  aboutToAppear(): void {
+    // AboutChromeSettings counts taps for this visit only. After unlocking,
+    // further taps are silent until the user reopens the About page.
+    this.remaining = this.developerEnabled ? -1 : 7;
+  }
+
+  private async notifyVersionTap(message: string, duration: number): Promise<void> {
+    const request = ++this.toastRequest;
+    const prompt = this.getUIContext().getPromptAction();
+    if (this.toastId >= 0) {
+      try { prompt.closeToast(this.toastId); } catch (_) { /* Already expired. */ }
+      this.toastId = -1;
+    }
+    try {
+      const id = await prompt.openToast({ message: message, duration: duration });
+      if (request === this.toastRequest) { this.toastId = id; }
+      else { prompt.closeToast(id); }
+    } catch (_) { /* The window may have closed while the toast was opening. */ }
+  }
+
+  private tapVersion(): void {
+    if (this.remaining < 0) {
+      this.notifyVersionTap('Developer options are already enabled.', 3500);
+      return;
+    }
+    if (!this.remaining) { return; }
+    --this.remaining;
+    if (!this.remaining) {
+      this.developerEnabled = true;
+      this.notifyVersionTap('Developer options are now enabled.', 3500);
+    } else if (this.remaining < 5) {
+      this.notifyVersionTap(this.remaining === 1 ? '1 more tap to enable Developer options.' :
+        this.remaining + ' more taps to enable Developer options.', 2000);
+    }
+  }
+
+  build() {
+    AboutPreference({ label: this.label, detail: this.detail, open: () => this.tapVersion() })
+      .id('phoneKernelVersion')
+  }
+}
+
+@Component
 export struct PhoneActionButton {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop source: Resource;
@@ -270,6 +361,7 @@ export struct PhoneSettingsResults {
   @Prop topSpacing: number;
   open: (page: string, title: string) => void = () => {};
   help: () => void = () => {};
+  clearRecent: () => void = () => {};
 
   private queryChanged(): void {
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -292,7 +384,17 @@ export struct PhoneSettingsResults {
           ForEach(this.groups, (group: SettingsGroup) => {
             // ContainmentItemController gives categories 16dp below the
             // heading and adds 8dp after the last row in each section.
-            PreferenceHeading({ label: group.heading, searchResult: true })
+            if (!this.query.trim()) {
+              Row() {
+                Text(group.heading).layoutWeight(1).fontSize(14).fontWeight(FontWeight.Medium)
+                  .fontColor(this.colors.subtle).lineHeight('20fp')
+                Button('删除').id('phoneDeleteRecentSettings').height(48).fontSize(14)
+                  .fontColor(this.colors.accent).backgroundColor(Color.Transparent)
+                  .accessibilityText('删除最近用过的设置记录').onClick(() => this.clearRecent())
+              }.width('100%').padding({ left: 32, right: 16 }).constraintSize({ minHeight: 52 })
+            } else {
+              PreferenceHeading({ label: group.heading, searchResult: true })
+            }
             PreferenceGroup({ searchResult: true }) {
               ForEach(group.items, (item: SettingsMatch) => {
                 PreferenceRow({ label: item.title, summary: item.summary, searchResult: true,

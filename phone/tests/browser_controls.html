@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>地址栏滚动回归</title>
+<style>
+  body { margin: 0; font: 16px system-ui; background: #def4f5; color: #102550 }
+  section { box-sizing: border-box; height: 100px; padding: 10px; border-bottom: 2px solid #04729f }
+  aside { position: fixed; inset: 15% 4% 26%; overflow: auto; overscroll-behavior: contain; background: white }
+  footer { position: fixed; bottom: 0; width: 100%; background: #153254; color: white; padding: 8px;
+    box-sizing: border-box; font-variant-numeric: tabular-nums }
+  nav { display: flex; gap: 6px; margin: 8px 0 }
+  button { flex: 1; min-height: 40px }
+  i, b { position: fixed; visibility: hidden; height: 100vh }
+  b { height: 100svh }
+</style>
+<i></i><b></b>
+<main></main>
+<aside hidden></aside>
+<footer>
+  等待 3 秒后上滑收起地址栏，再下滑展开。继续下滑，网页位置应减小直至回顶。
+  <nav><button>长页</button><button>嵌套列表</button><button>短页</button></nav>
+  <output></output>
+</footer>
+<script>
+  const page = document.querySelector('main');
+  const list = document.querySelector('aside');
+  const meter = document.querySelector('output');
+  const vh = document.querySelector('i');
+  const svh = document.querySelector('b');
+  for (let i = 0; i < 240; ++i) {
+    page.insertAdjacentHTML('beforeend', '<section>网页 ' + i + '</section>');
+    list.insertAdjacentHTML('beforeend', '<section>列表 ' + i + '</section>');
+  }
+  function measure() {
+    meter.textContent = '网页 ' + Math.round(scrollY) + '　列表 ' + Math.round(list.scrollTop) +
+      '　可见高度 ' + Math.round(visualViewport.height) +
+      '　100vh ' + vh.offsetHeight + '　100svh ' + svh.offsetHeight;
+  }
+  document.querySelectorAll('button').forEach((button, index) => {
+    button.onclick = () => {
+      list.hidden = index !== 1;
+      page.hidden = index === 2;
+      requestAnimationFrame(measure);
+    };
+  });
+  addEventListener('scroll', measure);
+  list.addEventListener('scroll', measure);
+  visualViewport.addEventListener('resize', measure);
+  measure();
+</script>
+</html>

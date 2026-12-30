@@ -102,7 +102,13 @@ test('settings have destinations and the UI and native site permission lists agr
   native.push('protectedMedia');
   assert.deepEqual(new Set(native), new Set(model.siteLabels.keys()));
   const categories = ui.slice(ui.indexOf('  sitePreferences(category:'),ui.indexOf('  preferenceDetail(name:'));
-  for (const key of native) { assert.ok(categories.includes("'" + key + "'"), key); }
+  for (const key of native) {
+    if (key === 'darkWeb') {
+      assert.ok(!categories.includes("'darkWeb'"));
+      assert.match(ui, /\['主题', '工具栏中的快捷方式'\]/);
+      assert.match(ui, /name === DEVELOPER_OPTIONS && this\.developerEnabled\) \{\s*PreferenceGroup\(\) \{\s*this\.siteCategory\(\['darkWeb'\]\)/);
+    } else { assert.ok(categories.includes("'" + key + "'"), key); }
+  }
   assert.equal(model.privacyPages.length, new Set(model.privacyPages).size);
   for (const page of model.privacyPages) {
     assert.ok((ui + privacy).includes("=== '" + page + "'"), page);

@@ -70,7 +70,8 @@ export struct PhoneRuleList {
     Column() {
       if (rule.canAllow) {
         PreferenceRadio({ group:'siteRule', value:'allow', isSelected:rule.allowed,
-          label:rule.category === 'desktop' ? '桌面版视图' : '允许',
+          label:rule.category === 'darkWeb' ? siteChoice(rule.category, true) :
+            rule.category === 'desktop' ? '桌面版视图' : '允许',
           choose:() => this.choose(rule, 1, this.currentRule(rule)?.precise) })
       }
       if (rule.canAllow && rule.allowed && rule.precise !== undefined) {
@@ -79,7 +80,8 @@ export struct PhoneRuleList {
       }
       if (rule.grant === undefined && rule.category !== 'storageAccess') {
         PreferenceRadio({ group:'siteRule', value:'block', isSelected:rule.value === 2,
-          label:rule.category === 'desktop' ? '移动版视图' : '屏蔽',
+          label:rule.category === 'darkWeb' ? siteChoice(rule.category, false) :
+            rule.category === 'desktop' ? '移动版视图' : '屏蔽',
           choose:() => this.choose(rule, 2) })
       }
       Button(rule.grant === undefined ? '移除例外情况' : '撤销访问权限').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.colors.accent)

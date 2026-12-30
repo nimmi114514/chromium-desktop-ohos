@@ -18,6 +18,7 @@ function setup() {
   const commands = [];
   const page = Object.assign(new Browser(), {
     activeId: 7, windowId: 'browser2', pageVisible: true, stripMenuId: -1,
+    reveals: 0, revealControls() { this.reveals++; },
     lockCoversTabs: () => false, nativeScene: () => '',
     nativeContext: { ExecuteCommand: (type, data) => commands.push([type, { ...data }]) }
   });
@@ -31,6 +32,7 @@ test('desktop targets its own window, phone also identifies the visible tab', ()
   page.returnWebPageToTop();
   page.activeId = 9;
   page.returnWebPageToTop();
+  assert.equal(page.reveals, 2);
   assert.deepEqual(commands, ['5', '2/7', '2/9'].map(user_data =>
     [8, { user_data, url: '', is_sync: false, is_webapp: false }]));
 });
@@ -46,6 +48,7 @@ test('a late status bar event never scrolls Chromium underneath another surface'
   ]) {
     const { page, commands } = setup();
     Object.assign(page, state).returnWebPageToTop();
+    assert.equal(page.reveals, 0);
     assert.equal(commands.length, 0, Object.keys(state)[0]);
   }
 });

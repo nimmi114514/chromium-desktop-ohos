@@ -17,6 +17,14 @@ export class PhoneMotionFrame extends FrameCallback {
 // velocity still decides the destination, not the easing of the release.
 export const settingsPageSpring = curves.interpolatingSpring(0, 1, 342, 37);
 
+// interpolatingSpring ignores duration. Sample the same step response over
+// its 0.5 s settling interval so ArkWeb can use the Android snap clock too.
+export const toolbarSpring = curves.customCurve((fraction: number): number => {
+  if (fraction >= 1) { return 1; }
+  const t = 0.5 * fraction;
+  return 1 - (19 * Math.exp(-18 * t) - 18 * Math.exp(-19 * t));
+});
+
 // Android 158 NewForegroundTabAnimationHostView expands a solid home surface,
 // selects the new tab under it, then fades the surface. Keep the live page
 // underneath until selection, including when its controls are docked below it.
