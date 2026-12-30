@@ -23,6 +23,8 @@ chromium/
 
 根据手机版签名 Profile 的授权选择一种构建方式。两种构建使用相同的包名，分别生成工程和安装包。
 
+从 1.1.4 起，默认包和兼容包均包含[多进程模式](../README.md#多进程模式)，无需额外参数。手机默认关闭，平板优先使用系统原生子进程。内核仓库需包含 `phone/fork/`，从旧版单进程内核升级时请先完整构建一次。
+
 | 构建方式 | 鸿蒙网页通行密钥 | DevEco 工程 | 产物目录 |
 | --- | --- | --- | --- |
 | 默认 | 声明系统 FIDO2 权限 | `phone/build/project/` | `phone/outputs/` |
@@ -42,7 +44,7 @@ python3 phone/build.py --without-native-passkeys
 
 不传 `--build-profile` 时，脚本只导出 `Chromium_phone_unsigned.hap`，并移除同一产物目录下旧的 `Chromium_phone_signed.hap`。本地签名配置会保留。
 
-HAP 仓库在 `dev` 分支时，[多进程实验](../experiments/phone_fork/README.md)的 `--experimental-phone-fork`、`--phone-fork-probe` 和[系统探针](../experiments/child_process/README.md)的 `--child-process-probe` 会给生成工程的 `versionName` 加上 `_dev`，例如 `1.1.3_dev`。包名和 `versionCode` 仍取自 `phone/app.json5`。同分支的默认包和兼容包保留原版本名。实验包与正式包共用应用数据，来回覆盖时沿用同一套手机签名。
+HAP 仓库在 `dev` 分支时，[多进程实验](../experiments/phone_fork/README.md)的 `--experimental-phone-fork`、`--phone-fork-probe` 和[系统探针](../experiments/child_process/README.md)的 `--child-process-probe` 会给生成工程的 `versionName` 加上 `_dev`，例如 `1.1.4_dev`。包名和 `versionCode` 仍取自 `phone/app.json5`。同分支的默认包和兼容包保留原版本名。实验包与正式包共用应用数据，来回覆盖时沿用同一套手机签名。
 
 ## 签名与安装
 
@@ -86,7 +88,9 @@ hdc.exe shell aa start -a EntryAbility -b com.example.ohos.chromium.phone
 
 修改 [ArkUI 源码](../ets/)、资源或 [HAP 补丁](../native/phone-hap.patch)后，可重复上面的签名构建命令。请直接修改仓库中的源文件，下次构建会覆盖 DevEco 工程中的源码副本。
 
-修改 [手机内核补丁](../native/phone-ui.patch)、原生头文件或内核仓库的 `phone/phone-media.patch` 后，去掉 `--reuse-phone-engine` 重新编译。[内核脚本](../build-engine.sh)在临时 OverlayFS 挂载中依次应用两个补丁，结果写入 `phone/build/runtime/`，不会覆盖桌面内核。
+修改 [手机内核补丁](../native/phone-ui.patch)、原生头文件或内核仓库的 `phone/phone-media.patch`、`phone/fork/` 原生实现后，去掉 `--reuse-phone-engine` 重新编译。[内核脚本](../build-engine.sh)在临时 OverlayFS 中依次应用手机界面、媒体和多进程补丁，结果写入 `phone/build/runtime/`，不会覆盖桌面内核。
+
+`--experimental-phone-fork` 单独生成参数对照包，使用 `phone/build/fork-runtime/`。两种诊断探针共用不含多进程启动器的 `phone/build/probe-runtime/`。各自首次构建均需去掉 `--reuse-phone-engine`。
 
 复用预编译产物时，`libadapter.so`、`libchrome_main_web.so` 和 `resources.pak` 必须来自同一版手机构建。打包仍会从内核工作区读取其余资源和校验脚本。
 

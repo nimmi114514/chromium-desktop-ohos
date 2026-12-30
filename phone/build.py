@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the phone-only HAP from shared sources using the Windows API 26 SDK."""
+"""Assemble the mobile HAP from shared sources using the Windows API 26 SDK."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import fcntl
@@ -180,7 +180,7 @@ def stage_phone_libraries(project, runtime, port, args):
     libs = ['libadapter.so', 'libchrome_main_web.so']
     for lib in libs:
         copy(runtime / lib, native / lib)
-    if args.experimental_phone_fork or args.phone_fork_probe:
+    if not args.child_process_probe:
         copy(port / 'phone/fork/LICENSE', project / 'chromium/src/main/resources/rawfile/phone_fork.LICENSE')
     if args.child_process_probe or args.phone_fork_probe:
         stage_child_probe(project, args.studio, port / 'phone/fork' if args.phone_fork_probe else None)
@@ -256,7 +256,7 @@ def check_fork_launch_options(helper, abc):
 
 
 def check_engine_process_mode(runtime, experimental):
-    # The adapter defines these functions and the experimental engine imports them.
+    # The adapter defines these functions and the multiprocess engine imports them.
     fork_browser = b'_ZN4ohos10phone_fork18IsPhoneForkBrowserEv'
     fork_apis = (b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi',
                  b'_ZN4ohos10phone_fork26IsPhoneForkServerConnectedEv')
@@ -329,7 +329,7 @@ def check_v8_hap_resources(archive, runtime):
 
 
 def stage_fork_policy(project, limit, per_site=False, optimize_for_size=False):
-    """Only the generated fork project gets the experimental launch policy."""
+    """Apply the launch policy to browser packages, never to diagnostic probes."""
     if limit not in FORK_LIMITS:
         raise ValueError('Unknown experimental renderer reuse threshold')
     policy = (PHONE / 'experiments/phone_fork/browser.patch').read_bytes()
@@ -354,7 +354,7 @@ def main():
                         help='Reuse the two libraries already built by build-engine.sh')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--experimental-phone-fork', action='store_true',
-                      help='Dev only, try same-UID renderer and utility children in a separate phone HAP')
+                      help='Build a separate HAP for renderer policy and V8 experiments')
     parser.add_argument('--phone-renderer-limit', type=int, choices=FORK_LIMITS,
                         help='Set the experimental soft process limit in a separate test artifact')
     parser.add_argument('--phone-process-per-site', action='store_true',
@@ -396,6 +396,8 @@ def build_phone(args, parser, stack):
     web_fido = not args.without_native_passkeys
     project = PHONE / 'build' / ('project' if web_fido else 'compat-project')
     probe = args.child_process_probe or args.phone_fork_probe
+    # Browser builds include the opt-in switch. Only standalone probes use the legacy engine.
+    multiprocess = not probe
     probe_name = 'phone-fork-probe' if args.phone_fork_probe else 'child-process-probe'
     if probe:
         project = PHONE / 'build' / probe_name
@@ -404,7 +406,7 @@ def build_phone(args, parser, stack):
     elif args.experimental_phone_fork:
         project = PHONE / 'build/fork-project'
     identity = stage_manifests(project, web_fido, experimental=probe or args.experimental_phone_fork,
-                               tablet=args.experimental_phone_fork)
+                               tablet=multiprocess)
     if web_fido:
         profile = args.build_profile or project / 'build-profile.json5'
         grant = profile_has_web_fido(profile, project)
@@ -418,10 +420,14 @@ def build_phone(args, parser, stack):
             print('Could not verify the web FIDO2 grant. Keeping the declaration.', file=sys.stderr)
     port = args.port.resolve()
     runtime = PHONE / 'build' / ('fork-runtime' if args.experimental_phone_fork else 'runtime')
-    if args.phone_v8_39bit:
+    if probe:
+        runtime = PHONE / 'build/probe-runtime'
+    elif args.phone_v8_39bit:
         runtime = PHONE / 'build/fork-v8-39bit-runtime'
     if not args.reuse_phone_engine:
         options = ['--experimental-phone-fork'] if args.experimental_phone_fork else []
+        if probe:
+            options.append('--probe-engine')
         if args.phone_v8_39bit:
             options.append('--phone-v8-39bit')
         subprocess.run(['bash', PHONE / 'build-engine.sh', port, args.studio, *options], check=True)
@@ -430,7 +436,7 @@ def build_phone(args, parser, stack):
             staged = Path(stack.enter_context(TemporaryDirectory()))
             stage_v8_runtime(runtime, staged)
             runtime = staged
-        check_engine_process_mode(runtime, args.experimental_phone_fork)
+        check_engine_process_mode(runtime, multiprocess)
     except ValueError as error:
         parser.error(str(error))
     if (args.phone_v8_optimize_for_size and
@@ -498,7 +504,7 @@ def build_phone(args, parser, stack):
                        ('ets/PhoneTileMenu.ets', 'chromium/src/main/ets/pages/PhoneTileMenu.ets'),
                        ('ets/PhoneBrowser.ets', 'chromium/src/main/ets/pages/PhoneBrowser.ets')]:
         copy(PHONE / name, project / dest)
-    if args.experimental_phone_fork:
+    if multiprocess:
         stage_fork_policy(project, args.phone_renderer_limit or 4,
                           args.phone_process_per_site, args.phone_v8_optimize_for_size)
     stage_domain_suffixes(port, project)
@@ -525,7 +531,7 @@ def build_phone(args, parser, stack):
         # its startup snapshot must use the same sandboxed pointer layout.
         copy(runtime / 'snapshot_blob.bin', project / 'web_engine/src/main/resources/resfile/snapshot_blob.bin')
     native, libs = stage_phone_libraries(project, runtime, port, args)
-    if args.experimental_phone_fork:
+    if multiprocess:
         launch_helper = (project / 'web_engine/src/main/ets/utils/CmdArgsHelper.ets').read_bytes()
     subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                     '-File', win(PHONE / 'build.ps1'), '-Project', win(project),
@@ -550,7 +556,7 @@ def build_phone(args, parser, stack):
     elif args.without_native_passkeys:
         artifacts /= 'compat'
     expected_libraries = {lib: allocated_sections(native / lib) for lib in libs}
-    if args.experimental_phone_fork:
+    if multiprocess:
         for lib, sections in expected_libraries.items():
             if allocated_sections(runtime / lib) != sections:
                 raise ValueError(f'Staged native code differs from the phone fork runtime: {lib}')
@@ -563,13 +569,16 @@ def build_phone(args, parser, stack):
                 if ('libs/arm64-v8a/libchildprobe.so' in archive.namelist()) != probe:
                     raise ValueError('Unexpected child process probe packaging')
                 abc = archive.read('ets/modules.abc')
-                if (b'--ohos-phone-fork' in abc) != args.experimental_phone_fork:
+                if not args.child_process_probe:
+                    if archive.read('resources/rawfile/phone_fork.LICENSE') != (port / 'phone/fork/LICENSE').read_bytes():
+                        raise ValueError('Incorrect phone fork license in phone HAP')
+                if (b'--ohos-phone-fork' in abc) != multiprocess:
                     raise ValueError('Unexpected phone fork launch policy')
-                if (b'/phoneCriticalMemory' in abc) != args.experimental_phone_fork:
+                if (b'/phoneCriticalMemory' in abc) != multiprocess:
                     raise ValueError('Unexpected phone fork memory notification policy')
                 if (b'--ohos-phone-v8-optimize-for-size' in abc) != args.phone_v8_optimize_for_size:
                     raise ValueError('Unexpected V8 size trial in phone HAP')
-                if args.experimental_phone_fork:
+                if multiprocess:
                     check_fork_launch_options(launch_helper, abc)
                     limits = [n for n in FORK_LIMITS if f'--renderer-process-limit={n}'.encode() in abc]
                     if limits != [args.phone_renderer_limit or 4]:
@@ -585,7 +594,7 @@ def build_phone(args, parser, stack):
                         summary['version']['name'] != identity['versionName'] or
                         summary['version']['code'] != identity['versionCode']):
                     raise ValueError('Unexpected phone bundle or version in pack.info')
-                expected_devices = ['phone', 'tablet'] if args.experimental_phone_fork else ['phone']
+                expected_devices = ['phone', 'tablet'] if multiprocess else ['phone']
                 if sorted(metadata['module']['deviceTypes']) != expected_devices:
                     raise ValueError('Unexpected device types in phone HAP')
                 if [ability['name'] for ability in metadata['module']['abilities']] != ['EntryAbility']:

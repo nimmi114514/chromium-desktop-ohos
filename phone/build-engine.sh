@@ -8,6 +8,7 @@ studio=${2:-"/mnt/c/Program Files/Huawei/DevEco Studio"}
 runtime="$phone/build/runtime"
 case "${3:-}" in
   '') ;;
+  --probe-engine) runtime="$phone/build/probe-runtime" ;;
   --experimental-phone-fork) runtime="$phone/build/fork-runtime" ;;
   *) echo "Unknown phone engine configuration" >&2; exit 2 ;;
 esac
@@ -37,7 +38,7 @@ unshare -Urnm bash -euc '
   cd "$src"
   patch --batch --fuzz=0 -p1 < "$phone/native/phone-ui.patch"
   patch --batch --fuzz=0 -p1 < "$port/phone/phone-media.patch"
-  if [[ "$6" == "--experimental-phone-fork" ]]; then
+  if [[ "$6" != "--probe-engine" ]]; then
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/adapter.patch"
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/lifecycle.patch"
     patch --batch --fuzz=0 -p1 < "$port/phone/fork/renderer.patch"

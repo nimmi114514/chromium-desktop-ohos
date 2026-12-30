@@ -29,10 +29,10 @@ ark=0 supported=0 socket=0 config=0 start=16010004 plain=16010004 pong=-1 pidDis
 
 ## 构建和读取
 
-在 HAP 仓库根目录按[手机构建指南](../../docs/build.md)准备 API 26 SDK、匹配的手机内核和签名配置。若需重编手机内核，去掉 `--reuse-phone-engine`。
+在 HAP 仓库根目录按[手机构建指南](../../docs/build.md)准备 API 26 SDK、匹配的手机内核和签名配置。探针使用独立的 `phone/build/probe-runtime/`，仅在已有匹配的探针内核时加上 `--reuse-phone-engine`。
 
 ```sh
-python3 -B phone/build.py --child-process-probe --reuse-phone-engine \
+python3 -B phone/build.py --child-process-probe \
   --build-profile phone/build/project/build-profile.json5
 ```
 

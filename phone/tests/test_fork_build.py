@@ -48,7 +48,7 @@ class PhoneForkBuildTest(unittest.TestCase):
                     self.assertCountEqual(libs, expected)
                     self.assertCountEqual((item.name for item in native.iterdir()), expected)
                     license_path = project / 'chromium/src/main/resources/rawfile/phone_fork.LICENSE'
-                    self.assertEqual(license_path.exists(), 'phone_fork' in mode)
+                    self.assertEqual(license_path.exists(), mode != 'child_process_probe')
 
     def test_reject_cached_diagnostic_launch_options(self):
         helper = b"""["--user-data-dir=/app/regular", '--renderer-process-limit=4']"""
@@ -239,11 +239,44 @@ class PhoneForkBuildTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     check_engine_process_mode(Path('runtime'), experimental=True)
 
-    def test_tablet_is_enabled_in_both_fork_modules_only(self):
+    def test_browser_builds_include_multiprocess_and_keep_probe_engines_separate(self):
+        class Staged(Exception):
+            pass
+
+        for flag, project, runtime, options in (
+            (None, 'project', 'runtime', []),
+            ('--native-passkeys', 'project', 'runtime', []),
+            ('--without-native-passkeys', 'compat-project', 'runtime', []),
+            ('--experimental-phone-fork', 'fork-project', 'fork-runtime', ['--experimental-phone-fork']),
+            ('--phone-fork-probe', 'phone-fork-probe', 'probe-runtime', ['--probe-engine']),
+            ('--child-process-probe', 'child-process-probe', 'probe-runtime', ['--probe-engine']),
+        ):
+            argv = ['build.py'] + ([flag] if flag else [])
+            browser = not project.endswith('-probe')
+            root = PHONE / 'build' / project
+            with (self.subTest(flag=flag), patch('sys.argv', argv),
+                  patch('phone.build.stage_manifests') as manifests,
+                  patch('phone.build.profile_has_web_fido', return_value=True),
+                  patch('phone.build.subprocess.run') as run,
+                  patch('phone.build.check_engine_process_mode') as check,
+                  patch('phone.build.stage_shared_sources'), patch('phone.build.prepare_signing_profile'),
+                  patch('phone.build.copy'), patch('phone.build.stage_fork_policy') as policy,
+                  patch('phone.build.stage_domain_suffixes', side_effect=Staged), self.assertRaises(Staged)):
+                main()
+            manifests.assert_called_once_with(root, flag != '--without-native-passkeys',
+                                              experimental=bool(options), tablet=browser)
+            self.assertEqual(run.call_args.args[0][4:], options)
+            check.assert_called_once_with(PHONE / 'build' / runtime, browser)
+            if browser:
+                policy.assert_called_once_with(root, 4, False, False)
+            else:
+                policy.assert_not_called()
+
+    def test_tablet_support_is_consistent_in_both_mobile_modules(self):
         with TemporaryDirectory() as directory:
             project = Path(directory)
             for tablet, native_passkeys in product((True, False), (True, False)):
-                stage_manifests(project, native_passkeys, experimental=True, tablet=tablet)
+                stage_manifests(project, native_passkeys, tablet=tablet)
                 for module in ('chromium', 'web_engine'):
                     path = project / module / 'src/main/module.json5'
                     self.assertEqual(json.loads(path.read_bytes())['module']['deviceTypes'],

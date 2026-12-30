@@ -1,6 +1,6 @@
 # 手机版多进程实验
 
-仅供 dev 分支的专用测试设备。完整实验包同时声明手机和平板。普通包与独立探针没有这个开关。
+从 1.1.4 起，手机版默认包、兼容包和独立参数对照包均支持手机和平板，包含多进程开关。诊断探针不包含开关。手机上的同 UID fork 仍属实验功能，建议仅在专用测试设备上使用。
 
 在「设置 → 关于 Chromium」连续点按 7 次「内核版本」，返回设置，打开「Developer options → 多进程模式」。手机未保存过选择时默认关闭，升级保留已有选择。开关下方说明标签页稳定性和内存占用。开启前提示可能降低安全性，点「开启」才保存，取消或返回不生效。更改后需完全退出并重新启动 Chromium。切回本次启动时的选择会取消重启提示。当前模式由内核回报，启动回退不会改写保存的开关。
 
@@ -16,16 +16,16 @@
 
 使用系统设备类型区分手机和平板，折叠屏展开和窗口宽度变化都不改变启动策略。原生子进程能力查询不保证独立 UID。手机 fork 在浏览器启动前创建服务，使用同一应用 UID 拉起 Renderer 和 Utility。子进程继承了应用地址空间的快照和系统库的部分状态。它不提供系统隔离进程的安全边界，不能用于验证真实账号、支付或不受信任的网页，也不能据此判断平台发布许可。
 
-关于正式单进程与实验多进程的差异、各角色的实测权限边界和平台咨询，见[安全隔离与发布评估](sandbox.md)。
+关于手机默认单进程与实验多进程的差异、各角色的实测权限边界和平台咨询，见[安全隔离与发布评估](sandbox.md)。
 
 ## 生成独立产物
 
 在 HAP 仓库根目录设置好内核仓库、DevEco Studio 和手机版签名配置路径。内核仓库也要使用包含 `phone/fork/` 的版本。
 
 ```bash
-# 只测子进程、FD、应答和回收。网页继续使用常规内核。
+# 只测子进程、FD、应答和回收。首次生成独立探针内核。
 python3 -B phone/build.py --port "$K" --studio "$STUDIO" --build-profile "$PROFILE" \
-  --reuse-phone-engine --phone-fork-probe
+  --phone-fork-probe
 
 # 完整浏览器。第一次和每次原生改动后都要重编实验内核。
 python3 -B phone/build.py --port "$K" --studio "$STUDIO" --build-profile "$PROFILE" \
@@ -42,9 +42,9 @@ python3 -B phone/build.py --port "$K" --studio "$STUDIO" --build-profile "$PROFI
   --experimental-phone-fork --reuse-phone-engine --phone-v8-optimize-for-size
 ```
 
-- 探针和完整实验分别写入 `phone/outputs/phone-fork-probe/`、`phone/outputs/phone-fork/`。完整实验使用独立的 `phone/build/fork-runtime/` 和 `phone/build/fork-project/`，仅改壳后可加 `--reuse-phone-engine`。未传实验参数时仍使用原来的手机内核及工程。
+- 探针和完整实验分别写入 `phone/outputs/phone-fork-probe/`、`phone/outputs/phone-fork/`。完整实验使用独立的 `phone/build/fork-runtime/` 和 `phone/build/fork-project/`，仅改壳后可加 `--reuse-phone-engine`。探针内核写入 `phone/build/probe-runtime/`，与浏览器内核分开。
 - 复用内核时会核对适配库导出和主库引用的实验接口，包括子进程退出回收 `SignalOhosForkChildKnownDead` 和启动服务状态查询 `IsPhoneForkServerConnected`。两库的接口集合或导入导出方向不符会拒绝打包。成对旧库仍能复用，但不含新逻辑。首次验证新接口时须一起重编两库。
-- 完整实验在发布到输出目录前，会核对已生成的 `CmdArgsHelper.ets` 与 HAP 里 `ets/modules.abc` 的静态启动参数，包括资料目录、调试端口、扩展路径、同步、沙箱开关和渲染器复用目标。该检查用于发现增量构建误用上次的诊断字节码。动态拼接参数、系统权限和实际过滤状态仍需运行时验证。
+- 所有浏览器包在发布到输出目录前，会核对已生成的 `CmdArgsHelper.ets` 与 HAP 里 `ets/modules.abc` 的静态启动参数，包括资料目录、调试端口、扩展路径、同步、沙箱开关和渲染器复用目标。该检查用于发现增量构建误用上次的诊断字节码。动态拼接参数、系统权限和实际过滤状态仍需运行时验证。
 - 指定 `--phone-renderer-limit` 时可选 2、3 或 4，输出至实验目录下的 `limit-2/`、`limit-3/` 或 `limit-4/`。不指定时仍为 4。另加 `--phone-process-per-site` 时输出到对应目录下的 `per-site/`。两项均须显式开启完整实验，不能用于探针或正式包。
 - `--phone-v8-optimize-for-size` 仅用于完整实验，在所选目录下另建 `v8-size/`。适配层仅在同 UID 实验服务成功启动后追加 `V8Flag_optimize_for_size`，保留原有网络服务和 JIT 策略。默认不启用。切换已有测试内核前先确认编译了配套适配层。
 - `--phone-v8-39bit` 仅用于完整实验。首次加上该参数重编内核，单独使用 `phone/build/fork-v8-39bit-runtime/`、`phone/build/fork-v8-39bit-project/` 和 `phone/outputs/phone-fork/v8-39bit/`。显式提供原手机版签名配置。需要完整匹配的两库、`resources.pak` 和 `snapshot_blob.bin`，不得复用默认实验包的快照。原生构建会写入 `v8-39bit.sha256`。打包先在私有副本核对这四个文件，清单缺失或不符时须重建。两种 HAP 都验完才逐个替换输出。若发布途中中断，重新完整打包并校验两包。见[V8 验证](sandbox.md#v8-进程内沙箱)。
