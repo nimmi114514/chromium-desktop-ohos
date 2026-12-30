@@ -53,9 +53,11 @@ import { PhoneSnackbar, PhoneSnackbarItem, SnackbarSource } from './PhoneSnackba
 import { PHONE_NOTICE_EVENT } from 'web_engine/src/main/ets/utils/PhoneNotice';
 import { PhoneTabPreviews, SavedTabPreview } from './PhoneTabPreviews';
 import { PhoneDownloadTask } from './PhoneDownloadTask';
+import lazy { PhoneNativeSelection, selectionAnchorLineHeight, selectionAnchorHeight } from './PhoneNativeSelection';
 import lazy { PhonePdf } from './PhonePdf';
 import lazy { PhoneDownloadFeedback, PhoneDownloads } from './PhoneDownloads';
 import lazy { PrivateFillChannel, PrivateForm, PRIVATE_LOGIN_SCRIPT } from './PhonePrivateFill';
+import { allocatePrivateWidget, PhonePrivateSurface } from './PhonePrivateSurface';
 import lazy { PhonePrivateTab, PRIVATE_START, privateDestination, privateSearchDestination } from './PhonePrivateTab';
 import { HomeTheme, Palette, PALETTES, PhoneCustomization, ThemePane, ThemeTile, themeParent } from './PhoneCustomization';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
@@ -411,6 +413,10 @@ interface BrowserState extends PhoneSiteDetails {
   desktopSite?: boolean;
   loading?: boolean;
   privateProfile?: boolean;
+  privateClosed?: number;
+  privateCloseCancelled?: number;
+  privateFailed?: number;
+  closePrivateModel?: boolean;
   readerUnavailable?: boolean;
   addressUnavailable?: boolean;
   desktopPageUnavailable?: boolean;
@@ -437,6 +443,7 @@ interface BrowserState extends PhoneSiteDetails {
   passkeyNotice?: string;
   passkeyTab?: number;
   vaultRestart?: string;
+  phoneBiometricResult?: boolean;
   vaultState?: string;
   doodle?: DoodleReply;
   siteDialog?: SiteDialogModel;
@@ -555,6 +562,18 @@ function receiveState(widget: number, json: string): void {
 }
 
 PersistentStorage.persistProp('phoneInactiveDays', 21);
+// Mirror Android's IPH_PDF_PAGE_DOWNLOAD windows. Store only UTC day
+// numbers, never a document ID, URL, title or private browsing event.
+function pdfHintDays(history: string, downloaded: number, today: number): number[] {
+  if (downloaded > 0 && today - downloaded < 360) { return []; }
+  const days = history.split(',').map((value: string) => Number(value))
+    .filter((day: number) => Number.isInteger(day) && day > 0 && today - day < 360);
+  if (days.length >= 3 || days.some((day: number) => today - day < 14)) { return []; }
+  return days.concat(today);
+}
+
+PersistentStorage.persistProp('phonePdfHintDays', '');
+PersistentStorage.persistProp('phonePdfDownloadedDay', 0);
 PersistentStorage.persistProp('phoneGroupHintCount', 0);
 PersistentStorage.persistProp('phoneInactiveDuplicates', -1);
 PersistentStorage.persistProp('phoneInactiveAutoClose', false);
@@ -593,108 +612,6 @@ PersistentStorage.persistProp('phoneNtpNextColor', 0);
 PersistentStorage.persistProp('phoneShortcuts', '[]');
 
 let storage = LocalStorage.getShared();
-
-const selectionAnchorLineHeight = 20;
-const selectionAnchorHeight = 1;
-
-// Blink owns the page and its selection handles. A native selectable Text supplies
-// the system menu with the actual selected string, including system text services.
-@Component
-struct PhoneNativeSelection {
-  model: SiteDialogModel = { id: 0, tab: -1, kind: 'textSelection', title: '', positive: '' };
-  answer: (key: string) => void = () => {};
-  share: (text: string) => void = () => {};
-  search: (text: string) => void = () => {};
-  expanded: boolean = false;
-  copyWithText: boolean = false;
-  expand: () => void = () => {};
-  private controller: TextController = new TextController();
-  private opened: boolean = false;
-
-  private suppliedItems(): PhoneMenuAction[] { return this.model.actions || []; }
-  private custom(id: string): TextMenuItemId { return TextMenuItemId.of('chromium.' + id); }
-  private itemId(op: string): TextMenuItemId {
-    if (op === 'copy') { return TextMenuItemId.COPY; }
-    if (op === 'cut') { return TextMenuItemId.CUT; }
-    if (op === 'paste') { return TextMenuItemId.PASTE; }
-    if (op === 'all') { return TextMenuItemId.SELECT_ALL; }
-    return this.custom(op);
-  }
-
-  private nativeItems(system: TextMenuItem[]): TextMenuItem[] {
-    const result: TextMenuItem[] = [];
-    const add = (id: TextMenuItemId, label: string): void => {
-      result.push(system.find(item => item.id.equals(id)) || {id, content: label});
-    };
-    if (this.expanded) {
-      if (this.suppliedItems().some(a => a.operation === 'copy')) { add(TextMenuItemId.COPY, '复制'); }
-      add(TextMenuItemId.SHARE, '分享');
-      add(TextMenuItemId.SEARCH, '搜索');
-    } else {
-      for (const action of this.suppliedItems()) { add(this.itemId(action.operation || 'select'), action.label); }
-      if (this.model.hasLoginForm) {
-        add(this.custom('vault'), '自动填充');
-      }
-    }
-    if (this.model.selectedText) {
-      for (const item of system) {
-        if ([TextMenuItemId.COPY, TextMenuItemId.CUT, TextMenuItemId.PASTE, TextMenuItemId.SELECT_ALL,
-             TextMenuItemId.SHARE, TextMenuItemId.SEARCH].some(id => id.equals(item.id))) { continue; }
-        const showOnFirstRow = item.id.equals(TextMenuItemId.TRANSLATE);
-        if (this.expanded ? !showOnFirstRow : showOnFirstRow) { result.push(item); }
-      }
-      if (!this.expanded) { add(this.custom('more'), '更多'); }
-    }
-    return result;
-  }
-
-  // ArkUI requires a nonempty range to open a Text selection menu. For a
-  // collapsed web caret only Chromium's editing commands are exposed.
-  private anchorText(): string { return this.model.selectedText || '\u00a0'; }
-
-  build() {
-    // ArkUI paints the handle cores on a separate overlay. Expose the middle
-    // of the first line as the menu anchor, with both handle ends clipped.
-    Scroll() {
-      Text(this.anchorText(), { controller: this.controller })
-        .width('100%').fontSize(14).lineHeight(selectionAnchorLineHeight).clip(true)
-        .opacity(0).fontColor(Color.Transparent).caretColor(Color.Transparent)
-        .selectedBackgroundColor(Color.Transparent).copyOption(CopyOptions.LocalDevice)
-        .editMenuOptions({
-          onCreateMenu: (items: TextMenuItem[]) => this.nativeItems(items),
-          onMenuItemClick: (item: TextMenuItem, range: TextRange) => {
-            if (item.id.equals(this.custom('vault'))) { this.answer('vault'); return true; }
-            if (item.id.equals(this.custom('more'))) { this.expand(); return true; }
-            if (item.id.equals(TextMenuItemId.SHARE) || item.id.equals(TextMenuItemId.SEARCH)) {
-              const selection = this.model.selectedText || '';
-              const text = range.start !== undefined && range.end !== undefined && range.start >= 0 && range.end > range.start ?
-                selection.slice(range.start, range.end) : selection;
-              if (item.id.equals(TextMenuItemId.SEARCH)) { this.search(text); } else { this.share(text); }
-              return true;
-            }
-            const action = this.suppliedItems().find(a => item.id.equals(this.itemId(a.operation || 'select')));
-            if (action) {
-              if (this.copyWithText && item.id.equals(TextMenuItemId.COPY)) {
-                setTimeout(() => this.answer(action.key), 0);
-                return false;
-              }
-              this.answer(action.key);
-              return true;
-            }
-            return false;
-          }
-        })
-        .onAreaChange((_old: Area, area: Area) => {
-          if (this.opened || !Number(area.width)) { return; }
-          this.opened = true;
-          this.controller.setTextSelection(0, this.anchorText().length, {menuPolicy: MenuPolicy.SHOW});
-        })
-    }.width('100%').height(selectionAnchorHeight).clip(true)
-      .scrollable(ScrollDirection.Vertical).initialOffset({yOffset: selectionAnchorLineHeight / 2})
-      .scrollBar(BarState.Off).enableScrollInteraction(false).backToTop(false)
-      .focusable(false).hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).accessibilityLevel('no-hide-descendants')
-  }
-}
 
 @Entry(storage)
 @Component
@@ -761,6 +678,11 @@ struct PhoneBrowser {
   private bookmarkPage: string = '';
   @State @Watch('updateContinuation') regularWebDocument: boolean = false;
   @State @Watch('updateContinuation') pdfPreview: string = '';
+  @StorageLink('phonePdfHintDays') pdfHintHistory: string = '';
+  @StorageLink('phonePdfDownloadedDay') pdfDownloadedDay: number = 0;
+  private pdfHintShown: boolean = false;
+  @State private pdfHintDocument: string = '';
+  @State private pdfHighlight: string = '';
   @State topInset: number = 0;
   @State bottomInset: number = 0;
   @State largeScreen: boolean = false;
@@ -940,6 +862,7 @@ struct PhoneBrowser {
   @State @Watch('messageControlsChanged') private quietPermission: SiteDialogModel | undefined = undefined;
   @State @Watch('messageControlsChanged') private passwordNotice: SiteDialogModel | undefined = undefined;
   @State private fillingBar: SiteDialogModel | undefined = undefined;
+  private touchedSelectionId: number = 0;
   @State selectionMenu: SiteDialogModel | undefined = undefined;
   @State private selectionExpanded: boolean = false;
   @State private privateMore: SiteDialogModel | undefined = undefined;
@@ -1123,6 +1046,13 @@ struct PhoneBrowser {
   };
   private keepHubOnUndo: boolean = false;
   @State privateIds: number[] = [];
+  @State privateWidget: number = 0;
+  @State privateNativeTabs: PhoneTab[] = [];
+  private privateState?: BrowserState;
+  private privateStarting: boolean = false;
+  private privateClosing: boolean = false;
+  private privatePending: Array<() => void> = [];
+  private privateStartupTimer: number = -1;
   private privateDesktopHosts: Map<string, boolean> = new Map();
   private privatePages: Map<number, PhonePrivateTab> = new Map();
   private mountedPrivatePages: Set<number> = new Set();
@@ -1300,6 +1230,18 @@ struct PhoneBrowser {
     this.transferTask = new PhoneDownloadTask(this.getUIContext().getHostContext() as common.UIAbilityContext,
       (message: string) => this.showNotice(message));
     listeners.set(this.widget, (state: BrowserState) => {
+      if (state.privateCloseCancelled !== undefined) {
+        if (state.privateCloseCancelled === this.privateWidget) {
+          this.privateClosing = false;
+          this.sendPrivate('state');
+        }
+        return;
+      }
+      if (state.privateClosed !== undefined || state.privateFailed !== undefined) {
+        const widget = state.privateClosed ?? state.privateFailed;
+        if (widget && widget === this.privateWidget) { this.dropPrivateWindow(state.privateFailed !== undefined); }
+        return;
+      }
       if (state.scrollPhase) { this.regularScroll(state); return; }
       if (state.downloadCount !== undefined) {
         this.transferTask?.update(state.downloadCount, state.downloadReceived || 0, state.downloadTotal || 0);
@@ -1325,6 +1267,13 @@ struct PhoneBrowser {
           } else {
             this.showNotice(passkeySyncSummary(this.account.passkeySync));
           }
+        }
+        return;
+      }
+      if (state.phoneBiometricResult !== undefined) {
+        if (this.pageVisible && !this.privateMode) {
+          this.showNotice(state.phoneBiometricResult ? '已启用生物验证' : '未能启用生物验证，请稍后重试');
+          this.readPasskeySettings();
         }
         return;
       }
@@ -1945,6 +1894,7 @@ struct PhoneBrowser {
   private presentRegular(state: BrowserState, returningFromPrivate: boolean = false): void {
     this.desktopSite = !!state.desktopSite;
     this.pdfPreview = state.emptyOverview ? '' : state.pdfPreview || '';
+    if (this.pdfHintDocument !== this.pdfPreview) { this.pdfHintDocument = ''; }
     if (state.emptyOverview) {
       if (this.toolbarSwipePreview) { this.resetToolbarSwipe(); }
       this.setPageFullscreen(false);
@@ -2484,6 +2434,9 @@ struct PhoneBrowser {
 
   private resizeWebSurface(bounds: WindowBound): void {
     this.nativeContext.OnWindowRectChange(this.windowId, bounds, window.RectChangeReason.UNDEFINED);
+    if (this.privateWidget && this.privateState) {
+      this.nativeContext.OnWindowRectChange(ConfigData.WINDOW_PREFIX + this.privateWidget, bounds, window.RectChangeReason.UNDEFINED);
+    }
   }
 
   private insetWindow?: window.Window;
@@ -2502,12 +2455,13 @@ struct PhoneBrowser {
       this.getUIContext().getFocusController().clearFocus();
     }
     this.keyboardHeight = height;
-    if (this.privateMode && opened) { this.schedulePrivateFill(this.activePrivate); }
+    if (this.privateMode && !this.privateWidget && opened) { this.schedulePrivateFill(this.activePrivate); }
     // Dismissing the IME doesn't necessarily blur the page. Query once per
     // opening, not on every resize (e.g. switching input methods).
     if (opened && this.widget > 0 && this.activeId > 0 && !this.sitePromptId &&
         this.canOfferAccessory(this.activeId) && /^https?:\/\//i.test(this.currentUrl)) {
-      this.send('keyboardShown', String(this.activeId));
+      if (this.privateMode) { this.sendPrivate('keyboardShown', String(this.activeId)); }
+      else { this.send('keyboardShown', String(this.activeId)); }
     }
   }
 
@@ -2642,11 +2596,11 @@ struct PhoneBrowser {
 
   private leavePageFullscreen(): boolean {
     if (!this.pageFullscreen) { return false; }
-    if (this.privateMode) {
+    if (this.privateMode && !this.privateWidget) {
       try { this.privateFullscreenHandler?.exitFullScreen(); }
       catch (_) { this.endPrivateFullscreen(this.privateFullscreenTab); }
     } else {
-      this.send('exitPageFullscreen', String(this.activeId));
+      this.pageCommand('exitPageFullscreen', String(this.activeId));
     }
     return true;
   }
@@ -2821,11 +2775,17 @@ struct PhoneBrowser {
     this.revealControls();
   }
 
+  // Android's floating text action mode uses the current visible insets.
+  // It does not pin the browser controls like a modal site prompt.
+  private modalSitePrompt(): boolean {
+    return !!this.sitePromptId && this.sitePromptId !== this.selectionMenu?.id;
+  }
+
   private controlsAllowed(): boolean {
-    return this.tabCanReturnToTop() && !this.finding && !this.showStartPage && !this.nativeScene() &&
-      !this.sitePromptId && !this.keyboardHeight && !this.toolbarAxis && !this.webRefreshing &&
+    return this.tabCanReturnToTop(true) && !this.finding && !this.showStartPage && !this.nativeScene() &&
+      !this.modalSitePrompt() && !this.keyboardHeight && !this.toolbarAxis && !this.webRefreshing &&
       !this.pullDistance && !this.paintFading && !this.restoringWebPage &&
-      (this.privateMode ? this.privatePages.get(this.activePrivate)?.controlsLocked === false :
+      (this.privateMode ? !!this.privateWidget || this.privatePages.get(this.activePrivate)?.controlsLocked === false :
         !this.pdfPreview && !this.awaitingRestore) &&
       Date.now() >= this.controlsUnlock && !this.controlsPinned &&
       !this.controlsMessageVisible() && !this.desktopWindow && !(this.largeTablet && this.stripHeight() > 0);
@@ -2864,7 +2824,7 @@ struct PhoneBrowser {
   }
 
   private revealControls(): void {
-    if (!this.privateMode) { this.resetControls(); return; }
+    if (!this.privateMode || this.privateWidget) { this.resetControls(); return; }
     this.cancelPrivateScroll();
     this.controls.cancel();
     if (!this.controls.hidden) { return; }
@@ -2874,7 +2834,7 @@ struct PhoneBrowser {
   }
 
   private controlsLockChanged(): void {
-    if (this.menuOpen || this.keyboardHeight || this.sitePromptId || this.pageFullscreen ||
+    if (this.menuOpen || this.keyboardHeight || this.modalSitePrompt() || this.pageFullscreen ||
         this.pdfPreview && !this.privateMode) { this.resetControls(); }
     else { this.syncToolbarInset(); }
   }
@@ -2885,7 +2845,7 @@ struct PhoneBrowser {
   }
 
   private regularScroll(state: BrowserState): void {
-    if (this.privateMode || state.scrollTab !== this.activeId) { return; }
+    if ((this.privateMode && !this.privateWidget) || state.scrollTab !== this.activeId) { return; }
     if (state.scrollPhase === 'lock') { this.resetControls(); return; }
     if (state.scrollPhase === 'begin') {
       if (!this.controlsAllowed()) { this.resetControls(); return; }
@@ -2973,7 +2933,7 @@ struct PhoneBrowser {
   }
 
   private syncToolbarInset(): void {
-    if (this.activeId < 0 || !this.widget || this.privateMode) { return; }
+    if (this.activeId < 0 || !this.widget || (this.privateMode && !this.privateWidget)) { return; }
     // Match Chrome's two renderer sizes. Keep the previous layout while
     // scrolling or animating, even when unrelated window insets change.
     if (this.regularScrolling || this.controls.animating) { return; }
@@ -2985,7 +2945,8 @@ struct PhoneBrowser {
     const inset = [covered ? top : 0, covered ? bottom : 0, top, bottom, 0].join(',');
     if (inset !== this.lastToolbarInset) {
       this.lastToolbarInset = inset;
-      this.send('toolbarInset', inset);
+      if (this.privateMode) { this.sendPrivate('toolbarInset', inset); }
+      else { this.send('toolbarInset', inset); }
     }
   }
 
@@ -3103,6 +3064,7 @@ struct PhoneBrowser {
   }
 
   private onPrivateModeChanged(): void {
+    this.pdfHintDocument = '';
     if (this.hubPrivate) { this.openingInactive = undefined; }
     this.activeControlsChanged();
     this.toolbarPopup = undefined;
@@ -3343,6 +3305,10 @@ struct PhoneBrowser {
   onPageShow(): void {
     this.pageVisible = true;
     this.updateWindowPrivacy(true);
+    if (this.privateMode && this.privateWidget && !this.privateLocked) {
+      this.sendPrivate('phoneSurface', 'show');
+      this.sendPrivate('state');
+    }
     if (this.vaultRequest) {
       this.observeInsets();
       this.readInsets();
@@ -3372,6 +3338,7 @@ struct PhoneBrowser {
   }
 
   onPageHide(): void {
+    this.pdfHintDocument = '';
     this.resetControls();
     this.toolbarPopup = undefined;
     if (this.pendingStartupPaint?.paintKey) {
@@ -3419,6 +3386,7 @@ struct PhoneBrowser {
     if (this.paint) { this.clearPaint(); this.restoringWebPage = false; }
     if (!this.privateMode && !this.showStartPage && !this.tabSheet && this.activeId >= 0) { this.send('overview', String(this.activeId)); }
     this.scheduledPreview = '';
+    if (this.privateMode && this.privateWidget) { this.sendPrivate('phoneSurface', 'hide'); }
     this.pageVisible = false;
     this.updateContinuation();
     this.onKeyboardDidHide();
@@ -3493,6 +3461,12 @@ struct PhoneBrowser {
     }
     this.insetWindow = undefined;
     this.stopTimer();
+    if (this.privateWidget) {
+      this.sendPrivate('closePrivate');
+      listeners.delete(this.privateWidget);
+      clearTimeout(this.privateStartupTimer);
+      this.privatePending = [];
+    }
     listeners.delete(this.widget);
   }
 
@@ -3745,7 +3719,7 @@ struct PhoneBrowser {
     if (command === 'bookmark') {
       const params: PhoneBookmarkCommand = { tab: this.activeId };
       if (this.privateMode) {
-        const page = this.privatePages.get(this.activePrivate);
+        const page = this.privateTabList().find((tab: PhoneTab) => tab.id === this.activePrivate);
         if (!page) { return; }
         params.privateUrl = page.url;
         params.title = page.title;
@@ -4072,9 +4046,9 @@ struct PhoneBrowser {
     if (visible) {
       // ArkUI and private Web fields use the system controller. The Chromium
       // surface attaches its own native text editor and must hide that session.
-      if (!this.privateMode && !this.editing && !this.finding && !this.library && !this.tabSheet &&
+      if ((!this.privateMode || this.privateWidget) && !this.editing && !this.finding && !this.library && !this.tabSheet &&
           (!this.showStartPage || this.signinStage === 'web') && !this.sitePromptId) {
-        this.send('hideKeyboard');
+        this.pageCommand('hideKeyboard');
       }
       inputMethod.getController().hideTextInput().catch((err: BusinessError) => {
         console.debug('Phone IME hide: ' + err.code);
@@ -4100,7 +4074,7 @@ struct PhoneBrowser {
     if (this.lockCoversTabs()) { this.changeModel(false, 'tabs'); return true; }
     if (this.voiceRequest) { this.voiceRequest = undefined; return true; }
     if (this.privateMore) { this.clearPrivateSelection(); return true; }
-    if (this.selectionMenu) { this.finishSiteDialog(this.selectionMenu.id, 'dismiss'); return true; }
+    if (this.selectionMenu) { this.finishSiteDialog(this.selectionMenu.id, 'clearSelection'); return true; }
     if (this.editing) { this.stopEditing(); return true; }
     return this.hideVisibleKeyboard() || this.leavePageFullscreen() || this.navigateBack();
   }
@@ -4596,6 +4570,13 @@ struct PhoneBrowser {
       }.id('phoneToolbarTabs').width(48).height(48)
         .priorityGesture(LongPressGesture({ duration: 500 }).onAction(() => this.openToolbarMenu('tabs', 'phoneToolbarTabs')))
       PhoneActionButton({ source: $r('app.media.phone_more'), label: '浏览器菜单', activate: () => this.openMenu(), available: true, tint: this.toolbarInk() })
+        .bindPopup(!!this.pdfHintDocument && !this.privateMode && this.tabCanReturnToTop(), {
+          message: '您可以在此处下载 PDF 文件', placement: this.toolbarAtBottom() ? Placement.Top : Placement.Bottom,
+          popupColor: this.colors.menu, backgroundBlurStyle: BlurStyle.NONE,
+          messageOptions: { textColor: this.colors.ink, font: { size: 14 } },
+          mask: false, autoCancel: true, targetSpace: 4,
+          onStateChange: (event: PopupStateChangeParam) => this.pdfHintVisibility(event.isVisible)
+        })
     }.id('phoneBrowserToolbar').width('100%').height(56).padding({ left: this.largeScreen ? 4 : 2, right: 4 })
       .priorityGesture(PanGesture({ fingers: 1, distance: 8 })
         .onActionStart(() => this.startToolbarDrag())
@@ -4819,7 +4800,7 @@ struct PhoneBrowser {
   }
 
   private canOfferAccessory(tab: number): boolean {
-    return tab === this.activeId && this.pageVisible && !this.privateMode && !this.showStartPage &&
+    return tab === this.activeId && this.pageVisible && (!this.privateMode || (!!this.privateWidget && !this.privateLocked)) && !this.showStartPage &&
       !this.library && !this.tabSheet && !this.editing && !this.signinStage && !this.signinSheet &&
       !this.menuOpen && !this.siteSheet && !this.pageFullscreen && !this.selectionMenu;
   }
@@ -4833,7 +4814,9 @@ struct PhoneBrowser {
     if (!available || !this.canOfferAccessory(model.tab) || this.sitePromptId) {
       // A late notification from an inactive tab must not evict the live offer.
       const reply: SiteDialogAnswer = { id: model.id, decision: 'dismiss' };
-      this.send('siteDialogReply', JSON.stringify(reply));
+      if (model?.privateWidget) {
+        if (model.privateWidget === this.privateWidget) { this.sendPrivate('siteDialogReply', JSON.stringify(reply)); }
+      } else { this.send('siteDialogReply', JSON.stringify(reply)); }
       return;
     }
     if (this.fillingBar && this.fillingBar.id !== model.id) {
@@ -4887,7 +4870,9 @@ struct PhoneBrowser {
 
   private resumeSystemFill(model: SiteDialogModel, result: string, attempts: number): void {
     if (this.sitePromptId !== model.id) { return; }
-    if (model.tab !== this.activeId || this.privateMode || this.library || this.tabSheet || this.editing ||
+    if (model.tab !== this.activeId || this.privateMode !== !!model.privateWidget ||
+        (model.privateWidget && (this.privateLocked || model.privateWidget !== this.privateWidget)) ||
+        this.library || this.tabSheet || this.editing ||
         this.signinSheet || this.signinStage || this.showStartPage) {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
@@ -4908,7 +4893,9 @@ struct PhoneBrowser {
           primaryButton: { value: '取消', action: () => this.finishSiteDialog(model.id, 'dismiss') },
           secondaryButton: { value: '填入账号', action: () => {
             const valid = this.sitePromptId === model.id && this.activeId === model.tab && this.pageVisible &&
-              !this.privateMode && !this.library && !this.tabSheet && !this.editing && !this.showStartPage;
+              this.privateMode === !!model.privateWidget && (!model.privateWidget ||
+                (model.privateWidget === this.privateWidget && !this.privateLocked)) &&
+              !this.library && !this.tabSheet && !this.editing && !this.showStartPage;
             this.finishSiteDialog(model.id, valid ? result : 'dismiss');
           } },
           cancel: () => this.finishSiteDialog(model.id, 'dismiss')
@@ -5066,7 +5053,7 @@ struct PhoneBrowser {
   private showNextSiteDialog(): void {
     if (this.sitePromptId || !this.siteDialogQueue.length) { return; }
     const model = this.siteDialogQueue[0];
-    if (!this.pageVisible || this.privateMode !== !!model.privateRepost || !!this.library ||
+    if (!this.pageVisible || this.privateMode !== !!(model.privateRepost || model.privateWidget) || !!this.library ||
         this.tabSheet || this.editing || !!this.signinStage || this.signinSheet || model.tab !== this.activeId) {
       this.finishSiteDialog(model.id, 'dismiss');
       return;
@@ -5093,14 +5080,16 @@ struct PhoneBrowser {
       model.offerBiometrics = !!this.account.email && this.account.passkeySync === 'active' &&
         !this.privateMode && biometricAvailable();
     }
+    if (model.kind === 'textSelection') {
+      this.selectionExpanded = false;
+      // The sitePromptId watcher must already see the matching menu.
+      this.selectionMenu = model;
+      this.sitePromptId = model.id;
+      return;
+    }
     this.sitePromptId = model.id;
     if (model.kind === 'repost') { this.updateWebPull(); }
     if (model.kind === 'credentialFill') { this.requestSystemFill(model); return; }
-    if (model.kind === 'textSelection') {
-      this.selectionExpanded = false;
-      this.selectionMenu = model;
-      return;
-    }
     this.siteController = new CustomDialogController({
       builder: PhoneSiteDialog({ colors: this.colors, model: model, mode: this.themeMode(),
         cableAdvert: (value: string) => {
@@ -5173,7 +5162,8 @@ struct PhoneBrowser {
   }
 
   private finishSiteDialog(id: number, decision: string): void {
-    const model = this.siteDialogQueue.find((p: SiteDialogModel) => p.id === id);
+    const model = this.fillingBar?.id === id ? this.fillingBar :
+      this.siteDialogQueue.find((p: SiteDialogModel) => p.id === id);
     if (this.fillingBar?.id !== id && this.passwordNotice?.id !== id && !model) { return; }
     if ((model?.kind === 'passwordSources' || model?.kind === 'allPasswords' ||
         model?.kind === 'passkeySheet') &&
@@ -5197,7 +5187,9 @@ struct PhoneBrowser {
       }
     } else {
       const reply: SiteDialogAnswer = { id, decision: manage || imagePreview ? 'dismiss' : decision };
-      this.send('siteDialogReply', JSON.stringify(reply));
+      if (model?.privateWidget) {
+        if (model.privateWidget === this.privateWidget) { this.sendPrivate('siteDialogReply', JSON.stringify(reply)); }
+      } else { this.send('siteDialogReply', JSON.stringify(reply)); }
       if (manage) { this.action('open', 'chrome://settings/passwords'); }
       if (enableBiometrics) { this.enableGoogleBiometrics(); }
     }
@@ -5385,9 +5377,10 @@ struct PhoneBrowser {
   }
 
   private dismissSiteDialogs(allowSystemSheet: boolean = false): void {
-    const keep = allowSystemSheet && !this.privateMode ? this.siteDialogQueue.find(
+    const keep = allowSystemSheet ? this.siteDialogQueue.find(
       (item: SiteDialogModel) => item.id === this.sitePromptId && item.kind === 'credentialFill' &&
-        item.tab === this.activeId) : undefined;
+        item.tab === this.activeId && this.privateMode === !!item.privateWidget &&
+        (!item.privateWidget || (this.privateWidget === item.privateWidget && !this.privateLocked))) : undefined;
     const pending = this.siteDialogQueue.filter((item: SiteDialogModel) => item !== keep);
     this.siteDialogQueue = keep ? [keep] : [];
     if (this.passwordNotice) { pending.push(this.passwordNotice); this.passwordNotice = undefined; }
@@ -5396,7 +5389,9 @@ struct PhoneBrowser {
     pending.forEach((model: SiteDialogModel) => {
       if (model.privateRepost) { model.privateRepost.cancel(); return; }
       const reply: SiteDialogAnswer = { id: model.id, decision: 'dismiss' };
-      this.send('siteDialogReply', JSON.stringify(reply));
+      if (model?.privateWidget) {
+        if (model.privateWidget === this.privateWidget) { this.sendPrivate('siteDialogReply', JSON.stringify(reply)); }
+      } else { this.send('siteDialogReply', JSON.stringify(reply)); }
     });
   }
 
@@ -5425,6 +5420,7 @@ struct PhoneBrowser {
       this.send('sharePage', this.activeId.toString());
       return;
     }
+    if (this.privateWidget) { this.sendPrivate('sharePage', String(this.activeId)); return; }
     const page = this.privatePages.get(this.activePrivate);
     if (page?.attached) { this.showSystemShare(page.controller.getUrl(), page.title); }
   }
@@ -5623,6 +5619,49 @@ struct PhoneBrowser {
     this.send('watchBookmark', params);
   }
 
+  private canDownloadPage(): boolean {
+    return !this.privateMode && this.regularWebDocument &&
+      this.pdfPreview !== 'loading' && this.pdfPreview !== 'error';
+  }
+
+  private downloadPage(): void {
+    if (!this.canDownloadPage()) { return; }
+    if (this.pdfPreview) {
+      this.pdfDownloadedDay = Math.floor(Date.now() / 86400000);
+      this.action('savePdf', this.pdfPreview);
+    } else {
+      this.action('save', this.activeId.toString());
+    }
+  }
+
+  private offerPdfHint(source: string): void {
+    if (this.pdfHintShown || !source || source !== this.pdfPreview ||
+        !this.canDownloadPage() || !this.tabCanReturnToTop() || this.sitePromptId) { return; }
+    if (pdfHintDays(this.pdfHintHistory, this.pdfDownloadedDay, Math.floor(Date.now() / 86400000)).length) {
+      this.pdfHintDocument = source;
+    }
+  }
+
+  private pdfHintVisibility(visible: boolean): void {
+    if (!visible) {
+      this.pdfHintDocument = '';
+      // Keep the menu target highlighted through the click that opens it.
+      if (this.pdfHighlight) { setTimeout(() => { this.pdfHighlight = ''; }, 200); }
+      return;
+    }
+    if (!this.pdfHintDocument || this.pdfHintDocument !== this.pdfPreview ||
+        this.pdfHintShown || !this.canDownloadPage()) { return; }
+    const days = pdfHintDays(this.pdfHintHistory, this.pdfDownloadedDay, Math.floor(Date.now() / 86400000));
+    if (!days.length) { this.pdfHintDocument = ''; return; }
+    this.pdfHintHistory = days.join(',');
+    this.pdfHighlight = this.pdfHintDocument;
+    this.pdfHintShown = true;
+  }
+
+  private highlightDownload(): boolean {
+    return !this.privateMode && !!this.pdfPreview && this.pdfHighlight === this.pdfPreview;
+  }
+
   private openMenu(): void {
     if (this.privateMore) { this.clearPrivateSelection(); }
     if (!this.tabSheet && !this.privateMode) { this.send('state'); }
@@ -5631,7 +5670,171 @@ struct PhoneBrowser {
     this.menuOpen = true;
   }
 
+  // Use the live renderer mode, never the preference saved for the next launch.
+  private chromiumPrivate(): boolean {
+    return this.processMode === 'fork' || this.processMode === 'native';
+  }
+
+  private sendPrivate(action: string, value: string = ''): void {
+    const widget = this.privateWidget;
+    if (!widget || this.privateClosing) { return; }
+    if (this.privateState && this.privatePending.length &&
+        ['open', 'new', 'select', 'close', 'back', 'stop', 'systemBack'].includes(action)) {
+      this.privatePending = [];
+    }
+    if (!this.privateState && action !== 'closePrivate') {
+      this.privatePending.push(() => {
+        if (this.privateWidget === widget) { this.sendPrivate(action, value); }
+      });
+      return;
+    }
+    this.nativeContext.ExecuteCommand(CommandType.kOpenURL, {
+      url: value, user_data: widget.toString() + '/otr:' + action, is_sync: false, is_webapp: false
+    });
+  }
+
+  private createPrivateWindow(): void {
+    const id = allocatePrivateWidget();
+    if (!id || id === this.widget || listeners.has(id)) { this.dropPrivateWindow(true); return; }
+    this.privateStarting = true;
+    listeners.set(id, (state: BrowserState) => {
+      if (this.privateWidget === id && !this.privateClosing) { this.receivePrivateState(state); }
+    });
+    this.privateWidget = id;
+    this.activeId = -1;
+    this.tabs = [];
+    this.showStartPage = true;
+    this.currentUrl = '';
+    this.address = '';
+    this.back = false;
+    this.forward = false;
+    this.loading = false;
+    this.loadProgress = -1;
+    this.privateStartupTimer = setTimeout(() => {
+      if (this.privateWidget !== id || this.privateState) { return; }
+      this.sendPrivate('closePrivate');
+      this.dropPrivateWindow(true);
+    }, 15000);
+  }
+
+  private startIncognitoBrowser(widget: number): void {
+    if (!this.privateStarting || this.privateWidget !== widget || this.privateClosing) { return; }
+    this.privateStarting = false;
+    this.send('createPrivate', String(widget));
+  }
+
+  private dropPrivateWindow(failed: boolean): void {
+    if (this.privateWidget) { listeners.delete(this.privateWidget); }
+    clearTimeout(this.privateStartupTimer);
+    this.privatePending = [];
+    this.privateState = undefined;
+    this.privateStarting = false;
+    this.privateClosing = false;
+    this.privateWidget = 0;
+    this.privateNativeTabs = [];
+    this.privateIds = [];
+    this.activePrivate = -1;
+    this.privateLocked = false;
+    this.collapsedStripGroups = this.collapsedStripGroups.filter((key: string) => !key.startsWith('i:'));
+    if (this.groupPrompt?.priv) { this.groupPrompt = undefined; }
+    if (this.groupPicker?.priv) { this.groupPicker = undefined; }
+    if (this.hubPrivate) { this.groupId = ''; this.hubPrivate = false; }
+    if (this.privateMode) { this.changeModel(false, this.tabSheet ? 'tabs' : 'page'); }
+    if (failed) { this.showNotice('无法打开无痕式标签页，请重试'); }
+  }
+
+  // OpenEmptyWindow publishes a tab before the initial NTP commits. An
+  // immediate download can otherwise lose its tab-bound consent dialog when
+  // the first document replaces the initial empty page.
+  private flushPrivateStart(state: BrowserState): void {
+    if (!this.privatePending.length || !state.startupContentReady) { return; }
+    const pending = this.privatePending;
+    this.privatePending = [];
+    if (!this.privateMode || !this.pageVisible || this.privateLocked || this.privateClosing) { return; }
+    pending.forEach((run: () => void) => run());
+  }
+
+  private receivePrivateState(state: BrowserState): void {
+    if (state.closePrivateModel) { this.endPrivateSession(); return; }
+    if (state.tabs) {
+      if (!state.privateProfile || !state.tabs[state.active] || state.processMode !== this.processMode) { return; }
+      const first = !this.privateState;
+      this.privateState = state;
+      this.privateNativeTabs = state.tabs;
+      this.privateIds = state.tabs.map((tab: PhoneTab) => tab.id);
+      this.activePrivate = state.tabs[state.active].id;
+      if (first) {
+        clearTimeout(this.privateStartupTimer);
+        if (this.surfaceBounds) { this.resizeWebSurface(this.surfaceBounds); }
+        this.sendPrivate('phoneSurface', this.privateMode && this.pageVisible && !this.privateLocked ? 'show' : 'hide');
+      }
+      if (this.privateMode) { this.presentNativePrivate(state); }
+      this.flushPrivateStart(state);
+      return;
+    }
+    if (state.navigationTab === this.activePrivate) { this.flushPrivateStart(state); }
+    if (state.siteDialogClosed !== undefined) {
+      this.removeSiteDialog(state.siteDialogClosed);
+      this.showNextSiteDialog();
+      return;
+    }
+    if (state.siteDialog) {
+      const model = state.siteDialog;
+      if (!this.privateMode || !this.pageVisible || this.privateLocked || model.tab !== this.activeId ||
+          model.kind === 'passwordSave' || model.kind === 'generatePassword' || model.kind === 'autofillBar') {
+        const answer: SiteDialogAnswer = { id: model.id, decision: 'dismiss' };
+        this.sendPrivate('siteDialogReply', JSON.stringify(answer));
+        return;
+      }
+      model.privateWidget = this.privateWidget;
+      if (model.kind === 'passwordBar') { this.offerAccessory(model); return; }
+      this.siteDialogQueue.push(model);
+      this.showNextSiteDialog();
+      return;
+    }
+    if (state.phoneCreatedGroup) { this.createdGroup(state.phoneCreatedGroup, true); return; }
+    if (!this.privateMode || this.privateLocked || !this.pageVisible) { return; }
+    if (state.scrollPhase) { this.regularScroll(state); }
+    if (state.navigationTab === this.activeId) {
+      this.loading = !!state.loading;
+      this.loadProgress = state.loadProgress ?? -1;
+      if (state.desktopSite !== undefined) { this.desktopSite = state.desktopSite; }
+      if (this.webRefreshing && !this.loading) { this.updateWebPull(); }
+    }
+    if (state.fullscreenTab === this.activeId) { this.setPageFullscreen(!!state.pageFullscreen, state.fullscreenOrigin); }
+    if (state.colorTab === this.activeId) { this.pageColor = state.pageColor ?? -1; }
+    if (state.pullTab === this.activeId && !this.pageFullscreen) { this.updateWebPull(state.pullDistance || 0, !!state.pullReload); }
+    if (state.shareUrl && state.shareTab === this.activeId) { this.showSystemShare(state.shareUrl, state.shareTitle || ''); }
+    if (state.addressUnavailable) { this.showNotice('无法打开此地址或搜索引擎暂不可用'); }
+  }
+
+  private presentNativePrivate(state: BrowserState): void {
+    const tab = state.tabs[state.active];
+    if (!this.privateMode || !tab) { return; }
+    if (this.activeId !== tab.id) {
+      this.dismissSiteDialogs();
+      this.updateWebPull();
+      this.resetControls();
+    }
+    this.tabs = state.tabs;
+    this.activeId = tab.id;
+    this.showStartPage = state.showStartPage ?? this.isStart(tab.url);
+    this.currentUrl = this.showStartPage ? '' : tab.url;
+    if (!this.editing) { this.address = this.currentUrl; }
+    this.pageColor = state.pageColor ?? -1;
+    this.back = state.back;
+    this.forward = state.forward;
+    this.desktopSite = !!state.desktopSite;
+    this.loading = !!state.loading;
+    this.loadProgress = state.loadProgress ?? -1;
+    this.updateNativeTabs();
+    this.syncToolbarInset();
+    if (this.groupId && !this.hubTabs().some((t: PhoneTab) => t.group === this.groupId)) { this.groupId = ''; }
+    if (state.pageFullscreen !== undefined) { this.setPageFullscreen(state.pageFullscreen, state.fullscreenOrigin); }
+  }
+
   private privateTabList(): PhoneTab[] {
+    if (this.privateWidget) { return this.privateNativeTabs; }
     return this.privateIds.map((id: number): PhoneTab => {
       const page = this.privatePages.get(id)!;
       return { id, title: page.title, url: page.url, group: page.group, groupName: page.groupName, groupColor: page.groupColor };
@@ -5646,6 +5849,10 @@ struct PhoneBrowser {
   }
 
   private presentPrivate(): void {
+    if (this.privateWidget) {
+      if (this.privateState) { this.presentNativePrivate(this.privateState); }
+      return;
+    }
     const page = this.privatePages.get(this.activePrivate);
     if (!page || !this.privateMode) { return; }
     this.refreshPrivateTabs();
@@ -5922,6 +6129,11 @@ struct PhoneBrowser {
   }
 
   private newPrivatePage(group?: string, background: string = '', at: number = -1): void {
+    if (this.chromiumPrivate()) {
+      if (!this.privateWidget) { this.createPrivateWindow(); }
+      else { this.sendPrivate('new'); }
+      return;
+    }
     if (!this.arkWebInitialized) {
       webview.WebviewController.initializeWebEngine();
       if (typeof webview.WebviewController.setUserAgentClientHintsEnabled === 'function') {
@@ -5969,6 +6181,12 @@ struct PhoneBrowser {
   }
 
   private endPrivateSession(): void {
+    if (this.privateWidget) {
+      this.sendPrivate('closePrivate');
+      this.privatePending = [];
+      this.privateClosing = true;
+      return;
+    }
     this.collapsedStripGroups = this.collapsedStripGroups.filter((key: string) => !key.startsWith('i:'));
     this.stopPrivateFill();
     this.privateLocked = false;
@@ -5995,6 +6213,7 @@ struct PhoneBrowser {
   }
 
   private closePrivatePage(id: number): void {
+    if (this.privateWidget) { this.sendPrivate('close', String(id)); return; }
     const index = this.privateIds.indexOf(id);
     if (index < 0) { return; }
     this.privateIds = this.privateIds.filter((key: number) => key !== id);
@@ -6023,6 +6242,15 @@ struct PhoneBrowser {
   }
 
   private privateCommand(command: string, value: string): void {
+    if (this.chromiumPrivate()) {
+      if (command === 'submit') {
+        value = privateDestination(value, this.searchTemplate);
+        if (!value) { this.showNotice('无法打开此地址或搜索引擎暂不可用'); return; }
+        command = 'open';
+      }
+      this.sendPrivate(command === 'findNext' ? 'find' : command, value);
+      return;
+    }
     if (command === 'new' || command === 'newGroup' || command === 'newInGroup') {
       const group = command === 'newGroup' ? util.generateRandomUUID(true) :
         command === 'newInGroup' ? (JSON.parse(value) as GroupParams).group : undefined;
@@ -6422,7 +6650,9 @@ struct PhoneBrowser {
 
   private changeModel(toPrivate: boolean, route: string, discardPrivate: boolean = false,
                       selectingTab: boolean = false): void {
+    if (toPrivate && (!this.processMode || this.privateClosing)) { return; }
     const regularSelection = selectingTab && !toPrivate && !this.privateMode;
+    const switching = toPrivate !== this.privateMode && this.chromiumPrivate();
     if (toPrivate) {
       if (this.paint) { this.clearPaint(); this.restoringWebPage = false; }
       this.cancelDiscover(); this.clearSnackbars('tabs');
@@ -6431,7 +6661,7 @@ struct PhoneBrowser {
       this.resetToolbarSwipe();
       this.resetImagePreview();
       if (this.leavePageFullscreen()) {
-        if (this.privateMode) { this.endPrivateFullscreen(this.privateFullscreenTab); }
+        if (this.privateMode && !this.privateWidget) { this.endPrivateFullscreen(this.privateFullscreenTab); }
         this.setPageFullscreen(false);
       }
       this.visitedManagers.clear();
@@ -6452,10 +6682,19 @@ struct PhoneBrowser {
     this.dismissPageAction();
     this.zoomPanel = false;
     this.stopPrivateFill();
+    if (switching) {
+      this.lastToolbarInset = '';
+      if (toPrivate) { this.send('phoneSurface', 'hide'); }
+      else { this.sendPrivate('phoneSurface', 'hide'); }
+    }
     this.privateMode = toPrivate;
     this.hubPrivate = toPrivate;
     this.tabSheet = route === 'tabs' || route === 'groups';
     this.groupsPane = route === 'groups';
+    if (switching) {
+      if (!toPrivate) { this.send('phoneSurface', 'show'); }
+      else if (this.privateWidget) { this.sendPrivate('phoneSurface', 'show'); this.sendPrivate('state'); }
+    }
     if (discardPrivate) { this.endPrivateSession(); }
     if (toPrivate) {
       if (route === 'new' || this.activePrivate < 0) { this.newPrivatePage(); }
@@ -7164,7 +7403,7 @@ struct PhoneBrowser {
       if (params.title === undefined && params.color === undefined) { return; }
     }
     if (prompt.priv) {
-      if (command === 'deleteGroup') { this.closePrivatePage(prompt.ids[0]); }
+      if (command === 'deleteGroup') { prompt.ids.forEach((id: number) => this.closePrivatePage(id)); }
       else { this.privateCommand(command, JSON.stringify(params)); }
     } else { this.send(command, JSON.stringify(params)); }
   }
@@ -7676,6 +7915,7 @@ struct PhoneBrowser {
   private moveTab(from: PhoneTab, target: PhoneTab, inside: boolean, incognito: boolean, after: boolean): void {
     const move: TabMove = {from:from.id, target:target.id, inside};
     if (!incognito) { this.send('movePhoneTab', JSON.stringify(move)); return; }
+    if (this.privateWidget) { this.sendPrivate('movePhoneTab', JSON.stringify(move)); return; }
     const all = this.privateTabList();
     const moving = all.filter((t: PhoneTab) => !move.inside && from.group ? t.group === from.group : t.id === from.id);
     const destination = all.filter((t: PhoneTab) => !move.inside && target.group ? t.group === target.group : t.id === target.id);
@@ -8657,7 +8897,8 @@ struct PhoneBrowser {
   }
 
   @Builder
-  menuItem(source: Resource, label: string, click: () => void, enabled: boolean = true) {
+  menuItem(source: Resource, label: string, click: () => void, enabled: boolean = true,
+    highlight: boolean = false) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         if (label === '设为默认浏览器') { Image(source).width(24).height(24) }
@@ -8669,7 +8910,7 @@ struct PhoneBrowser {
         }
       }.width('100%')
     }.width('100%').height(48).borderRadius(0).padding({ left: 16, right: 16 })
-      .backgroundColor(Color.Transparent).enabled(enabled).opacity(enabled ? 1 : 0.38)
+      .backgroundColor(highlight ? this.colors.menuTool : Color.Transparent).enabled(enabled).opacity(enabled ? 1 : 0.38)
       .accessibilityText(this.menuItemLabel(label)).onClick(click)
   }
 
@@ -8944,7 +9185,9 @@ struct PhoneBrowser {
               PhoneActionButton({ source: $r('app.media.phone_back'), label: '后退', activate: () => this.action('back'), available: this.back, inMenu: true })
               PhoneActionButton({ source: $r('app.media.phone_forward'), label: '前进', activate: () => this.action('forward'), available: this.forward, inMenu: true })
               PhoneActionButton({ source: this.bookmarkIcon(), label: this.pageBookmarkId ? '编辑书签' : '添加书签', activate: () => this.action('bookmark'), available: this.canSharePage(), inMenu: true })
-              PhoneActionButton({ source: $r('app.media.phone_download'), label: '下载网页', activate: () => this.action('save', this.activeId.toString()), available: !this.privateMode && this.regularWebDocument, inMenu: true })
+              PhoneActionButton({ source: $r('app.media.phone_download'), label: '下载网页',
+                activate: () => this.downloadPage(), available: this.canDownloadPage(), inMenu: true,
+                highlight: this.highlightDownload() })
               PhoneActionButton({ source: this.loading ? $r('app.media.phone_close') : $r('app.media.phone_refresh'), label: this.loading ? '停止加载' : '刷新', activate: () => this.action(this.loading ? 'stop' : 'reload'), inMenu: true })
             }.width('100%').height(64).padding(8)
           }
@@ -8980,7 +9223,8 @@ struct PhoneBrowser {
               this.menuItem(this.bookmarkIcon(), this.pageBookmarkId ? '编辑书签' : '添加书签', () => this.action('bookmark'))
             }
             if (this.fullToolbar() && !this.privateMode && this.regularWebDocument) {
-              this.menuItem($r('app.media.phone_download'), '下载网页', () => this.action('save', this.activeId.toString()))
+              this.menuItem($r('app.media.phone_download'), '下载网页', () => this.downloadPage(),
+                this.canDownloadPage(), this.highlightDownload())
             }
             this.menuItem($r('app.media.phone_menu_downloads'), '下载内容', () => this.openManager('chrome://downloads/'))
             this.menuItem($r('app.media.phone_menu_bookmarks'), '书签', () => this.openManager('chrome://bookmarks/'))
@@ -9995,6 +10239,24 @@ struct PhoneBrowser {
     if (!this.pageVisible || this.privateMode || !this.account.email ||
         this.account.passkeySync !== 'active' || !biometricAvailable()) {
       this.showNotice('请先开启通行密钥同步，并在系统设置中录入指纹或人脸');
+      return;
+    }
+    if (this.account.vaultRestartRequired === false) {
+      const revision = this.account.revision;
+      this.getUIContext().showAlertDialog({
+        title: '启用生物验证',
+        message: '请按 Google 提示验证身份。之后可使用指纹或人脸，Google PIN 仍可使用。',
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: { value: '继续', action: () => {
+          if (!this.pageVisible || this.privateMode || !this.account.email ||
+              this.account.revision !== revision || this.account.passkeySync !== 'active' ||
+              this.account.vaultRestartRequired !== false || !biometricAvailable()) { return; }
+          this.googleBiometrics = true;
+          this.library = '';
+          this.settingsNav.clear(false);
+          this.send('upgradePhoneBiometrics', revision.toString());
+        } }
+      });
       return;
     }
     this.googleBiometrics = true;
@@ -11267,13 +11529,13 @@ struct PhoneBrowser {
   }
 
   // A covered tab stays mounted while the overlay handles its own scrolling.
-  private tabCanReturnToTop(): boolean {
+  private tabCanReturnToTop(allowSelection: boolean = false): boolean {
     return this.pageVisible && !this.pageFullscreen && !this.lockCoversTabs() &&
       !this.tabSheet && !this.hubFlying && !this.openingTab && !this.toolbarSwipePreview &&
       !this.library && !this.editing && !this.menuOpen && !this.toolbarPopup && this.stripMenuId < 0 &&
       !this.signinStage && !this.signinSheet && !this.customizingHome && !this.voiceRequest &&
       !this.siteSheet && !this.bookmarkSheet && !this.zoomPanel && !this.translationPicker &&
-      !this.imagePreviewOpen && !this.imageFlightOpen && !this.selectionMenu;
+      !this.imagePreviewOpen && !this.imageFlightOpen && (allowSelection || !this.selectionMenu);
   }
 
   private regularPageCanReturnToTop(): boolean {
@@ -11305,7 +11567,16 @@ struct PhoneBrowser {
     }.width('100%').height('100%').accessibilityLevel(this.editing || this.tabSheet || this.showStartPage || this.nativeScene() ? 'no-hide-descendants' : 'auto')
     .hitTestBehavior(this.nativeScene() ? HitTestMode.None : HitTestMode.Default)
     .visibility(this.privateMode ? Visibility.Hidden : Visibility.Visible)
-    ForEach(this.endingPrivateSession ? [] : this.privateIds, (id: number) => {
+    if (this.privateWidget) {
+      PhonePrivateSurface({ widget: this.privateWidget, useNodes: this.useNodes,
+        active: this.privateMode && this.pageVisible && !this.privateLocked,
+        onReady: (id: number) => this.startIncognitoBrowser(id) })
+        .width('100%').height('100%')
+        .visibility(this.privateMode && !this.privateLocked ? Visibility.Visible : Visibility.Hidden)
+        .hitTestBehavior(this.nativeScene() || this.showStartPage ? HitTestMode.None : HitTestMode.Default)
+        .accessibilityLevel(this.editing || this.tabSheet || this.showStartPage || this.nativeScene() ? 'no-hide-descendants' : 'auto')
+    }
+    ForEach(this.privateWidget || this.endingPrivateSession ? [] : this.privateIds, (id: number) => {
       Column() {
         Refresh({refreshing:this.privateRefreshId === id}) {
         Web({ src: 'about:blank', controller: this.privatePages.get(id)!.controller, incognitoMode: true })
@@ -11462,6 +11733,9 @@ struct PhoneBrowser {
           Stack() {
             if (this.mountingEngine) { this.tabSurfaces() }
           }.id('phoneViewportHost').width('100%').layoutWeight(1)
+            .onTouch((event: TouchEvent) => {
+              if (event.type === TouchType.Down) { this.touchedSelectionId = this.selectionMenu?.id || 0; }
+            })
             .onAreaChange((_previous: Area, area: Area) => this.updateWindowMetrics(area))
         }.width('100%').height('100%').padding({top:this.pageFullscreen ? 0 : this.topInset})
         ForEach(this.tabs.filter((tab: PhoneTab) => this.visitedManagers.has(tab.id) &&
@@ -11475,7 +11749,13 @@ struct PhoneBrowser {
         } else if (this.pdfPreview && !this.privateMode && !this.signinStage && !this.nativeScene()) {
           ForEach([this.pdfPreview], (source: string) => {
             Column() {
-              PhonePdf({source:source, retry:() => this.action('reload'), backToTop:this.tabCanReturnToTop()})
+              PhonePdf({source:source, address:this.currentUrl, dark:this.darkArtwork(), retry:() => this.action('reload'),
+                onReady:(document: string) => this.offerPdfHint(document), backToTop:this.tabCanReturnToTop(),
+                onAction:(document: string, command: string, text: string) => {
+                  if (this.privateMode || this.pdfPreview !== document || !this.tabCanReturnToTop() || !text.trim()) { return; }
+                  if (command === 'share') { this.shareSelection(text); }
+                  if (command === 'search') { this.send('searchSelection', text); }
+                }})
             }.width('100%').height('100%').padding({
               top: this.toolbarTop() + (this.toolbarAtBottom() ? 0 : 56),
               bottom: this.visibleBottom()
@@ -11514,7 +11794,7 @@ struct PhoneBrowser {
         .borderRadius(this.toolbarDragY * 0.16).clip(this.toolbarDragY > 0)
       this.toolbarSwipePlaceholder()
       if ((this.pullDistance > 0 || this.webRefreshing) && this.currentUrl && !this.showStartPage &&
-          !this.privateMode && !this.editing && !this.tabSheet && !this.library && !this.pageFullscreen) {
+          (!this.privateMode || this.privateWidget) && !this.editing && !this.tabSheet && !this.library && !this.pageFullscreen) {
         Row() {
           LoadingProgress().width(32).height(32)
         }.id('phonePullRefresh').height(44).width(44).justifyContent(FlexAlign.Center).borderRadius(22)
@@ -11545,7 +11825,7 @@ struct PhoneBrowser {
           Column() { this.findToolbar() }.width('100%').padding({top:this.toolbarTop()})
             .backgroundColor(this.colors.toolbar).transition(barTransition(-8))
         } else if (!this.animatingBottomToolbar()) {
-          if (this.privateMode) {
+          if (this.privateMode && !this.privateWidget) {
             Column().width(1).phoneBarExtent(this.controlsTarget).hitTestBehavior(HitTestMode.None)
               .onSizeChange((_, size) => this.applyControlsFrame(Number(size.height)))
           }
@@ -11787,6 +12067,10 @@ struct PhoneBrowser {
         if (!ok || !this.pageVisible) { return; }
         if (enable !== undefined) { this.privateLock = enable; }
         this.privateLocked = false;
+        if (this.privateMode && this.privateWidget) {
+          this.sendPrivate('phoneSurface', 'show');
+          this.sendPrivate('state');
+        }
       }, biometric, type);
     });
   }
@@ -12029,7 +12313,7 @@ struct PhoneBrowser {
       Navigation(this.menuNav) { this.browserScene() }
         .mode(NavigationMode.Stack).hideTitleBar(true).hideToolBar(true)
         .navDestination(this.menuDestination).width('100%').height('100%')
-      if (this.quietPermission && this.quietPermission.tab === this.activeId && !this.privateMode &&
+      if (this.quietPermission && this.quietPermission.tab === this.activeId && this.privateMode === !!this.quietPermission.privateWidget &&
           !this.library && !this.tabSheet && !this.editing && !this.menuOpen && !this.pageFullscreen) {
         ForEach([this.quietPermission], (request:SiteDialogModel) => {
           this.quietRequest(request)
@@ -12066,6 +12350,13 @@ struct PhoneBrowser {
           ForEach([this.selectionMenu.id * 2 + (this.selectionExpanded ? 1 : 0)], (key: number) => {
             PhoneNativeSelection({ model: this.selectionMenu!, expanded: key % 2 === 1,
               expand: () => { this.selectionExpanded = true; },
+              onReset: () => {
+                const id = Math.floor(key / 2);
+                if (this.selectionMenu?.id === id && this.touchedSelectionId !== id &&
+                  this.selectionExpanded === (key % 2 === 1)) {
+                  this.finishSiteDialog(id, 'clearSelection');
+                }
+              },
               answer: (choice: string) => this.finishSiteDialog(Math.floor(key / 2), choice),
               share: (text: string) => this.runSelectionAction(Math.floor(key / 2), 'share', text),
               search: (text: string) => this.runSelectionAction(Math.floor(key / 2), 'search', text) })

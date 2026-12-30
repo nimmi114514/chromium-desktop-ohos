@@ -40,7 +40,7 @@ function setup() {
   const model = {id:32, tab:7, origin, kind:'credentialFill', hasUsername:true,
     usernameBounds:bounds, passwordBounds:bounds};
   const page = Object.assign(new Page(), {
-    pageVisible:true, activeId:7, sitePromptId:model.id, siteDialogQueue:[model], surfaceBounds:bounds,
+    privateMode:false, pageVisible:true, activeId:7, sitePromptId:model.id, siteDialogQueue:[model], surfaceBounds:bounds,
     getUIContext:() => ({showAlertDialog:dialog=>{sdk.dialog=dialog;}, getHostContext:() => ({abilityInfo:{bundleName:'test.phone'}}), vp2px:v => v}),
     send(action, data) { replies.push(JSON.parse(data)); }, showNextSiteDialog(){},
     showNotice(text) { this.notice = text; }
@@ -150,4 +150,29 @@ test('a lone value explicitly picked for the wrong field cannot be revealed with
   assert.equal(replies.length,0);
   sdk.dialog.cancel();
   assert.deepEqual(replies,[{id:model.id,decision:'dismiss'}]);
+});
+
+
+test('a native private picker is bound to the exact unlocked widget through a focus change', () => {
+  for (const outcome of ['same', 'newSession', 'locked', 'regular']) {
+    const {page, replies, tasks, sdk, model} = setup();
+    const privateReplies = [];
+    page.sendPrivate = (action, data) => privateReplies.push(JSON.parse(data));
+    page.privateMode = true;
+    page.privateWidget = model.privateWidget = 61;
+    page.requestSystemFill(model);
+    page.pageVisible = false;
+    page.dismissSiteDialogs(true);
+    sdk.callbacks.onSuccess(ok);
+    assert.equal(privateReplies.length, 0);
+    page.pageVisible = true;
+    if (outcome === 'newSession') page.privateWidget++;
+    if (outcome === 'locked') page.privateLocked = true;
+    if (outcome === 'regular') page.privateMode = false;
+    tasks.get(page.fillResume).fn();
+    assert.deepEqual(replies, []);
+    if (outcome === 'same') assert.deepEqual(JSON.parse(privateReplies[0].decision), {username:user.value,password:password.value});
+    else if (outcome === 'newSession') assert.deepEqual(privateReplies, []);
+    else assert.equal(privateReplies[0].decision, 'dismiss');
+  }
 });

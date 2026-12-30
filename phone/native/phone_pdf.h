@@ -11,6 +11,8 @@
 #include "services/network/public/mojom/url_response_head.mojom-forward.h"
 #include "third_party/blink/public/common/loader/url_loader_throttle.h"
 
+class BrowserWindowInterface;
+
 namespace content {
 class WebContents;
 }
@@ -26,6 +28,11 @@ void Intercept(content::WebContents* contents,
 
 // Empty for non-PDF pages. Otherwise a loading/error state or a random file ID.
 std::string State(content::WebContents* contents);
+
+// Save only the regular, committed preview identified by the toolbar.
+bool Save(BrowserWindowInterface* browser,
+          content::WebContents* contents,
+          const std::string& preview_id);
 
 }  // namespace chrome::phone_pdf
 

@@ -16,6 +16,7 @@
 #include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/supports_user_data.h"
@@ -25,20 +26,30 @@
 #include "base/uuid.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/ohos/phone_browser.h"
+#include "components/download/public/common/download_url_parameters.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/download_manager.h"
+#include "content/public/browser/download_request_utils.h"
+#include "content/public/browser/file_url_loader.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/page.h"
+#include "content/public/browser/shared_cors_origin_access_list.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
+#include "net/base/filename_util.h"
 #include "net/base/net_errors.h"
+#include "net/http/http_response_headers.h"
 #include "services/network/public/cpp/content_decoding_interceptor.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/single_request_url_loader_factory.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
+#include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 
 namespace chrome::phone_pdf {
@@ -177,32 +188,100 @@ void Refresh(content::WebContents* contents) {
 class Document final : public base::SupportsUserData::Data {
  public:
   static inline const char kKey = 0;
-  Document(content::WebContents* contents, Stream stream)
-      : contents_(contents->GetWeakPtr()) {
+  Document(content::WebContents* contents,
+           content::NavigationHandle* handle,
+           Stream stream)
+      : contents_(contents->GetWeakPtr()), url_(handle->GetURL().GetAsReferrer()) {
     base::FilePath temp;
     if (!base::GetTempDir(&temp) || temp.empty() || !stream.body) {
       state_ = "error";
       return;
     }
     auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    writer_.emplace(FileRunner(), temp.AppendASCII("phone-pdf"), id,
-                    std::move(stream), base::BindPostTaskToCurrentDefault(
-                        base::BindOnce(&Document::Complete,
-                                       weak_.GetWeakPtr(), id)));
+    const auto directory = temp.AppendASCII("phone-pdf");
+    path_ = directory.AppendASCII(id + ".pdf");
+    if (const auto* headers = handle->GetResponseHeaders()) {
+      disposition_ =
+          headers->GetNormalizedHeader("content-disposition").value_or("");
+    }
+    writer_ = base::MakeRefCounted<Preview>(
+        std::in_place, FileRunner(), directory, id, std::move(stream),
+        base::BindPostTaskToCurrentDefault(
+            base::BindOnce(&Document::Complete, weak_.GetWeakPtr(), id)));
   }
   const std::string& state() const { return state_; }
 
+  bool Save(BrowserWindowInterface* browser, const std::string& preview_id) {
+    if (!contents_ || !writer_ || state_ != preview_id ||
+        !base::Uuid::ParseLowercase(state_).is_valid() ||
+        !url_.SchemeIsHTTPOrHTTPS()) {
+      return false;
+    }
+    auto* context = contents_->GetBrowserContext();
+    auto* manager = context->GetDownloadManager();
+    if (!manager)
+      return false;
+
+    // Keep the original URL and frame for download policy and history. Serve
+    // the decoded bytes we already have, including POST or expiring responses.
+    auto params =
+        content::DownloadRequestUtils::CreateDownloadForWebContentsMainFrame(
+            contents_.get(), url_,
+            TRAFFIC_ANNOTATION_WITHOUT_PROTO("Download PDF via toolbar menu"));
+    params->set_content_initiated(false);
+    params->set_download_source(download::DownloadSource::TOOLBAR_MENU);
+    params->set_has_user_gesture(true);
+    const auto filename = net::GenerateFileName(
+        url_, disposition_, "UTF-8", "", "", "download.pdf");
+    params->set_suggested_name(
+        filename.ReplaceExtension(FILE_PATH_LITERAL("pdf")).AsUTF16Unsafe());
+    auto factory = base::MakeRefCounted<network::SingleRequestURLLoaderFactory>(
+        base::BindOnce(
+            [](mojo::PendingRemote<network::mojom::URLLoaderFactory> files,
+               GURL file_url,
+               mojo::PendingReceiver<network::mojom::URLLoader> loader,
+               int32_t request_id, uint32_t options,
+               const network::ResourceRequest&,
+               mojo::PendingRemote<network::mojom::URLLoaderClient> client,
+               const net::MutableNetworkTrafficAnnotationTag& annotation) {
+              network::ResourceRequest local;
+              local.url = std::move(file_url);
+              mojo::Remote<network::mojom::URLLoaderFactory>(std::move(files))
+                  ->CreateLoaderAndStart(std::move(loader), request_id, options,
+                                         local, std::move(client), annotation);
+            },
+            content::CreateFileURLLoaderFactory(
+                context->GetPath(), context->GetSharedCorsOriginAccessList()),
+            net::FilePathToFileURL(path_)));
+    params->set_url_loader_factory(factory->Clone());
+    // Keep the file until the loader opens it, even if the tab closes first.
+    params->set_callback(base::BindOnce(
+        [](scoped_refptr<Preview>, base::WeakPtr<BrowserWindowInterface> window,
+           download::DownloadItem* item, download::DownloadInterruptReason reason) {
+          if (!item || reason != download::DOWNLOAD_INTERRUPT_REASON_NONE)
+            NotifyPhonePageSave(window.get(), "failed");
+        },
+        writer_, browser->GetWeakPtr()));
+    manager->DownloadUrl(std::move(params));
+    return true;
+  }
+
  private:
+  using Preview = base::RefCountedData<base::SequenceBound<Writer>>;
+
   void Complete(std::string id, bool success) {
     state_ = success ? std::move(id) : "error";
     if (!success)
-      writer_.Reset();
+      writer_.reset();
     if (contents_ && contents_->GetPrimaryPage().GetUserData(&kKey) == this)
       Refresh(contents_.get());
   }
   base::WeakPtr<content::WebContents> contents_;
   std::string state_ = "loading";
-  base::SequenceBound<Writer> writer_;
+  const GURL url_;
+  base::FilePath path_;
+  std::string disposition_;
+  scoped_refptr<Preview> writer_;
   base::WeakPtrFactory<Document> weak_{this};
 };
 
@@ -225,7 +304,7 @@ class Pending final : public base::SupportsUserData::Data,
       return;
     web_contents()->GetPrimaryPage().SetUserData(
         &Document::kKey, std::make_unique<Document>(
-                             web_contents(), std::move(item.mapped())));
+                             web_contents(), handle, std::move(item.mapped())));
     Refresh(web_contents());
   }
 
@@ -298,6 +377,16 @@ std::string State(content::WebContents* contents) {
   auto* document = static_cast<Document*>(
       contents->GetPrimaryPage().GetUserData(&Document::kKey));
   return document ? document->state() : std::string();
+}
+
+bool Save(BrowserWindowInterface* browser,
+          content::WebContents* contents,
+          const std::string& preview_id) {
+  if (contents->GetBrowserContext()->IsOffTheRecord())
+    return false;
+  auto* document = static_cast<Document*>(
+      contents->GetPrimaryPage().GetUserData(&Document::kKey));
+  return document && document->Save(browser, preview_id);
 }
 
 }  // namespace chrome::phone_pdf

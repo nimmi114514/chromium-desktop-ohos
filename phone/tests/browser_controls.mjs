@@ -133,9 +133,9 @@ test('a cancelled touch or a new document cannot resume an old gesture', () => {
 
 const browser = source('PhoneBrowser');
 const methods = ['controlsMessageVisible','messageControlsChanged','topControlsHeight','bottomControlsHeight','bottomControlsTranslation',
-  'visibleTop','visibleBottom','regularScroll','beginControls','controlsAllowed','controlsLockChanged',
+  'visibleTop','visibleBottom','regularScroll','beginControls','modalSitePrompt','controlsAllowed','controlsLockChanged',
   'applyControlsFrame','syncToolbarInset','animateControls','resetControls','revealControls','cancelPrivateScroll',
-  'privateScrolled','privateScrollTouch','waitForPrivateScrollEnd','activeControlsChanged'];
+  'privateScrolled','privateScrollTouch','waitForPrivateScrollEnd','activeControlsChanged','tabCanReturnToTop','showNextSiteDialog'];
 const code = methods.map(name => {
   const start = browser.indexOf('  private ' + name + '(');
   assert.ok(start >= 0, name);
@@ -152,7 +152,7 @@ function scene(overrides = {}) {
   const page = Object.assign(new Page(), {
     controls:new PhoneBrowserControls(), controlsRun:0, controlsUnlock:0, activeId:17,
     visibleBar:56, controlsTarget:56, widget:9, bottomInset:20, topInset:35, windowHeight:820,
-    stripHeight:()=>0, groupBarHeight:()=>0, tabCanReturnToTop:()=>true,
+    stripHeight:()=>0, groupBarHeight:()=>0, pageVisible:true, stripMenuId:-1, lockCoversTabs:()=>false,
     nativeScene:()=>'', toolbarAtBottom:()=>false, dismissToolbarPopup(){},
     send(action, value) { sent.push([action, value]); },
     getUIContext: () => ({animateTo: (options, change) => {
@@ -208,6 +208,39 @@ test('cc moves the toolbar, strip, group and gesture backing together without re
     assert.deepEqual(sent[1], ['toolbarInset',[top,total,...sizes].join(',')]);
     assert.equal(sent.length,2);
     assert.equal(finishes.length,0);
+  }
+});
+
+test('floating text actions preserve hidden controls while other dialogs and keyboard still pin them', () => {
+  for (const bottom of [false, true]) {
+    const {page, hide, scroll, sent} = scene({toolbarAtBottom:()=>bottom, privateMode:false});
+    hide();
+    assert.equal(page.visibleBar, 0);
+    const initial = sent.length;
+    let id = 0;
+    Object.defineProperty(page, 'sitePromptId', {
+      get() { return id; }, set(value) { id = value; page.controlsLockChanged(); }
+    });
+    page.siteDialogQueue = [{id:42, tab:17, kind:'textSelection'}];
+    page.showNextSiteDialog();
+    assert.equal(page.tabCanReturnToTop(), false);
+    assert.equal(page.controlsAllowed(), true);
+    assert.equal(page.visibleBar, 0);
+    assert.equal(sent.length, initial);
+    scroll('begin');
+    scroll('ratio', .5);
+    assert.equal(page.visibleBar, 28);
+    scroll('ratio', 0);
+    scroll('end');
+    page.sitePromptId = 43;
+    assert.equal(page.visibleBar, 56);
+    assert.equal(page.controlsAllowed(), false);
+    page.sitePromptId = 42;
+    hide();
+    page.keyboardHeight = 350;
+    page.controlsLockChanged();
+    assert.equal(page.visibleBar, 56);
+    assert.equal(page.controlsAllowed(), false);
   }
 });
 

@@ -8,7 +8,8 @@ const source = readFileSync(new URL('../ets/PhonePdf.ets', import.meta.url), 'ut
 const code = stripTypeScriptTypes(
     source.slice(source.indexOf('export function'), source.indexOf('@Component')) +
     'const pdfService = {ParseResult:{PARSE_SUCCESS:0, PARSE_ERROR_PASSWORD:1}};\n' +
-    'export class Viewer {\n' + source.slice(source.indexOf('  private mounted:'), source.indexOf('  build()')).replaceAll('@State ', '') + '}');
+    'class PhonePdfScroll { update() {} cancel() {} }\n' +
+    'export class Viewer {\n' + source.slice(source.indexOf('  private mounted:'), source.indexOf('  @Builder')).replaceAll('@State ', '') + '}');
 const { phonePdfPath, Viewer } = await import('data:text/javascript,' + encodeURIComponent(code));
 const id = '8fac7156-5a1c-4a1a-9180-c847bdbbd2ac';
 const path = '/temp/phone-pdf/' + id + '.pdf';
