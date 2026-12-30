@@ -70,6 +70,8 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
     helper.prepareGoogleConfig = () => null;
     const args = Array.from(helper.buildArgs('about:blank', undefined, undefined, name !== 'desktop'));
     assert.equal(args.includes('--ohos-phone-vault=3:4321'), vault);
+    assert.deepEqual(args.filter(arg => arg.startsWith('--touch-selection-strategy=')),
+      ['--touch-selection-strategy=direction']);
     return args;
   }
 

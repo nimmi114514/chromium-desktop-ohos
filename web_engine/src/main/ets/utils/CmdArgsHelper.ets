@@ -176,6 +176,7 @@ export class CmdArgsHelper {
     } catch {
       LogUtil.warn(TAG, 'Unable to read HAP version details');
     }
+    vec_args.push('--touch-selection-strategy=direction');
     return vec_args;
   }
 

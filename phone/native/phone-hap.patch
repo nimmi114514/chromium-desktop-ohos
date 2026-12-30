@@ -273,7 +273,7 @@ index 9eb6b3d..7cc1b06 100644
      if (appId !== undefined) {
        vec_args.push(appId);
      }
-@@ -168,6 +170,38 @@
+@@ -168,6 +170,37 @@
        }
      }
 
@@ -302,7 +302,6 @@ index 9eb6b3d..7cc1b06 100644
 +        vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
 +      }
 +      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');
-+      vec_args.push('--touch-selection-strategy=direction');
 +      // Both normal and isolated verification launches discard external
 +      // JS flags. Preserve the original system decision without probing again.
 +      if (jsFlagsValue && jsFlagsValue.split(' ').includes('--jitless')) {

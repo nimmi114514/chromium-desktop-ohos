@@ -9831,39 +9831,9 @@
    return base::FeatureList::IsEnabled(extensions_features::kApiGlicPrivate);
  }
  
---- a/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
-+++ b/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
-@@ -1714,8 +1714,26 @@
-   GetFrame()->GetDocument()->UpdateStyleAndLayout(
-       DocumentUpdateReason::kSelection);
-
-+  // RevealSelection alone stops when there is whitespace after the
-+  // last visible word. Scroll the same layout box as drag selection,
-+  // then resolve the extent again against the updated viewport.
-+  gfx::Point target = point;
-+  auto& viewport = GetFrame()->GetPage()->GetVisualViewport();
-+  const int height = viewport.Size().height();
-+  if (height > 0 && (point.y() < 0 || point.y() >= height)) {
-+    auto selection = GetFrame()->Selection().ComputeVisibleSelectionInDomTree();
-+    Node* focus = selection.IsRange() ? selection.Focus().AnchorNode() : nullptr;
-+    if (focus && focus->GetLayoutObject()) {
-+      if (auto* box = LayoutBox::FindAutoscrollable(focus->GetLayoutObject(),
-+                                                   false)) {
-+        box->Autoscroll(PhysicalOffset::FromPointFRound(
-+            viewport.ViewportToRootFrame(gfx::PointF(point))));
-+        target.set_y(std::clamp(point.y(), 0, height - 1));
-+      }
-+    }
-+  }
-   GetFrame()->Selection().MoveRangeSelectionExtent(
--      GetFrame()->View()->ViewportToFrame(point));
-+      GetFrame()->View()->ViewportToFrame(target));
- }
-
- void WebLocalFrameImpl::MoveRangeSelection(
 --- a/content/browser/renderer_host/input/touch_selection_controller_client_aura.h
 +++ b/content/browser/renderer_host/input/touch_selection_controller_client_aura.h
-@@ -15,6 +15,10 @@
+@@ -16,6 +16,10 @@
  #include "content/public/browser/touch_selection_controller_client_manager.h"
  #include "ui/touch_selection/touch_selection_controller.h"
  #include "ui/touch_selection/touch_selection_menu_runner.h"
@@ -9874,7 +9844,7 @@
 
  namespace ui {
  class TouchSelectionMagnifierAura;
-@@ -45,6 +49,9 @@
+@@ -46,6 +50,9 @@
    // Called when |rwhva_|'s window is moved, to update the quick menu's
    // position.
    void OnWindowMoved();
@@ -9884,13 +9854,10 @@
 
    // Called on first touch down/last touch up to hide/show the quick menu.
    void OnTouchDown();
-@@ -121,6 +128,12 @@
+@@ -122,6 +129,9 @@
    // RenderWidgetHostViewAura tears down; null afterwards.
    raw_ptr<RenderWidgetHostViewAura> rwhva_;
 
-+  void ExtendAtViewportEdge();
-+  base::RepeatingTimer edge_timer_;
-+  gfx::PointF edge_extent_;
 +  int phone_content_offset_ = 0;
 +  std::unique_ptr<aura::Window> phone_handles_;
 +
@@ -9899,15 +9866,7 @@
      explicit InternalClient(RenderWidgetHostViewAura* rwhva) : rwhva_(rwhva) {}
 --- a/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
 +++ b/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
-@@ -4,6 +4,7 @@
-
- #include "content/browser/renderer_host/input/touch_selection_controller_client_aura.h"
-
-+#include <algorithm>
- #include <set>
-
- #include "base/functional/bind.h"
-@@ -13,6 +14,7 @@
+@@ -14,6 +14,7 @@
  #include "content/browser/renderer_host/render_widget_host_impl.h"
  #include "content/browser/renderer_host/render_widget_host_view_aura.h"
  #include "content/public/browser/context_menu_params.h"
@@ -9915,25 +9874,7 @@
  #include "content/public/browser/render_view_host.h"
  #include "third_party/blink/public/mojom/input/input_handler.mojom-shared.h"
  #include "ui/aura/client/cursor_client.h"
-@@ -38,6 +40,9 @@
- // Delay before showing the quick menu, in milliseconds.
- constexpr int kQuickMenuDelayInMs = 100;
-
-+// Follow the symmetric non-iOS LayoutBox autoscroll belt, in view DIPs.
-+constexpr int kPhoneEdgeBelt = 20;
-+
- }  // namespace
-
- // An aura::Env event observer that hides touch selection ui on mouse and
-@@ -120,6 +125,7 @@
- }
-
- void TouchSelectionControllerClientAura::Detach() {
-+  edge_timer_.Stop();
-   rwhva_ = nullptr;
-   internal_client_.Detach();
-   env_event_observer_.reset();
-@@ -129,6 +135,18 @@
+@@ -138,6 +139,18 @@
 
  void TouchSelectionControllerClientAura::OnWindowMoved() {
    UpdateQuickMenu();
@@ -9952,16 +9893,7 @@
  }
 
  void TouchSelectionControllerClientAura::OnTouchDown() {
-@@ -251,6 +269,8 @@
-     return;
-   }
-
-+  if (active_client_ != client)
-+    edge_timer_.Stop();
-   active_client_ = client;
-   active_menu_client_ = menu_client;
-   manager_selection_start_ = start;
-@@ -333,6 +353,8 @@
+@@ -350,6 +363,8 @@
                  gfx::ToRoundedRect(weak_this->rwhva_->selection_controller()
                                         ->GetVisibleRectBetweenBounds());
 
@@ -9970,73 +9902,7 @@
              // Clip the anchor rect to the rwhva bounds and only show the menu
              // if there is at least some (possibly zero-area) overlap. We use
              // `InclusiveIntersect` rather than checking `IsEmpty` here, since
-@@ -455,7 +477,49 @@
-
- void TouchSelectionControllerClientAura::MoveRangeSelectionExtent(
-     const gfx::PointF& extent) {
-+  // Keep Android's range anchor and directional word selection. The
-+  // fingertip, not the handle centre, determines entry into the edge belt.
-+  edge_extent_ = extent;
-+  if (rwhva_ && handle_drag_in_progress_) {
-+    const auto& touch = rwhva_->event_handler()->pointer_state();
-+    const int height = rwhva_->GetVisibleViewportSize().height();
-+    if (touch.GetPointerCount() == 1 && height > 2 * kPhoneEdgeBelt &&
-+        (touch.GetY(0) < kPhoneEdgeBelt ||
-+         touch.GetY(0) > height - kPhoneEdgeBelt)) {
-+      if (!edge_timer_.IsRunning()) {
-+        edge_timer_.Start(FROM_HERE, base::Milliseconds(32), this,
-+                          &TouchSelectionControllerClientAura::ExtendAtViewportEdge);
-+      }
-+      return;
-+    }
-+  }
-+  edge_timer_.Stop();
-   active_client_->MoveRangeSelectionExtent(extent);
-+}
-+
-+void TouchSelectionControllerClientAura::ExtendAtViewportEdge() {
-+  if (!rwhva_ || !handle_drag_in_progress_ || !rwhva_->IsShowing() ||
-+      !rwhva_->HasFocus()) {
-+    edge_timer_.Stop();
-+    return;
-+  }
-+  const auto& touch = rwhva_->event_handler()->pointer_state();
-+  const int height = rwhva_->GetVisibleViewportSize().height();
-+  if (touch.GetPointerCount() != 1 || height <= 2 * kPhoneEdgeBelt) {
-+    edge_timer_.Stop();
-+    return;
-+  }
-+  const float y = touch.GetY(0);
-+  const float depth = kPhoneEdgeBelt - std::min(y, height - y);
-+  if (depth <= 0) {
-+    edge_timer_.Stop();
-+    return;
-+  }
-+  // Continue hitting the next part of the document even with a stationary
-+  // finger. Bound the step so that the range cannot jump a screenful.
-+  const float step = std::clamp(depth * 0.6f, 1.f, 12.f);
-+  active_client_->MoveRangeSelectionExtent(
-+      gfx::PointF(edge_extent_.x(), y < kPhoneEdgeBelt ? -step : height + step));
- }
-
- void TouchSelectionControllerClientAura::InternalClient::
-@@ -505,6 +569,7 @@
-       break;
-     case ui::SELECTION_HANDLES_CLEARED:
-     case ui::INSERTION_HANDLE_CLEARED:
-+      edge_timer_.Stop();
-       env_event_observer_.reset();
-       quick_menu_requested_ = false;
-       UpdateQuickMenu();
-@@ -516,6 +581,7 @@
-       break;
-     case ui::SELECTION_HANDLE_DRAG_STOPPED:
-     case ui::INSERTION_HANDLE_DRAG_STOPPED:
-+      edge_timer_.Stop();
-       handle_drag_in_progress_ = false;
-       UpdateQuickMenu();
-       HideMagnifier();
-@@ -524,6 +590,9 @@
+@@ -594,6 +609,9 @@
      case ui::INSERTION_HANDLE_MOVED:
        UpdateQuickMenu();
        if (handle_drag_in_progress_) {
@@ -10046,7 +9912,7 @@
          ShowMagnifier();
        }
        break;
-@@ -557,8 +626,20 @@
+@@ -627,8 +645,20 @@
    // This function is purely related to the top-level view's window, so it
    // is always handled here and never in
    // TouchSelectionControllerClientChildFrame.
@@ -10331,19 +10197,6 @@
    if (inset_surface_id_.is_valid() && metadata.local_surface_id &&
        metadata.local_surface_id.value().is_valid() &&
        metadata.local_surface_id.value().IsSameOrNewerThan(inset_surface_id_)) {
-@@ -3631,8 +3766,10 @@
-       ui::GestureConfiguration::GetInstance()->long_press_time_in_ms());
-   tsc_config.tap_slop = ui::GestureConfiguration::GetInstance()
-                             ->max_touch_move_in_pixels_for_click();
--  tsc_config.enable_longpress_drag_selection =
--      features::IsTouchTextEditingRedesignEnabled();
-+  // Android enables LongPressDragSelector from M and hides the handle
-+  // under the dragging finger from P. Let the existing controller own MOVE.
-+  tsc_config.enable_longpress_drag_selection = true;
-+  tsc_config.hide_active_handle = true;
-   selection_controller_ = std::make_unique<ui::TouchSelectionController>(
-       selection_controller_client_.get(), tsc_config);
- }
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -3,6 +3,8 @@
@@ -16785,7 +16638,7 @@
          profile()->GetPrefs()->GetBoolean(
 --- a/components/autofill/content/renderer/password_autofill_agent.cc
 +++ b/components/autofill/content/renderer/password_autofill_agent.cc
-@@ -899,7 +899,8 @@
+@@ -924,7 +924,8 @@
      const std::u16string& username,
      const std::u16string& password,
      AutofillSuggestionTriggerSource suggestion_source) {
@@ -16795,29 +16648,12 @@
      return;
    }
    FillUsernameAndPasswordElements(
-@@ -921,6 +922,39 @@
-   // filling condition could be made similar to the password one and selection
-   // range setting could be skipped.
-   WebFormControlElement focused_element = last_queried_element();
+@@ -961,6 +962,22 @@
+     return false;
+   }
+ #endif
 +  if (suggestion_source ==
 +      AutofillSuggestionTriggerSource::kManualFallbackPasswords) {
-+    // Identifier-first forms may already contain the next step's hidden
-+    // password input. Only fill the explicitly focused username in this
-+    // step. Never write a password to a non-focusable control.
-+    if (password_element && !password_element.IsFocusable() &&
-+        password_element.FormControlTypeForAutofill() == kInputPassword &&
-+        username_element && !username.empty() && username_element.IsFocusable() &&
-+        username_element.GetDocument().FocusedElement() == username_element &&
-+        (!focused_element || focused_element == username_element) &&
-+        IsElementEditable(username_element)) {
-+      const auto type = username_element.FormControlTypeForAutofill();
-+      if (type == blink::mojom::FormControlType::kInputEmail ||
-+          type == blink::mojom::FormControlType::kInputText ||
-+          type == blink::mojom::FormControlType::kInputTelephone) {
-+        DoFillField(username_element, username, GetFieldFlags(suggestion_source));
-+      }
-+      return false;
-+    }
 +    // An explicit selection by field ID can return after a system sheet
 +    // detached the IME. Never substitute the newly focused form.
 +    if (!password_element || !password_element.IsFocusable() ||
@@ -19048,16 +18884,6 @@
  #endif  // BUILDFLAG(IS_ANDROID)
  #if BUILDFLAG(IS_WIN)
      {"omnibox-on-device-head-suggestions",
---- a/content/browser/renderer_host/render_widget_host_view_event_handler.h
-+++ b/content/browser/renderer_host/render_widget_host_view_event_handler.h
-@@ -307,6 +307,7 @@
-   // Stores the current state of the active pointers targeting this
-   // object.
-   ui::MotionEventAura pointer_state_;
-+  bool selection_owns_touch_ = false;
-
-   // The following are not owned. They should outlive |this|
-   raw_ptr<RenderWidgetHostImpl> host_;
 --- a/content/browser/renderer_host/render_widget_host_view_event_handler.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
 @@ -3,6 +3,8 @@
@@ -19069,7 +18895,7 @@
 
  #include "base/command_line.h"
  #include "base/metrics/user_metrics.h"
-@@ -509,9 +511,25 @@
+@@ -509,6 +511,18 @@
      return;
    }
 
@@ -19088,36 +18914,7 @@
    blink::WebTouchEvent touch_event;
    bool handled =
        delegate_->selection_controller()->WillHandleTouchEvent(pointer_state_);
-+  if (had_no_pointer)
-+    selection_owns_touch_ = false;
-+  if (handled)
-+    selection_owns_touch_ = true;
-   if (handled) {
-     event->SetHandled();
-   } else {
-@@ -563,6 +581,21 @@
-     return;
-   }
-
-+  // Aura may synthesize a scroll begin from the original unconsumed
-+  // DOWN even after LongPressDragSelector has consumed the move.
-+  if (event->details().device_type() == ui::GestureDeviceType::DEVICE_TOUCHSCREEN) {
-+    const auto type = event->type();
-+    if (selection_owns_touch_ &&
-+        (type == ui::EventType::kGestureScrollBegin ||
-+         type == ui::EventType::kGestureScrollUpdate ||
-+         type == ui::EventType::kGestureScrollEnd ||
-+         type == ui::EventType::kScrollFlingStart)) {
-+      event->SetHandled();
-+      return;
-+    }
-+    if (type == ui::EventType::kGestureScrollBegin)
-+      delegate_->selection_controller()->OnScrollBeginEvent();
-+  }
-   HandleGestureForTouchSelection(event);
-   if (event->handled())
-     return;
-@@ -578,6 +611,30 @@
+@@ -600,6 +614,30 @@
    }
 
    blink::WebGestureEvent gesture = ui::MakeWebGestureEvent(*event);
