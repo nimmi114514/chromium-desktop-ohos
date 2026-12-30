@@ -5,7 +5,15 @@ import { dataTypes, cookieChoices, cookieDetails, secureDnsDescription, httpsSum
 
 export const toolbarActions: string[] = ['打开新的标签页', '分享此页', '添加到书签', '翻译'];
 export const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
-export const advancedSettings: string[] = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium'];
+export const DEVELOPER_OPTIONS = 'Developer options';
+export const SITE_SEARCH_TOGGLE = '手动添加搜索引擎';
+
+export function advancedSettings(developerEnabled: boolean): string[] {
+  const pages = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容'];
+  if (developerEnabled) { pages.push(DEVELOPER_OPTIONS); }
+  pages.push('关于 Chromium');
+  return pages;
+}
 
 export interface SettingsMatch {
   title: string;
@@ -21,7 +29,9 @@ export interface SettingsGroup {
 // Only index settings metadata. In particular, don't search account identities,
 // custom URLs, site exceptions, form values or the user's browsing history.
 export interface SettingsSearchState {
+  developerEnabled?: boolean;
   siteSearchEnabled?: boolean;
+  hasRecentEngines?: boolean;
   largeScreen: boolean;
   showHome: boolean;
   signedIn: boolean;
@@ -63,7 +73,7 @@ class SettingsIndex {
     this.query = normalized(query);
   }
 
-  add(heading: string, title: string, summary: string = '', page: string = heading): void {
+  add(heading: string, title: string, summary: string = '', page: string = heading, aliases: string[] = []): void {
     if (!this.query) {
       const key = settingsKey(page, title);
       if (this.recent.includes(key) && !this.current.has(key)) {
@@ -73,7 +83,8 @@ class SettingsIndex {
     }
     const name = normalized(title);
     const rank = name === this.query ? 0 : name.includes(this.query) ? 1 : 2;
-    if (rank === 2 && !normalized(summary).includes(this.query)) { return; }
+    if (rank === 2 && !normalized(summary).includes(this.query) &&
+        !aliases.some((alias: string) => normalized(alias).includes(this.query))) { return; }
     const item: SettingsMatch = { title, summary, page };
     const groups = this.ranks[rank];
     const section = this.sections.get(heading) || heading;
@@ -215,18 +226,20 @@ function autofillSettings(index: SettingsIndex, state: SettingsSearchState): voi
   index.add('联系信息', '管理地址', 'Google 账号');
 }
 
-function siteSettings(index: SettingsIndex, sites: SiteSetting[]): void {
+function siteSettings(index: SettingsIndex, state: SettingsSearchState): void {
   const parent = '网站设置';
   index.link(parent, '所有网站');
   index.link(parent, '缩放');
   index.link(parent, '已存储的数据');
-  sites.forEach((site: SiteSetting) => {
-    const parent = site.key === 'darkWeb' ? '外观' : '网站设置';
+  state.sites.forEach((site: SiteSetting) => {
+    if (site.key === 'darkWeb' && !state.developerEnabled) { return; }
+    const parent = site.key === 'darkWeb' ? DEVELOPER_OPTIONS : '网站设置';
     const title = siteLabels.get(site.key);
     if (!title) { return; }
     const page = 'site/' + site.key;
     const choices = siteDescriptions.get(site.key);
-    index.add(parent, title, siteSummary(site), page);
+    index.add(parent, title, siteSummary(site), page,
+      site.key === 'darkWeb' ? ['自动调暗网站', '强制深色模式'] : []);
     if (choices) {
       index.add(parent, choices.allow, choices.detail, page);
       if (choices.block) { index.add(parent, choices.block, '', page); }
@@ -255,7 +268,14 @@ function recentKeys(saved: string): string[] {
     const keys = JSON.parse(saved) as string[];
     if (Array.isArray(keys) && keys.length <= 3 &&
       keys.every((key: string) => typeof key === 'string' && key.includes('\n'))) {
-      return keys.filter((key: string, i: number) => keys.indexOf(key) === i);
+      // Saved results use the displayed title as part of their key.
+      const renamed = keys.map((key: string) => {
+        if (key === settingsKey('site/darkWeb', '自动调暗网站')) {
+          return settingsKey('site/darkWeb', siteLabels.get('darkWeb')!);
+        }
+        return key;
+      });
+      return renamed.filter((key: string, i: number) => renamed.indexOf(key) === i);
     }
   } catch (_) {}
   return [];
@@ -273,11 +293,16 @@ export function searchSettings(query: string, state: SettingsSearchState, saved:
   if (!query.trim() && !recent.length) { return []; }
   const index = new SettingsIndex(query.trim(), recent);
   accountSettings(index, state);
-  if (state.siteSearchEnabled) { index.link('搜索引擎', '管理搜索引擎和网站搜索'); }
+  if (state.developerEnabled) { index.add(DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE); }
+  if (state.siteSearchEnabled) {
+    index.add('搜索引擎', '网站搜索', '', '搜索引擎', ['添加网站', '未使用的快捷字词']);
+  } else if (state.hasRecentEngines) {
+    index.add('搜索引擎', '最近用过的搜索引擎');
+  }
   basicSettings.forEach((page: string) => {
     if (!state.largeScreen || page !== '地址栏') { index.add('基本', page, state.summary(page), page); }
   });
-  advancedSettings.forEach((page: string) => index.add('高级', page, state.summary(page), page));
+  advancedSettings(!!state.developerEnabled).forEach((page: string) => index.add('高级', page, state.summary(page), page));
   if (!state.largeScreen) { index.rows('地址栏', ['顶部', '底部']); }
   privacySettings(index, state);
   autofillSettings(index, state);
@@ -306,7 +331,7 @@ export function searchSettings(query: string, state: SettingsSearchState, saved:
   if (state.preferences.some((item: SiteSetting) => item.key === 'caret')) {
     index.add('无障碍', '使用光标浏览网页', '使用文本光标在网页中浏览');
   }
-  siteSettings(index, state.sites);
+  siteSettings(index, state);
   if (state.preferences.some((item: SiteSetting) => item.key === 'unusedPermissions')) {
     index.add('网站设置', '移除未使用的网站的权限', '自动移除您最近未访问的网站的权限');
   }

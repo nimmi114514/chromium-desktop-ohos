@@ -309,10 +309,11 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,293 @@
+@@ -2,17 +2,297 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
++#include <algorithm>
 +#include <cmath>
 +#include <map>
 +#include "chrome/browser/sync/send_tab_to_self_sync_service_factory.h"
@@ -588,7 +589,10 @@
  #include "base/time/time.h"
 +#include "base/callback_list.h"
  #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/about_flags.h"
  #include "chrome/browser/browser_process.h"
++#include "components/webui/flags/flags_ui_pref_names.h"
++#include "components/webui/flags/pref_service_flags_storage.h"
 +#include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 +#include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate.h"
 +#include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate_factory.h"
@@ -603,7 +607,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -32,10 +308,40 @@
+@@ -32,10 +312,40 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -644,7 +648,7 @@
 
  using namespace ohos::adapter;
 
-@@ -78,6 +384,7149 @@
+@@ -78,6 +388,7186 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -6104,6 +6108,37 @@
 +                   base::DictValue().Set("addressUnavailable", true));
 +}
 +
++// Use the same Local State entry as chrome://flags. The running omnibox
++// and keyword editor keep using FeatureList until the next browser start.
++void PhoneSiteSearchFlag(Profile* profile, const std::string& request,
++                         base::DictValue& message) {
++  auto* local = g_browser_process->local_state();
++  if (profile->IsOffTheRecord() || !local)
++    return;
++  const auto* entry = about_flags::GetCurrentFlagsState()->FindFeatureEntryByName(
++      "omnibox-site-search");
++  if (!entry || entry->type != flags_ui::FeatureEntry::FEATURE_VALUE)
++    return;
++
++  flags_ui::PrefServiceFlagsStorage storage(local);
++  const bool writable =
++      local->IsUserModifiablePreference(flags_ui::prefs::kAboutFlagsEntries);
++  // FEATURE_VALUE choices are Default, Enabled and Disabled, in that order.
++  const auto enabled = entry->NameForOption(1);
++  const auto disabled = entry->NameForOption(2);
++  if (writable && (request == "on" || request == "off")) {
++    about_flags::SetFeatureEntryEnabled(
++        &storage, request == "on" ? enabled : disabled, true);
++    storage.CommitPendingWrites();
++  }
++  const auto flags = storage.GetFlags();
++  const bool default_on =
++      omnibox::kOmniboxSiteSearch.default_state == base::FEATURE_ENABLED_BY_DEFAULT;
++  message.Set("siteSearchConfigured", flags.contains(enabled) ||
++                                         (default_on && !flags.contains(disabled)));
++  message.Set("siteSearchWritable", writable);
++}
++
 +// Share the Android TemplateUrlService validators and the desktop policy
 +// checks. IDs can disappear while a dialog is open (e.g. through sync).
 +bool PhoneEngineVisible(TemplateURLService* service, const TemplateURL* engine) {
@@ -6690,7 +6725,8 @@
 +      SendPhoneMessage(PhoneWidget(browser),
 +                       base::DictValue().Set("addressUnavailable", true));
 +    }
-+  } else if (action == "engines" || action == "setEngine" || action == "searchSelection" ||
++  } else if (action == "engines" || action == "setSiteSearchEnabled" ||
++             action == "setEngine" || action == "searchSelection" ||
 +             action == "saveEngine" || action == "removeEngine" ||
 +             action == "activateEngine" || action == "deactivateEngine") {
 +    auto* service = TemplateURLServiceFactory::GetForProfile(browser->GetProfile());
@@ -6732,6 +6768,10 @@
 +      editor = std::make_unique<KeywordEditorController>(browser->GetProfile());
 +    base::DictValue message;
 +    message.Set("siteSearchEnabled", site_search);
++    if (action == "engines" || action == "setSiteSearchEnabled") {
++      PhoneSiteSearchFlag(browser->GetProfile(),
++                          action == "setSiteSearchEnabled" ? value : "", message);
++    }
 +    if (action == "setEngine") {
 +      auto* engine = service->GetTemplateURLForGUID(value);
 +      if (PhoneEngineVisible(service, engine) && service->CanMakeDefault(engine)) {
@@ -6740,49 +6780,50 @@
 +      } else {
 +        message.Set("engineError", "无法设为默认搜索引擎");
 +      }
-+    } else if (action != "engines") {
++    } else if (action != "engines" && action != "setSiteSearchEnabled") {
 +      message.Set("engineError", editor ? UpdatePhoneEngine(service, *editor, action, value)
 +                                         : "无法更改此搜索引擎");
 +    }
 +    const auto* selected = service->GetDefaultSearchProvider();
 +    base::ListValue engines;
-+    auto append = [&](const TemplateURL::TemplateURLVector& list, bool recent) {
-+      for (const TemplateURL* engine : list) {
-+        const bool can_default = service->CanMakeDefault(engine);
-+        if ((engine != selected && !editor && !can_default) ||
-+            (engine != selected && editor && !PhoneEngineVisible(service, engine)))
-+          continue;
-+        base::DictValue row;
-+        row.Set("id", engine->sync_guid());
-+        row.Set("recent", recent);
-+        row.Set("keyword", base::UTF16ToUTF8(engine->keyword()));
-+        row.Set("site", engine->GenerateSearchURL(service->search_terms_data()).GetWithEmptyPath().spec());
-+        row.Set("google", engine->GetEngineType(service->search_terms_data()) == SEARCH_ENGINE_GOOGLE);
-+        row.Set("title", base::UTF16ToUTF8(engine->short_name()));
-+        if (editor) {
-+          const bool editable = PhoneEngineVisible(service, engine) && editor->CanEdit(engine);
-+          row.Set("custom", !engine->prepopulate_id());
-+          row.Set("active", service->ShowInDefaultList(engine) || service->ShowInActivesList(engine));
-+          row.Set("canDefault", can_default);
-+          row.Set("editable", editable);
-+          row.Set("removable", editable && editor->CanRemove(engine));
-+          row.Set("canActivate", editable && editor->CanActivate(engine));
-+          row.Set("canDeactivate", editable && editor->CanDeactivate(engine));
-+          row.Set("urlLocked", engine->prepopulate_id() != 0);
-+          row.Set("url", base::UTF16ToUTF8(engine->url_ref().DisplayURL(service->search_terms_data())));
-+        }
-+        engines.Append(std::move(row));
-+      }
-+    };
 +    auto provider = service->CreateSearchEngineSettingsDataProvider();
-+    if (editor) {
-+      auto lists = provider->GetCategorizedTemplateURLs();
-+      append(lists.active_site_shortcuts, false);
-+      append(lists.inactive_site_shortcuts, false);
-+    } else {
-+      auto lists = provider->GetPrepopulatedAndRecentlyVisitedTemplateURLs();
-+      append(lists.prepopulated_urls, false);
-+      append(lists.recently_visited_urls, true);
++    auto lists = provider->GetCategorizedTemplateURLs();
++    auto& engines_by_type = lists.active_site_shortcuts;
++    engines_by_type.insert(engines_by_type.end(), lists.inactive_site_shortcuts.begin(),
++                           lists.inactive_site_shortcuts.end());
++    if (!editor) {
++      // The phone picker includes all eligible discovered engines, including
++      // older shortcuts. Use last_visited for ordering only. Keep preset order.
++      std::ranges::stable_sort(engines_by_type, std::ranges::greater(),
++                               [](const TemplateURL* engine) {
++                                 return engine->prepopulate_id() ? base::Time::Max()
++                                                                 : engine->last_visited();
++                               });
++    }
++    for (const TemplateURL* engine : engines_by_type) {
++      const bool can_default = service->CanMakeDefault(engine);
++      if ((engine != selected && !editor && !can_default) ||
++          (engine != selected && editor && !PhoneEngineVisible(service, engine)))
++        continue;
++      base::DictValue row;
++      row.Set("id", engine->sync_guid());
++      row.Set("keyword", base::UTF16ToUTF8(engine->keyword()));
++      row.Set("site", engine->GenerateSearchURL(service->search_terms_data()).GetWithEmptyPath().spec());
++      row.Set("google", engine->GetEngineType(service->search_terms_data()) == SEARCH_ENGINE_GOOGLE);
++      row.Set("title", base::UTF16ToUTF8(engine->short_name()));
++      row.Set("custom", !engine->prepopulate_id());
++      if (editor) {
++        const bool editable = PhoneEngineVisible(service, engine) && editor->CanEdit(engine);
++        row.Set("active", service->ShowInDefaultList(engine) || service->ShowInActivesList(engine));
++        row.Set("canDefault", can_default);
++        row.Set("editable", editable);
++        row.Set("removable", editable && editor->CanRemove(engine));
++        row.Set("canActivate", editable && editor->CanActivate(engine));
++        row.Set("canDeactivate", editable && editor->CanDeactivate(engine));
++        row.Set("urlLocked", engine->prepopulate_id() != 0);
++        row.Set("url", base::UTF16ToUTF8(engine->url_ref().DisplayURL(service->search_terms_data())));
++      }
++      engines.Append(std::move(row));
 +    }
 +    message.Set("selectedEngineId", selected ? selected->sync_guid() : "");
 +    if (selected) {
@@ -7794,7 +7835,7 @@
  }
 
  // static
-@@ -128,12 +7577,68 @@
+@@ -128,12 +7618,68 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {

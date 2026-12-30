@@ -12,7 +12,7 @@ import { biometricAvailable, GoogleVerification, PhoneGpmVerification } from './
 import { cableAvailable } from './PhoneCable';
 import { restartForVault, validVaultRequest } from './PhoneVault';
 import { SyncIssue, passkeySyncSummary, syncIssue, syncMessageDue } from './PhoneSync';
-import { accessGroupKey, biometricDetail, SiteAccessGroup, SiteData, SiteZoom, desktopForHost, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, siteLabels, siteSummary } from './PhoneSecurityModel';
+import { accessGroupKey, biometricDetail, SiteAccessGroup, SiteData, SiteZoom, desktopForHost, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, regularSiteData, siteLabels, siteSummary } from './PhoneSecurityModel';
 import { picker } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
 import { pickPhoneUpload, uploadMediaTypes } from 'web_engine/src/main/ets/utils/PhoneUpload';
@@ -65,9 +65,10 @@ import lazy { HomeProvider, HomeSearchRequest, ImageSourceKind, PhoneVoiceSearch
 import lazy { ClearPreview, PhoneDeletion } from './PhoneDeletion';
 import lazy { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
-import { PhoneSiteSearch, SiteSearchEngine } from './PhoneSiteSearch';
-import { advancedSettings, basicSettings, toolbarActions, searchSettings, rememberSetting, SettingsGroup } from './PhoneSettingsSearch';
-import { PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
+import { PhoneSiteSearch, SiteSearchEngine as SearchEngine } from './PhoneSiteSearch';
+import { advancedSettings, basicSettings, DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE,
+  toolbarActions, searchSettings, rememberSetting, SettingsGroup } from './PhoneSettingsSearch';
+import { AboutPreference, KernelVersion, PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import lazy { PhoneHelp } from './PhoneHelp';
 import lazy { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
 import lazy { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
@@ -177,9 +178,6 @@ interface HubIntent {
   ids?: number[];
   group?: string;
   title?: string;
-}
-interface SearchEngine extends SiteSearchEngine {
-  recent?: boolean;
 }
 interface PhoneLanguage {
   id: string;
@@ -506,6 +504,8 @@ interface BrowserState extends PhoneSiteDetails {
   zoomPercent?: number;
   selectedEngineId?: string;
   siteSearchEnabled?: boolean;
+  siteSearchConfigured?: boolean;
+  siteSearchWritable?: boolean;
   engineError?: string;
   homeProvider?: HomeProvider;
   discoverRequest?: number;
@@ -572,6 +572,7 @@ PersistentStorage.persistProp('phonePrivateLock', false);
 PersistentStorage.persistProp('phoneGoogleBiometrics', true);
 PersistentStorage.persistProp('phoneShowZoom', false);
 PersistentStorage.persistProp('phoneRecentSettings', '[]');
+PersistentStorage.persistProp('phoneDeveloperEnabled', false);
 PersistentStorage.persistProp('phoneCustomHome', '');
 PersistentStorage.persistProp('phoneToolbarShortcutEnabled', false);
 PersistentStorage.persistProp('phoneToolbarShortcutAction', '分享此页');
@@ -802,6 +803,7 @@ struct PhoneBrowser {
   @State searchingSettings: boolean = false;
   @State settingsQuery: string = '';
   @StorageLink('phoneRecentSettings') recentSettings: string = '[]';
+  @StorageLink('phoneDeveloperEnabled') developerEnabled: boolean = false;
   @State preferences: SiteSetting[] = [];
   private googleVerification: PhoneGpmVerification = new PhoneGpmVerification();
   @StorageLink('phoneGoogleBiometrics') googleBiometrics: boolean = true;
@@ -979,6 +981,8 @@ struct PhoneBrowser {
   @State historyClearResult: number = 0;
   @State engines: SearchEngine[] = [];
   @State siteSearchEnabled: boolean = false;
+  @State siteSearchConfigured: boolean = false;
+  @State siteSearchWritable: boolean = false;
   @State engineResult: number = 0;
   @State engineError: string = '';
   @State siteSettings: SiteSetting[] = [];
@@ -1667,14 +1671,18 @@ struct PhoneBrowser {
       }
       if (state.siteRequest !== undefined) {
         if (state.siteRequest === this.siteRequest) {
-          this.siteData = state.siteData || [];
+          this.siteData = this.developerEnabled ? state.siteData || [] : regularSiteData(state.siteData || []);
           this.readingSites = false;
         }
         return;
       }
       if (state.siteSettings !== undefined) {
         if (state.siteOrigin !== undefined) {
-          if (this.siteSheet) { this.siteOrigin = state.siteOrigin; this.pageRules = state.siteSettings; }
+          if (this.siteSheet) {
+            this.siteOrigin = state.siteOrigin;
+            this.pageRules = this.developerEnabled ? state.siteSettings :
+              state.siteSettings.filter((item: SiteSetting) => item.key !== 'darkWeb');
+          }
         } else {
           this.siteSettings = state.siteSettings;
           if (state.siteZooms) { this.siteZooms = state.siteZooms; }
@@ -1692,10 +1700,12 @@ struct PhoneBrowser {
       }
       if (state.imageSearchFailed) { this.showNotice('无法使用此图片搜索'); return; }
       if (state.siteSearchEnabled !== undefined) { this.siteSearchEnabled = state.siteSearchEnabled; }
+      if (state.siteSearchConfigured !== undefined) { this.siteSearchConfigured = state.siteSearchConfigured; }
+      if (state.siteSearchWritable !== undefined) { this.siteSearchWritable = state.siteSearchWritable; }
       if (state.engineError !== undefined) {
         this.engineError = state.engineError;
         this.engineResult++;
-        if (this.engineError && this.currentSettingsPage() !== '管理搜索引擎和网站搜索') {
+        if (this.engineError && (this.currentSettingsPage() !== '搜索引擎' || !this.siteSearchEnabled)) {
           this.showNotice(this.engineError);
         }
       }
@@ -9991,7 +10001,14 @@ struct PhoneBrowser {
         this.account.passkeySync === 'off' ? '请先开启“密码和通行密钥”同步' : '当前无法保存到 Google 账号');
   }
 
+  private changeSiteSearch(on: boolean): void {
+    if (!this.developerEnabled || !this.siteSearchWritable || this.siteSearchConfigured === on) { return; }
+    this.send('setSiteSearchEnabled', on ? 'on' : 'off');
+  }
+
   private openPreference(name: string, match: string = ''): void {
+    // Settings URLs and restored search results also enter through here.
+    if (!this.developerEnabled && (name === DEVELOPER_OPTIONS || name === 'site/darkWeb')) { return; }
     if (name === '通行密钥' || name === '自动填充和密码') {
       this.readPasskeySettings();
     }
@@ -10015,7 +10032,7 @@ struct PhoneBrowser {
     if (name === '账号') { this.openAccount(); return; }
     if (name === '删除浏览数据') { this.advancedDeletion(6); return; }
     if (name === '通知') { this.openNotificationSettings(); return; }
-    if (name === '网站设置' || name === '外观') { this.send('siteSettings'); }
+    if (name === '网站设置' || name === DEVELOPER_OPTIONS) { this.send('siteSettings'); }
     if (name === '缩放') {
       this.siteZooms = [];
       this.send('siteSettings', JSON.stringify({rulesFor:'zoom'}));
@@ -10030,7 +10047,7 @@ struct PhoneBrowser {
       this.siteRules = [];
       this.send('siteSettings', JSON.stringify({rulesFor:this.rulesFor}));
     }
-    if (name === '搜索引擎' || name === '管理搜索引擎和网站搜索') { this.send('engines'); }
+    if (name === '搜索引擎' || name === DEVELOPER_OPTIONS) { this.send('engines'); }
     this.pushSetting(name, true, match);
   }
 
@@ -10050,7 +10067,8 @@ struct PhoneBrowser {
     const saved = this.privateMode ? '[]' : this.recentSettings;
     if (!this.settingsQuery.trim() && saved === '[]') { return []; }
     return searchSettings(this.settingsQuery, {
-      siteSearchEnabled: this.siteSearchEnabled,
+      developerEnabled: this.developerEnabled, siteSearchEnabled: this.siteSearchEnabled,
+      hasRecentEngines: !this.siteSearchEnabled && this.recentEngines().length > 0,
       largeScreen: this.largeScreen, showHome: this.showHome, signedIn: !!this.account.email,
       canSignout: !!this.account.canSignout, canEncrypt: !!this.account.canEncrypt, syncAll: this.account.full,
       syncTypes: this.orderedSyncTypes().map((item: SyncTypeRow) => syncNames.get(item.key) || item.key),
@@ -10192,6 +10210,10 @@ struct PhoneBrowser {
       .padding({left:32,right:24,top:12,bottom:12})
   }
 
+  private recentEngines(): SearchEngine[] {
+    return this.engines.filter((item: SearchEngine) => !!item.custom);
+  }
+
   @Builder
   engineChoices(items: () => SearchEngine[]) {
     PreferenceGroup() {
@@ -10214,7 +10236,7 @@ struct PhoneBrowser {
           .accessibilityGroup(true).focusable(true).accessibilityRole(AccessibilityRoleType.RADIO)
           .accessibilityText(item.title).accessibilityChecked(item.id === this.selectedEngineId)
           .onClick(() => { if (item.id !== this.selectedEngineId) { this.send('setEngine', item.id); } })
-      }, (item: SearchEngine) => item.id)
+      }, (item: SearchEngine) => item.id + (item.id === this.selectedEngineId ? ':default' : ''))
     }
   }
 
@@ -10653,7 +10675,16 @@ struct PhoneBrowser {
             isSelected: this.bottomToolbar,
             choose: () => { this.bottomToolbar = true; } })
         } else if (name === '外观') {
-          this.preferencesList(() => ['主题', 'site/darkWeb', '工具栏中的快捷方式'])
+          this.preferencesList(() => ['主题', '工具栏中的快捷方式'])
+        } else if (name === DEVELOPER_OPTIONS && this.developerEnabled) {
+          PreferenceGroup() {
+            this.siteCategory(['darkWeb'])
+            PreferenceSwitch({ label: SITE_SEARCH_TOGGLE, isOn: this.siteSearchConfigured,
+              available: this.siteSearchWritable,
+              detail: this.siteSearchConfigured === this.siteSearchEnabled ?
+                '允许添加自定义搜索引擎，并在地址栏使用快捷字词搜索网站' : '重启 Chromium 后生效',
+              change: (on: boolean) => this.changeSiteSearch(on) })
+          }
         } else if (name === '工具栏中的快捷方式') {
           Image($r('app.media.phone_toolbar_shortcut_header')).width('100%').constraintSize({maxWidth:360})
             .height(120).objectFit(ImageFit.Contain).accessibilityLevel('no')
@@ -10709,10 +10740,10 @@ struct PhoneBrowser {
           this.homeSettings()
         } else if (name === '关于 Chromium') {
           PreferenceGroup() {
-            PreferenceValue({ label: '应用版本', detail: VERSION_NAME })
-            PreferenceValue({ label: '内核版本', detail: 'Chromium 158.0.8116.0' })
-            PreferenceValue({ label: '操作系统', detail: deviceInfo.osFullName })
-            PreferenceRow({ label: '法律信息', summary: '开源许可和服务条款',
+            AboutPreference({ label: '应用版本', detail: VERSION_NAME })
+            KernelVersion({ label: '内核版本', detail: 'Chromium 158.0.8116.0', developerEnabled: $developerEnabled })
+            AboutPreference({ label: '操作系统', detail: deviceInfo.osFullName })
+            AboutPreference({ label: '法律信息', detail: '开源许可和服务条款',
               open: () => this.openPreference('法律信息') })
           }
         } else if (name === '法律信息') {
@@ -10932,27 +10963,17 @@ struct PhoneBrowser {
         }
       } else if (name === '网站设置' || name.startsWith('site/')) {
         this.sitePreferences(name.startsWith('site/') ? name.substring(5) : '')
-      } else if (name === '管理搜索引擎和网站搜索' && this.siteSearchEnabled) {
+      } else if (name === '搜索引擎' && this.siteSearchEnabled) {
         PhoneSiteSearch({ engines: this.engines, selected: this.selectedEngineId, bottom: this.bottomInset,
           result: this.engineResult, error: this.engineError, icons: this.icons,
           send: (action: string, value: string) => this.send(action, value) })
       } else if (name === '搜索引擎') {
         PhonePageScroll({ endInset: this.bottomInset }) {
           Column() {
-            this.engineChoices(() => this.engines.filter((item: SearchEngine) => this.siteSearchEnabled ?
-              item.id === this.selectedEngineId || (!item.custom && !!item.canDefault) : !item.recent))
-            if (this.siteSearchEnabled) {
-              PreferenceGroup() {
-                Row({ space: 16 }) {
-                  Text('管理搜索引擎和网站搜索').fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
-                  Image($r('app.media.phone_theme_chevron')).width(24).height(24)
-                    .fillColor(this.colors.subtle).accessibilityLevel('no')
-                }.width('100%').padding(16).backgroundColor(this.colors.module).borderRadius(4)
-                  .accessibilityGroup(true).focusable(true).onClick(() => this.openPreference('管理搜索引擎和网站搜索'))
-              }
-            } else if (this.engines.some((e: SearchEngine) => !!e.recent)) {
+            this.engineChoices(() => this.engines.filter((item: SearchEngine) => !item.custom))
+            if (this.recentEngines().length) {
               PreferenceHeading({ label: '最近用过的搜索引擎' })
-              this.engineChoices(() => this.engines.filter((item: SearchEngine) => !!item.recent))
+              this.engineChoices(() => this.recentEngines())
             }
           }.width('100%')
         }
@@ -10971,7 +10992,7 @@ struct PhoneBrowser {
             PreferenceHeading({ label: '基本' })
             this.preferencesList(() => this.largeScreen ? basicSettings.filter((name: string) => name !== '地址栏') : basicSettings, true)
             PreferenceHeading({ label: '高级' })
-            this.preferencesList(() => advancedSettings, true)
+            this.preferencesList(() => advancedSettings(this.developerEnabled), true)
           }.width('100%').padding({ bottom: 16 })
         }
       }

@@ -7,7 +7,8 @@ const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const moduleURL = source => 'data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source));
 const securityURL = moduleURL(read('../ets/PhoneSecurityModel.ets'));
 const security = await import(securityURL);
-const { searchSettings, rememberSetting, advancedSettings, basicSettings } = await import(moduleURL(
+const { searchSettings, rememberSetting, advancedSettings, basicSettings, SITE_SEARCH_TOGGLE,
+  DEVELOPER_OPTIONS } = await import(moduleURL(
   read('../ets/PhoneSettingsSearch.ets').replaceAll("'./PhoneSecurityModel'", JSON.stringify(securityURL))));
 const ui = read('../ets/PhoneBrowser.ets');
 const setting = key => ({ key, enabled: true, editable: true });
@@ -37,7 +38,7 @@ test('settings starts empty, handles missing results, and ranks exact, partial a
   assert.equal(matches('自动翻译')[0].title, '自动翻译以下语言');
   assert.deepEqual(matches('通知').filter(row => row.title === '通知').map(row => row.page),
     ['通知', 'site/notifications']);
-  for (const page of [...basicSettings, ...advancedSettings]) {
+  for (const page of [...basicSettings, ...advancedSettings(false)]) {
     assert.ok(matches(page).some(row => row.title === page && row.page === page), page);
   }
 });
@@ -66,7 +67,7 @@ test('child preferences are searchable by their label and description and open t
     assert.ok(matches(query).some(row => row.title === title && row.page === page), query);
   }
   for (const [key, label] of security.siteLabels) {
-    assert.ok(matches(label).some(row => row.page === 'site/' + key && row.title === label), key);
+    assert.ok(matches(label, { developerEnabled: true }).some(row => row.page === 'site/' + key && row.title === label), key);
   }
 });
 
@@ -120,7 +121,7 @@ test('each site and privacy group has stable, distinct destinations and the UI i
 
 function searchPage(width) {
   const methods = ['openSettingsSearch', 'closeSettingsSearch', 'openSettingsResult', 'selectSettingsCategory',
-    'openPreference', 'settingsListScroller', 'pushSetting', 'currentSettingsPage', 'navigateBack',
+    'changeSiteSearch', 'openPreference', 'settingsListScroller', 'pushSetting', 'currentSettingsPage', 'navigateBack',
     'consumeSettingsBack', 'isLanguagePicker', 'extraPage', 'advancedDeletion'].map(name => {
     const start = ui.indexOf('  private ' + name + '(');
     const end = ui.indexOf('\n  }', start);
@@ -129,8 +130,10 @@ function searchPage(width) {
   });
   const spring = {};
   class DeviceUserAuthAdapter { checkScreenLockAvailable(done) { done(true); } }
-  const Page = Function('splitSettings', 'settingsPageSpring', 'DeviceUserAuthAdapter', stripTypeScriptTypes('class Page {\n' +
-    methods.join('\n') + '\n}') + '\nreturn Page;')(w => w >= 840, spring, DeviceUserAuthAdapter);
+  const Page = Function('splitSettings', 'settingsPageSpring', 'DeviceUserAuthAdapter',
+    'DEVELOPER_OPTIONS', stripTypeScriptTypes('class Page {\n' +
+    methods.join('\n') + '\n}') + '\nreturn Page;')(w => w >= 840, spring, DeviceUserAuthAdapter,
+    DEVELOPER_OPTIONS);
   const stack = [];
   const messages = [];
   const animations = [];
@@ -411,20 +414,242 @@ test('only normal settings result clicks persist, with explicit deletion and cac
   }
 });
 
-test('automatic darkening lives in Appearance with the original exceptions page', () => {
-  const groups = searchSettings('自动调暗网站', state);
-  assert.deepEqual(groups.map(g => g.heading), ['外观']);
+test('only the experimental entries move, with Developer options immediately before About', () => {
+  assert.equal(DEVELOPER_OPTIONS, 'Developer options');
+  assert.deepEqual(advancedSettings(false), ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容', '关于 Chromium']);
+  assert.deepEqual(advancedSettings(true), [...advancedSettings(false).slice(0, -1), DEVELOPER_OPTIONS, '关于 Chromium']);
+  assert.equal(SITE_SEARCH_TOGGLE, '手动添加搜索引擎');
+  for (const developerEnabled of [true, false]) {
+    for (const name of ['主题', '工具栏中的快捷方式', '搜索引擎']) {
+      const group = searchSettings(name, {...state, developerEnabled}).find(g => g.items.some(r => r.page === name));
+      assert.equal(group.heading, name === '搜索引擎' ? '基本' : '外观');
+    }
+  }
+});
+
+test('locked developer options hide the page, descriptions, exceptions and stale recent results', () => {
+  const enabled = {...state, developerEnabled: true};
+  const saved = rememberSetting(rememberSetting('[]', 'site/darkWeb', '自动调暗网站'), DEVELOPER_OPTIONS, DEVELOPER_OPTIONS);
+  assert.deepEqual(searchSettings('', state, saved), []);
+  assert.equal(searchSettings('', enabled, saved)[0].items.length, 2);
+  assert.deepEqual(matches('developer'), []);
+  assert.equal(matches('developer', enabled)[0].page, DEVELOPER_OPTIONS);
+  for (const query of ['强制网页深色模式', '自动调暗网站', '强制深色模式', '随 Chromium 的深色主题开启',
+    '浅色网页转换为深色', '指定网站保留原有配色', '添加网站例外情况']) {
+    const sites = [{...setting('darkWeb'), canAdd: true}];
+    assert.ok(!matches(query, {sites}).some(item => item.page === 'site/darkWeb'));
+    assert.ok(matches(query, {sites, developerEnabled:true}).some(item => item.page === 'site/darkWeb'), query);
+  }
+  const groups = searchSettings('自动调暗网站', enabled);
+  assert.ok(matches('添加网站例外情况').some(item => item.page === '第三方 Cookie'));
+  assert.deepEqual(groups.map(g => g.heading), [DEVELOPER_OPTIONS]);
   assert.equal(groups[0].items[0].page, 'site/darkWeb');
-  assert.match(ui, /\['主题', 'site\/darkWeb', '工具栏中的快捷方式'\]/);
+  assert.equal(groups[0].items[0].title, '强制网页深色模式');
   assert.doesNotMatch(ui.slice(ui.indexOf('  sitePreferences(category:'), ui.indexOf('  preferenceDetail(name:')), /darkWeb/);
 });
 
-test('site search management follows the experiment, including recent settings', () => {
-  const name = '管理搜索引擎和网站搜索';
-  const saved = rememberSetting('[]', name, name);
-  const enabled = {...state, siteSearchEnabled: true};
-  for (const query of ['', name]) {
-    assert.deepEqual(searchSettings(query, state, saved), []);
-    assert.equal(searchSettings(query, enabled, saved)[0].items[0].page, name);
+test('the renamed dark mode keeps old recent results, the activation condition and site exceptions', () => {
+  const title = '强制网页深色模式';
+  const page = 'site/darkWeb';
+  const saved = JSON.stringify([page + '\n自动调暗网站', page + '\n' + title]);
+  const recent = searchSettings('', {...state, developerEnabled:true}, saved);
+  assert.deepEqual(recent[0].items.map(row => row.title), [title]);
+  assert.deepEqual(searchSettings('', state, saved), []);
+  assert.equal(matches('强制深色模式', {developerEnabled:true})[0].title, title);
+  assert.equal(security.siteSummary(setting('darkWeb')), '随 Chromium 的深色主题开启');
+  assert.equal(security.siteSummary({...setting('darkWeb'), enabled:false}), '已关闭');
+  assert.match(security.siteDescriptions.get('darkWeb').detail, /Chromium 使用深色主题时.*浅色网页转换为深色/);
+  for (const allowed of [true, false]) {
+    assert.equal(security.ruleValueLabel({category:'darkWeb', allowed}),
+      allowed ? '强制使用深色模式' : '保留网页原有配色');
   }
+});
+
+test('all About rows have native pressed feedback and long press copies only the local summary', async () => {
+  const about = ui.split("name === '关于 Chromium') {")[1].split("name === '法律信息') {")[0];
+  assert.deepEqual([...about.matchAll(/(AboutPreference|KernelVersion)\(\{ label: '([^']+)'/g)].map(m => m.slice(1)), [
+    ['AboutPreference','应用版本'], ['KernelVersion','内核版本'],
+    ['AboutPreference','操作系统'], ['AboutPreference','法律信息']
+  ]);
+  assert.match(about, /open: \(\) => this.openPreference\('法律信息'\)/);
+  const preferences = read('../ets/PhonePreference.ets');
+  const row = preferences.split('export struct AboutPreference {')[1].split('@Component')[0];
+  assert.match(row, /Button\(\{ type: ButtonType.Normal, stateEffect: true \}\)/);
+  assert.match(row, /\.priorityGesture\(LongPressGesture.*this\.copyDetail\(\)/);
+  assert.match(row, /\.onClick\(\(\) => this\.open\(\)\)/);
+  const copy = row.slice(row.indexOf('  private async copyDetail('), row.indexOf('  build()'));
+  const copied = [];
+  const pasteboard = {
+    MIMETYPE_TEXT_PLAIN: 'text/plain', ShareOption:{LOCALDEVICE:1},
+    createData: (mime, text) => ({mime, text, getProperty: () => ({}), setProperty(p) { this.scope = p.shareOption; }}),
+    getSystemPasteboard: () => ({setData: async data => copied.push([data.mime, data.text, data.scope])})
+  };
+  const notices = [];
+  const Row = Function('pasteboard', 'showPhoneNotice', stripTypeScriptTypes('class Row {\n' + copy + '\n}') +
+    '\nreturn Row;')(pasteboard, (_, text) => notices.push(text));
+  const aboutRow = Object.assign(new Row(), {label:'内核版本', detail:'Chromium 158', open:assert.fail,
+    getUIContext: () => ({getHostContext: () => ({})})});
+  await aboutRow.copyDetail();
+  pasteboard.getSystemPasteboard = () => ({setData: async () => { throw Error('unavailable'); }});
+  await aboutRow.copyDetail();
+  assert.deepEqual(copied, [['text/plain', 'Chromium 158', 1]]);
+  assert.deepEqual(notices, ['已复制', '未能复制内核版本']);
+});
+
+function aboutVersion(enabled, prompt) {
+  const view = read('../ets/PhonePreference.ets').split('export struct KernelVersion {')[1];
+  const behavior = view.slice(view.indexOf('  private remaining:'), view.indexOf('  build()'));
+  const Version = Function(stripTypeScriptTypes('class Version {\n' + behavior + '\n}') + '\nreturn Version;')();
+  const page = Object.assign(new Version(), {
+    developerEnabled: enabled, getUIContext: () => ({getPromptAction: () => prompt})
+  });
+  page.aboutToAppear();
+  return page;
+}
+
+test('only the kernel version unlocks Developer options after seven taps in one visit', async () => {
+  const shown = [], closed = [];
+  const prompt = {
+    openToast: async options => shown.push(options),
+    closeToast: id => closed.push(id)
+  };
+  const previous = aboutVersion(false, prompt);
+  previous.tapVersion();
+  previous.tapVersion();
+  const page = aboutVersion(previous.developerEnabled, prompt);
+  for (let i = 1; i <= 7; i++) {
+    page.tapVersion();
+    await Promise.resolve();
+    assert.equal(page.developerEnabled, i === 7);
+    assert.equal(shown.length, Math.max(0, i - 2));
+  }
+  page.tapVersion();
+  assert.deepEqual(shown.map(t => t.message), [
+    '4 more taps to enable Developer options.', '3 more taps to enable Developer options.',
+    '2 more taps to enable Developer options.', '1 more tap to enable Developer options.',
+    'Developer options are now enabled.'
+  ]);
+  assert.deepEqual(shown.map(t => t.duration), [2000, 2000, 2000, 2000, 3500]);
+  assert.deepEqual(closed, [1, 2, 3, 4]);
+  aboutVersion(page.developerEnabled, prompt).tapVersion();
+  assert.equal(shown.at(-1).message, 'Developer options are already enabled.');
+  assert.match(ui, /PersistentStorage.persistProp\('phoneDeveloperEnabled', false\)/);
+  assert.match(ui, /@StorageLink\('phoneDeveloperEnabled'\) developerEnabled/);
+  assert.match(ui, /KernelVersion\(\{ label: '内核版本', detail: 'Chromium [^']+', developerEnabled: \$developerEnabled/);
+  assert.equal(ui.match(/KernelVersion\(\{/g).length, 1);
+  assert.match(read('../ets/PhonePreference.ets'), /AboutPreference\(\{ label: this.label, detail: this.detail, open: \(\) => this.tapVersion\(\)/);
+});
+
+test('late countdown toast IDs cannot replace the enabled toast on rapid taps', async () => {
+  const pending = [], closed = [];
+  const page = aboutVersion(false, {
+    openToast: () => new Promise(resolve => pending.push(resolve)),
+    closeToast: id => closed.push(id)
+  });
+  for (let i = 0; i < 7; i++) { page.tapVersion(); }
+  assert.equal(page.developerEnabled, true);
+  for (const i of [4, 2, 1, 3, 0]) { pending[i](i); }
+  await Promise.resolve();
+  assert.equal(page.toastId, 4);
+  assert.deepEqual(closed, [2, 1, 3, 0]);
+});
+
+test('hiding experimental exceptions preserves the stored rules and nonexperimental site data', () => {
+  const dark = {category:'darkWeb'}, popups = {category:'popups'};
+  const host = {host:'example.test', cookies:0, bytes:0, rules:[dark]};
+  const sites = [host, {...host, rules:[dark, popups]}, {...host, zoom:120},
+    {...host, bytes:1024}, {...host, cookies:1}, {...host, rules:[popups]}];
+  const visible = security.regularSiteData(sites);
+  assert.deepEqual(visible.map(s => s.rules), [[popups], [], [], [], [popups]]);
+  assert.equal(visible[1].zoom, 120);
+  assert.equal(visible[2].bytes, 1024);
+  assert.equal(visible[3].cookies, 1);
+  assert.deepEqual(sites[1].rules, [dark, popups]);
+});
+
+test('site search results open the main engine page and respect available sections', () => {
+  const oldPage = '管理搜索引擎和网站搜索';
+  const oldRecent = rememberSetting('[]', oldPage, oldPage);
+  const saved = rememberSetting(oldRecent, '搜索引擎', '网站搜索');
+  for (const developerEnabled of [false, true]) {
+    const enabled = {...state, siteSearchEnabled:true, developerEnabled};
+    assert.deepEqual(searchSettings('', enabled, oldRecent), []);
+    assert.deepEqual(searchSettings(oldPage, enabled), []);
+    for (const query of ['', '网站搜索', '添加网站', '未使用的快捷字词']) {
+      const results = on => searchSettings(query, {...enabled, siteSearchEnabled:on}, saved)
+        .flatMap(group => group.items).filter(item => item.page === '搜索引擎');
+      assert.deepEqual(results(false), []);
+      assert.deepEqual(results(true), [{title:'网站搜索', summary:'', page:'搜索引擎'}]);
+    }
+  }
+  const plain = {...state, hasRecentEngines:true, siteSearchEnabled:false};
+  assert.equal(searchSettings('最近用过的搜索引擎', plain)[0].items[0].page, '搜索引擎');
+  for (const query of ['网站搜索', '添加网站', '未使用的快捷字词']) {
+    assert.ok(!searchSettings(query, plain).flatMap(g => g.items).some(item => item.page === '搜索引擎'));
+  }
+  assert.ok(!ui.includes(oldPage));
+  assert.match(ui, /name === '搜索引擎' && this\.siteSearchEnabled\) \{\s*PhoneSiteSearch\(\{ engines: this\.engines,/);
+  assert.match(ui, /name === '搜索引擎'\) \{\s*PhonePageScroll[^]*?最近用过的搜索引擎/);
+});
+
+test('developer options only configure site search and the search engine page reads engines directly', () => {
+  const developer = ui.slice(ui.indexOf('} else if (name === DEVELOPER_OPTIONS &&'), ui.indexOf("} else if (name === '工具栏中的快捷方式')"));
+  assert.match(developer, /PreferenceSwitch\(\{ label: SITE_SEARCH_TOGGLE/);
+  assert.doesNotMatch(developer, /openPreference|PhoneSiteSearch|PreferenceRow/);
+  for (const width of [390, 900]) {
+    const {page, stack, messages} = searchPage(width);
+    for (const name of [DEVELOPER_OPTIONS, 'site/darkWeb']) { page.openPreference(name); }
+    assert.deepEqual(stack, []);
+    assert.deepEqual(messages, []);
+    page.developerEnabled = true;
+    page.openPreference(DEVELOPER_OPTIONS);
+    page.openPreference('site/darkWeb');
+    assert.deepEqual(stack, [DEVELOPER_OPTIONS, 'site/darkWeb']);
+    assert.deepEqual(messages, [['siteSettings'], ['engines'], ['siteSettings', '{"rulesFor":"darkWeb"}']]);
+    page.navigateBack();
+    assert.equal(stack.at(-1), DEVELOPER_OPTIONS);
+    for (const siteSearchEnabled of [false, true]) {
+      const settings = searchPage(width);
+      Object.assign(settings.page, {siteSearchEnabled, siteSearchConfigured:!siteSearchEnabled});
+      settings.page.openPreference('搜索引擎');
+      assert.deepEqual(settings.stack, ['搜索引擎']);
+      assert.deepEqual(settings.messages, [['engines']]);
+    }
+  }
+});
+
+test('only unlocked settings can find the manual search switch, regardless of the running flag', () => {
+  const saved = rememberSetting('[]', DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE);
+  for (const siteSearchEnabled of [false, true]) {
+    for (const query of ['', SITE_SEARCH_TOGGLE]) {
+      assert.deepEqual(searchSettings(query, {...state, siteSearchEnabled}, saved), []);
+      const results = searchSettings(query, {...state, siteSearchEnabled, developerEnabled: true}, saved);
+      assert.deepEqual(results[0].items, [{title:SITE_SEARCH_TOGGLE, page:DEVELOPER_OPTIONS, summary:''}]);
+    }
+  }
+});
+
+test('changing the site search flag leaves the running mode in place until restart', () => {
+  const {page, messages} = searchPage(390);
+  Object.assign(page, {siteSearchEnabled:false, siteSearchConfigured:false, siteSearchWritable:true});
+  page.changeSiteSearch(true);
+  page.developerEnabled = true;
+  page.siteSearchWritable = false;
+  page.changeSiteSearch(true);
+  page.siteSearchWritable = true;
+  page.changeSiteSearch(false);
+  assert.deepEqual(messages, []);
+  page.changeSiteSearch(true);
+  assert.deepEqual(messages, [['setSiteSearchEnabled','on']]);
+  assert.equal(page.siteSearchConfigured, false);
+  page.siteSearchConfigured = true;
+  assert.equal(page.siteSearchEnabled, false);
+  page.siteSearchEnabled = true;
+  page.changeSiteSearch(false);
+  assert.deepEqual(messages.at(-1), ['setSiteSearchEnabled','off']);
+  page.siteSearchConfigured = false;
+  assert.equal(page.siteSearchEnabled, true);
+  page.changeSiteSearch(true);
+  assert.deepEqual(messages.at(-1), ['setSiteSearchEnabled','on']);
+  assert.equal(page.siteSearchEnabled, true);
 });

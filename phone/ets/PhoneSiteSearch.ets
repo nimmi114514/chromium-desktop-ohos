@@ -28,16 +28,20 @@ interface EngineDraft {
   url: string;
 }
 
-// SiteSearchSettings uses separate lists for default-capable prepopulated
-// engines (plus the current default), active sites and inactive shortcuts.
+// A custom default stays in Website search so selecting a radio does not
+// move its row into the prepopulated list.
 const STANDARD = 0;
 const ACTIVE = 1;
 const INACTIVE = 2;
 const MAX_ROWS = 5;
 
 function category(item: SiteSearchEngine, selected: string): number {
-  if (!item.custom || item.id === selected) { return STANDARD; }
-  return item.active ? ACTIVE : INACTIVE;
+  if (!item.custom) { return STANDARD; }
+  return item.active || item.id === selected ? ACTIVE : INACTIVE;
+}
+
+function selectable(item: SiteSearchEngine, selected: string): boolean {
+  return item.id === selected || (!!item.canDefault && category(item, selected) !== INACTIVE);
 }
 
 function allowedActions(item: SiteSearchEngine, selected: string): string[] {
@@ -235,6 +239,15 @@ export struct PhoneSiteSearch {
     return this.engines.filter((item: SiteSearchEngine) => category(item, this.selected) === section);
   }
 
+  private visibleSites(): SiteSearchEngine[] {
+    const sites = this.rows(ACTIVE);
+    if (this.sitesExpanded || sites.length <= MAX_ROWS) { return sites; }
+    const visible = sites.slice(0, MAX_ROWS);
+    const index = sites.findIndex((item: SiteSearchEngine) => item.id === this.selected);
+    if (index >= MAX_ROWS) { visible[MAX_ROWS - 1] = sites[index]; }
+    return visible;
+  }
+
   private command(action: string, value: string, reply?: EngineReply): void {
     this.busy = true;
     this.reply = reply;
@@ -264,18 +277,37 @@ export struct PhoneSiteSearch {
   }
 
   @Builder
+  engineLabel(item: SiteSearchEngine) {
+    if (item.google) {
+      Image($r('app.media.phone_google_g')).width(24).height(24).accessibilityLevel('no')
+    } else {
+      PhoneSiteIcon({ url: item.site || '', diameter: 24, icons: this.icons,
+        fetch: (url: string) => this.send('favicon', url) })
+    }
+    Column({ space: 2 }) {
+      Text(item.title).width('100%').fontSize(16).fontColor(this.colors.ink)
+      Text(item.keyword || '').width('100%').fontSize(14).fontColor(this.colors.subtle)
+    }.layoutWeight(1)
+  }
+
+  @Builder
   row(item: SiteSearchEngine) {
-    Row({ space: 16 }) {
-      if (item.google) {
-        Image($r('app.media.phone_google_g')).width(24).height(24).accessibilityLevel('no')
+    Row({ space: 8 }) {
+      if (selectable(item, this.selected)) {
+        Row({ space: 16 }) {
+          this.engineLabel(item)
+          Radio({ value: item.id, group: 'engine' }).checked(item.id === this.selected)
+            .radioStyle({ checkedBackgroundColor: this.colors.accent })
+            .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
+        }.layoutWeight(1).constraintSize({ minHeight: 48 }).enabled(!this.busy)
+          .accessibilityGroup(true).focusable(true).accessibilityRole(AccessibilityRoleType.RADIO)
+          .accessibilityText(item.title).accessibilityChecked(item.id === this.selected)
+          .onClick(() => {
+            if (!this.busy && item.canDefault && item.id !== this.selected) { this.command('setEngine', item.id); }
+          })
       } else {
-        PhoneSiteIcon({ url: item.site || '', diameter: 24, icons: this.icons,
-          fetch: (url: string) => this.send('favicon', url) })
+        Row({ space: 16 }) { this.engineLabel(item) }.layoutWeight(1)
       }
-      Column({ space: 2 }) {
-        Text(item.title).width('100%').fontSize(16).fontColor(this.colors.ink)
-        Text(item.keyword || '').width('100%').fontSize(14).fontColor(this.colors.subtle)
-      }.layoutWeight(1)
       if (allowedActions(item, this.selected).length) {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.phone_more')).width(24).height(24).fillColor(this.colors.ink)
@@ -314,7 +346,7 @@ export struct PhoneSiteSearch {
         PreferenceGroup() { this.list(() => this.rows(STANDARD)) }
         PreferenceHeading({ label: '网站搜索' })
         PreferenceGroup() {
-          this.list(() => this.rows(ACTIVE).slice(0, MAX_ROWS))
+          this.list(() => this.visibleSites())
           Row({ space: 16 }) {
             Image($r('app.media.phone_add')).width(24).height(24).fillColor(this.colors.accent)
             Text('添加网站').fontSize(16).fontColor(this.colors.accent)
@@ -323,7 +355,6 @@ export struct PhoneSiteSearch {
             .enabled(!this.busy).onClick(() => this.edit({ id: '', title: '' }, false))
           if (this.rows(ACTIVE).length > MAX_ROWS) {
             this.more(true, () => this.sitesExpanded)
-            if (this.sitesExpanded) { this.list(() => this.rows(ACTIVE).slice(MAX_ROWS)) }
           }
         }
         if (this.rows(INACTIVE).length) {

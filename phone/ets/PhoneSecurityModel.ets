@@ -141,7 +141,7 @@ export const siteLabels = new Map<string, string>([
   ['nfc', 'NFC 设备'], ['serial', '串行端口'], ['hid', 'HID 设备'], ['files', '文件修改'],
   ['bluetooth', '蓝牙设备'], ['scanning', '蓝牙扫描'], ['vr', '虚拟现实'], ['ar', '增强现实'],
   ['hands', '手部追踪'], ['windows', '窗口管理'], ['siteData', '设备上的网站数据'],
-  ['desktop', '桌面版网站'], ['darkWeb', '自动调暗网站'], ['optimizer', 'JavaScript 优化和安全性'],
+  ['desktop', '桌面版网站'], ['darkWeb', '强制网页深色模式'], ['optimizer', 'JavaScript 优化和安全性'],
   ['protectedMedia', '受保护的内容']
 ]);
 
@@ -205,7 +205,7 @@ export function siteExceptionSummary(item: SiteSetting): string {
     case 'optimizer': return block ? '禁止网站使用 V8 优化工具。' : '允许网站使用 V8 优化工具。';
     case 'backgroundSync': return '允许特定网站进行后台同步。';
     case 'automaticDownloads': return '允许网站自动下载多个文件。';
-    case 'darkWeb': return '不对特定网站应用深色主题';
+    case 'darkWeb': return '让指定网站保留原有配色';
     default: return '';
   }
 }
@@ -216,7 +216,7 @@ export function hasSystemPermissions(key: string): boolean {
 
 export function siteSummary(item: SiteSetting): string {
   if (item.key === 'desktop') { return item.enabled ? '请求获取桌面版视图' : '请求使用移动视图'; }
-  if (item.key === 'darkWeb') { return item.enabled ? '使用深色主题时调暗网站' : '关闭'; }
+  if (item.key === 'darkWeb') { return item.enabled ? '随 Chromium 的深色主题开启' : '已关闭'; }
   if (item.key === 'siteData') { return item.enabled ? '允许网站在您的设备上保存数据' : '不允许网站在您的设备上保存数据'; }
   if (item.key === 'optimizer') { return item.enabled ? '已开启' : '已关闭'; }
   if (item.key === 'protectedMedia') { return item.enabled ? '网站可以播放受保护内容' : '不允许网站播放受保护内容'; }
@@ -231,6 +231,21 @@ export interface SiteData {
   cookies: number;
   zoom?: number;
   rules: SiteRule[];
+}
+
+// Hide experimental exceptions in the ordinary site list without changing
+// Chromium's stored rules or removing sites with other data.
+export function regularSiteData(sites: SiteData[]): SiteData[] {
+  const visible: SiteData[] = [];
+  for (const site of sites) {
+    const rules = site.rules.filter((rule: SiteRule) => rule.category !== 'darkWeb');
+    if (rules.length === site.rules.length) {
+      visible.push(site);
+    } else if (rules.length || site.cookies || site.bytes || site.zoom) {
+      visible.push({ host: site.host, bytes: site.bytes, cookies: site.cookies, zoom: site.zoom, rules: rules });
+    }
+  }
+  return visible;
 }
 
 export function siteUsage(site: SiteData): string {
@@ -327,7 +342,8 @@ export const siteDescriptions = new Map<string, SiteOptions>([
     detail:'您访问的网站可以保存与您正在进行的浏览活动有关的信息，以便网站能按预期运行，例如，以便保持您在网站上的登录状态或者保存您的购物车内的商品。网站通常会将这类信息暂时保存在您的设备上。'}],
   ['desktop', {allow:'请求获取桌面版视图', block:'请求使用移动视图',
     detail:'您可以查看桌面版网站'}],
-  ['darkWeb', {allow:'当 Chromium 使用深色主题时，尽可能对网站应用深色主题', block:'不对网站应用深色主题'}],
+  ['darkWeb', {allow:'强制使用深色模式', block:'保留网页原有配色',
+    detail:'当 Chromium 使用深色主题时，会尝试将浅色网页转换为深色。部分网页的颜色可能显示异常。'}],
   ['backgroundSync', {allow:'最近关闭的网站可以完成数据收发操作', block:'不允许已关闭的网站完成数据收发操作',
     detail:'当您离开网站后，网站可保持同步以完成各项任务（例如上传照片或发送聊天消息）'}],
   ['automaticDownloads', {allow:'网站可以请求自动下载多个文件', block:'不允许网站自动下载多个文件',
@@ -342,6 +358,7 @@ export function siteChoice(key: string, allow: boolean): string {
 }
 
 export function ruleValueLabel(rule: SiteRule): string {
+  if (rule.category === 'darkWeb') { return siteChoice(rule.category, rule.allowed); }
   if (rule.category === 'desktop') { return rule.allowed ? '桌面版视图' : '移动版视图'; }
   if (rule.value === 3) { return '先询问'; }
   if (rule.value === 4) { return '退出时清除'; }
