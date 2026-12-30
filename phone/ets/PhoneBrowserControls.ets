@@ -1,7 +1,6 @@
 // Chromium 158 cc/input/browser_controls_offset_manager.cc (ScrollBySnap,
 // SetupSnapAnimation and ScrollEnd). Distances are in screen vp, independent
-// of page zoom. Keep Android's 200 ms velocity window even though the visual
-// transition uses the longer ArkUI settings spring.
+// of page zoom. Both the trigger threshold and duration use the same velocity.
 interface ScrollSample {
   time: number;
   delta: number;
@@ -18,6 +17,7 @@ export class PhoneBrowserControls {
   private y: number = 0;
   hidden: boolean = false;
   animating: boolean = false;
+  durationMs: number = 200;
 
   begin(top: number, bottom: number): void {
     // ScrollBegin skips ResetBaseline while a snap is in progress.
@@ -83,7 +83,7 @@ export class PhoneBrowserControls {
 
   private snap(hide: boolean, y: number, delta: number, minimumGap: boolean): boolean {
     if (this.animating || this.hidden === hide || !(this.top || this.bottom)) { return false; }
-    const slow = Math.min(1, (this.top || this.bottom) / (200 * Math.abs(this.velocity())));
+    const slow = this.slowness();
     const threshold = 6 + 24 * slow;
     if (hide) {
       const gap = minimumGap ? 1.5 : 1.5 + 1.5 * slow;
@@ -95,8 +95,20 @@ export class PhoneBrowserControls {
       return false;
     }
     this.hidden = hide;
+    this.durationMs = this.snapDuration(slow);
     this.animating = true;
     return true;
+  }
+
+  private slowness(): number {
+    const speed = Math.abs(this.velocity());
+    return speed ? Math.min(1, (this.top || this.bottom) / (200 * speed)) : 1;
+  }
+
+  private snapDuration(slow: number): number {
+    // gfx::Tween::IntValueBetween uses 126 buckets with exact boundaries
+    // assigned to the lower bucket (nextafter towards zero).
+    return 75 + Math.max(0, Math.ceil(Math.fround(slow) * 126) - 1);
   }
 
   // A fling can reach the top while the hide animation is running.
@@ -104,6 +116,7 @@ export class PhoneBrowserControls {
     this.animating = false;
     if (!this.hidden || this.y > this.top / 2) { return false; }
     this.hidden = false;
+    this.durationMs = this.snapDuration(this.slowness());
     this.animating = true;
     return true;
   }

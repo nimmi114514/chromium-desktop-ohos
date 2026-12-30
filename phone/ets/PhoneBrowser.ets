@@ -40,7 +40,7 @@ import { PhoneGroupDialogs, COLOR_NAMES, groupColorHex, suggestedGroupColor } fr
 import { PhoneTileMenu, PhoneGroupPicker } from './PhoneTileMenu';
 import { PhoneTab, PhoneTabStrip } from './PhoneTabStrip';
 import { display, ExpandedMenuOptions, SelectionMenu, window } from '@kit.ArkUI';
-import { PhoneForegroundTab, PhonePageScroll, PhoneHomeCard, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring, settingsSearchTransition } from './PhoneMotion';
+import { PhoneForegroundTab, PhonePageScroll, PhoneHomeCard, PhoneEdgeStretch, PhoneMotionFrame, PhoneMessageBanner, PhonePaneMotion, PhoneSheetPages, PhoneSwipeDismiss, barTransition, fadeSurface, menuTransition, popupTransition, resistedDrag, settingsPageSpring, settingsSearchTransition, toolbarSpring } from './PhoneMotion';
 import { image } from '@kit.ImageKit';
 import { systemShare } from '@kit.ShareKit';
 import defaultAppMgr from '@ohos.bundle.defaultAppManager';
@@ -2852,7 +2852,7 @@ struct PhoneBrowser {
     if (!this.controls.hidden) { return; }
     this.controls.hidden = false;
     this.controls.animating = true;
-    this.animateControls();
+    this.animateControls(200);
   }
 
   private controlsLockChanged(): void {
@@ -2895,10 +2895,10 @@ struct PhoneBrowser {
     if (!this.controls.animating) { this.syncToolbarInset(); }
   }
 
-  private animateControls(): void {
+  private animateControls(duration: number = this.controls.durationMs): void {
     const run = ++this.controlsRun;
     const target = this.controls.hidden ? 0 : 56;
-    this.getUIContext().animateTo({ curve: settingsPageSpring, onFinish: () => {
+    this.getUIContext().animateTo({ curve: toolbarSpring, duration: duration, onFinish: () => {
       if (this.controlsRun !== run) { return; }
       this.applyControlsFrame(target);
     } }, () => { this.controlsTarget = target; });
@@ -11065,6 +11065,7 @@ struct PhoneBrowser {
         })
       } else if (scene) {
         PhoneLibrary({
+          sideInset: tabId >= 0 && scene === 'bookmarks' ? nativePageInset(this.windowWidth, false) : 0,
           isFront:() => this.sceneInFront(scene, tabId), systemBack:() => this.onBackPress(),
           takeBookmarkToEdit: (): LibraryRow | undefined => {
             if (tabId >= 0) { return undefined; }
@@ -11087,7 +11088,7 @@ struct PhoneBrowser {
       Column() {
         this.secondaryContent(scene, tab.id)
       }.width('100%').layoutWeight(1)
-        .padding({left:nativePageInset(this.windowWidth, scene === '最近打开的标签页'),
+        .padding(scene === 'bookmarks' ? 0 : {left:nativePageInset(this.windowWidth, scene === '最近打开的标签页'),
           right:nativePageInset(this.windowWidth, scene === '最近打开的标签页')})
         .backgroundColor(scene === 'downloads' || scene === 'privateHistory' ? this.colors.page : this.secondarySurface(scene))
     }.id('phoneNativePage' + tab.id).width('100%').height('100%')

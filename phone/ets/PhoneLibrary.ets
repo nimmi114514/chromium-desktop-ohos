@@ -74,6 +74,7 @@ interface LibraryScene {
 @Component
 export struct PhoneLibrary {
   @Prop inTab: boolean = false;
+  @Prop sideInset: number = 0;
   icons: SiteIcons = new SiteIcons();
   @Prop page: string;
   @Prop canSaveReading: boolean = false;
@@ -101,7 +102,7 @@ export struct PhoneLibrary {
   @Builder
   scene(name: string, data: LibraryScene) {
     PhoneLibraryPage({ scene:data, name:name, page:this.page, inTab:this.inTab, icons:this.icons, canSaveReading:this.canSaveReading,
-      topInset:this.topInset, bottomInset:this.bottomInset, reply:this.reply, backEvent:this.backEvent,
+      sideInset:this.sideInset, topInset:this.topInset, bottomInset:this.bottomInset, reply:this.reply, backEvent:this.backEvent,
       changeEvent:this.changeEvent + this.revision, order:$order, command:this.command, onOpen:this.onOpen,
       active:() => this.isFront() && ((this.paths.getAllPathName() || []).slice(-1)[0] || 'root') === name,
       push:(next: LibraryScene) => this.paths.pushPathByName(next.kind + '-' + nextLibraryRequest(), next),
@@ -128,6 +129,7 @@ export struct PhoneLibrary {
 struct PhoneLibraryPage {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop inTab: boolean = false;
+  @Prop sideInset: number = 0;
   private listScroller: Scroller = new Scroller();
   scene: LibraryScene = {kind:'list'};
   name: string = 'root';
@@ -420,7 +422,8 @@ struct PhoneLibraryPage {
     Column() {
       if (this.editor === 'bookmark' || this.editor === 'pickFolder') { this.bookmarkEditor() }
       else { this.libraryPage() }
-    }.width('100%').height('100%').padding({top:this.topInset})
+    // The navigation transition must cover both gutters as well as the list.
+    }.width('100%').height('100%').padding({top:this.topInset, left:this.sideInset, right:this.sideInset})
       .backgroundColor(this.page === 'bookmarks' ? this.colors.bookmarkSurface : this.colors.toolbar)
   }
 

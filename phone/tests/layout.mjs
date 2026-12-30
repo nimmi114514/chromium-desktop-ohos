@@ -71,6 +71,24 @@ test('native pages keep Android list widths and remain usable in split screen', 
   }
 });
 
+test('bookmark navigation spans the tab and applies the gutter once inside each page', () => {
+  const browser = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
+  const library = readFileSync(new URL('../ets/PhoneLibrary.ets', import.meta.url), 'utf8');
+  const tab = browser.slice(browser.indexOf('  nativePage(tab:'), browser.indexOf('  paintPlayer('));
+  const outer = tab.match(/\.padding\(([\s\S]*?)\)\s*\.backgroundColor/)[1];
+  const inner = browser.match(/PhoneLibrary\(\{\s*sideInset: (.+),/)[1];
+  const insets = new Function('scene', 'tabId', 'nativePageInset', `return [${outer}, ${inner}]`);
+  assert.match(library, /PhoneLibraryPage\(\{[^}]*sideInset:\s*this.sideInset/);
+  assert.match(library, /\.padding\(\{top:this.topInset, left:this.sideInset, right:this.sideInset\}\)/);
+  for (const windowWidth of [360, 599, 600, 710, 1024]) {
+    const sides = layout.nativePageInset(windowWidth, false);
+    const measure = (scene, id) => insets.call({windowWidth}, scene, id, layout.nativePageInset);
+    assert.deepEqual(measure('bookmarks', 7), [0, sides]);
+    assert.deepEqual(measure('bookmarks', -1), [0, 0]);
+    assert.deepEqual(measure('history', 7), [{left:sides, right:sides}, 0]);
+  }
+});
+
 test('native tab allowlist keeps private history separate and excludes modal destinations', () => {
   for (const [url, normal, incognito] of [
     ['chrome://history/', 'history', 'privateHistory'],

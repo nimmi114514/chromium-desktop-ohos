@@ -196,26 +196,49 @@ int main() {
         match = re.search(r'export const settingsPageSpring = curves.interpolatingSpring\(([^)]+)\)', motion)
         velocity, mass, stiffness, damping = map(float, match[1].split(','))
         patch = (root / 'native/phone-ui.patch').read_text()
-        line = next(s[1:] for s in patch.splitlines()
-                    if s.startswith('+    const double remaining = ') and 'std::exp' in s)
+        added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+'))
+        start = added.index('const double progress = monotonic_time >= stop_time_')
+        tick = added[start:added.index('\n  }', start)]
         code = f"""
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+namespace gfx {{
+struct Tween {{
+    static float FloatValueBetween(double progress, float from, float to) {{
+        return from + progress * (to - from);
+    }}
+}};
+}}
+float sample(double elapsed, double duration_, bool hide) {{
+    double start_time_ = 10, stop_time_ = start_time_ + duration_;
+    double monotonic_time = start_time_ + elapsed;
+    float start_value_ = hide, stop_value_ = !hide, value = -1;
+    auto FinalValue = [=] {{ return stop_value_; }};
+    {tick}
+    return value;
+}}
 int main() {{
-    double v = {velocity}, x = 0, prev = 1;
+    double v = {velocity}, x = 0;
     const double dt = 0.000001;
-    for (int i = 0; i <= 600000; ++i) {{
+    for (int i = 0; i < 500000; ++i) {{
         if (i % 1000 == 0) {{
-            double t = i * dt;
-            {line}
-            assert(std::abs(1 - remaining - x) < 0.00001);
-            assert(remaining <= prev && remaining >= 0);
-            prev = remaining;
+            for (double duration : {{75., 89., 137., 200.}}) {{
+                double elapsed = duration * i / 500000;
+                assert(std::abs(sample(elapsed, duration, false) - x) < 0.00001);
+                assert(std::abs(sample(elapsed, duration, true) - (1 - x)) < 0.00001);
+            }}
         }}
         v += ({stiffness} * (1 - x) - {damping} * v) / {mass} * dt;
         x += v * dt;
     }}
-    assert(prev < 0.001);
+    for (double duration : {{75., 89., 137., 200.}}) {{
+        for (bool hide : {{false, true}}) {{
+            assert(sample(duration - 1, duration, hide) != !hide);
+            assert(sample(duration, duration, hide) == !hide);
+            assert(sample(duration + 16, duration, hide) == !hide);
+        }}
+    }}
 }}
 """
         with tempfile.TemporaryDirectory() as tmp:

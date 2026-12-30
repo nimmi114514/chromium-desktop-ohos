@@ -22,9 +22,40 @@ test('slow gesture uses the full 30 vp threshold, fast gestures need less travel
   assert.equal(c.update(215, 800, 14, 160, false), false);
   assert.equal(c.update(229, 800, 1, 200, false), true);
   assert.equal(c.hidden, true);
+  assert.equal(c.durationMs, 200);
   const f = gesture();
   assert.equal(f.update(200, 800, 5, 0, false), false);
   assert.equal(f.update(205, 800, 5, 4, false), true);
+  assert.equal(f.durationMs, 89);
+});
+
+test('a fast reversal uses its own snap duration for top and bottom controls', () => {
+  for (const [top, bottom] of [[56, 0], [0, 56], [56, 76]]) {
+    const c = gesture(top, bottom);
+    c.update(500, 2000, 60, 0, false);
+    assert.ok(c.update(560, 2000, 60, 12, false));
+    assert.equal(c.durationMs, 78);
+    c.end(620, 2000);
+    c.finish();
+    c.begin(top, bottom);
+    c.update(620, 2000, -28, 90, false);
+    assert.ok(c.update(592, 2000, -28, 110, false));
+    assert.equal(c.durationMs, 87);
+    assert.equal(c.hidden, false);
+  }
+});
+
+test('ArkWeb samples the settings spring within the snap interval and lands exactly', () => {
+  const curve = source('PhoneMotion').match(/export const toolbarSpring = curves.customCurve\(([\s\S]*?\n})\);/);
+  const sample = runInNewContext(stripTypeScriptTypes('(' + curve[1] + ')'));
+  assert.equal(sample(0), 0);
+  assert.equal(sample(1), 1);
+  let v = 0, x = 0;
+  for (let i = 0; i < 500000; ++i) {
+    if (i % 5000 === 0) { assert.ok(Math.abs(sample(i / 500000) - x) < 0.00001); }
+    v += (342 * (1 - x) - 37 * v) * 1e-6;
+    x += v * 1e-6;
+  }
 });
 
 test('coalesced ticks count once, expired velocity samples do not reset distance', () => {
@@ -114,7 +145,7 @@ const spring = {};
 function scene(overrides = {}) {
   const sent = [], finishes = [], timers = [];
   const Page = runInNewContext(stripTypeScriptTypes('(class Page {\n' + code + '\n})'), {
-    settingsPageSpring:spring, TouchType:{Down:0,Move:1,Up:2,Cancel:3},
+    toolbarSpring:spring, TouchType:{Down:0,Move:1,Up:2,Cancel:3},
     clearTimeout: i => { if (i >= 0) timers[i] = null; },
     setTimeout: f => timers.push(f) - 1
   });
@@ -126,6 +157,7 @@ function scene(overrides = {}) {
     send(action, value) { sent.push([action, value]); },
     getUIContext: () => ({animateTo: (options, change) => {
       assert.equal(options.curve, spring);
+      assert.equal(options.duration, page.controls.durationMs);
       finishes.push(options.onFinish);
       change();
     }}), ...overrides

@@ -18875,21 +18875,24 @@
 
        // ViewAndroid::OnTopControlsChanged() also rounds the offset before
        // handing it off to Android.
-@@ -1426,6 +1437,19 @@
+@@ -1426,6 +1437,22 @@
        monotonic_time, start_time_, start_value_, stop_time_, stop_value_,
        tween_type_);
 
 +#if BUILDFLAG(IS_OHOS)
 +  if (!jump_to_end_on_reset_ &&
 +      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
-+    // PhoneMotion.settingsPageSpring(0, 1, 342, 37). The two roots of
-+    // x'' + 37x' + 342x = 0 are -18 and -19. Sample on the compositor
-+    // clock so the offset tag and counter-scroll use the same tick.
-+    const double t = std::max(0., (monotonic_time - start_time_).InSecondsF());
++    // Fit PhoneMotion.settingsPageSpring(0, 1, 342, 37) to the duration
++    // selected by SetupSnapAnimation. Its response settles to within
++    // 0.1% in 0.5 s. HasAnimation() blocks reversals until we finish.
++    const double progress = monotonic_time >= stop_time_
++                                ? 1.0
++                                : (monotonic_time - start_time_) / duration_;
++    const double t = 0.5 * std::max(0.0, progress);
 +    const double remaining = 19 * std::exp(-18 * t) - 18 * std::exp(-19 * t);
-+    value = remaining < 0.001 ? FinalValue()
-+                             : gfx::Tween::FloatValueBetween(
-+                                   1 - remaining, start_value_, stop_value_);
++    value = progress >= 1.0 ? FinalValue()
++                            : gfx::Tween::FloatValueBetween(
++                                  1 - remaining, start_value_, stop_value_);
 +  }
 +#endif
    if (IsComplete(value)) {
