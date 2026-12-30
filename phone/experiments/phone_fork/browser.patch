@@ -1,31 +1,50 @@
 --- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
 +++ b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
-@@ -176,8 +176,10 @@
+@@ -175,7 +175,15 @@
+       vec_args.push('--ohos-phone-version=' + phoneRelease(deviceInfo.majorVersion, deviceInfo.seniorVersion),
          '--ohos-phone-ua-hosts=' + PHONE_COMPAT_HOSTS.join(','));
        // The phone profile targets API 26, which exposes the platform capability query.
-       let canStartRenderer = false;
-+      let unsupported = false;
+-      let canStartRenderer = false;
++      // Snapshot once for this browser process. A warm launch must not apply a pending change.
++      let launch = AppStorage.get<string>('phoneProcessLaunch');
++      if (!launch) {
++        // Tablets use native children automatically, independent of the phone preference.
++        launch = deviceInfo.deviceType === 'tablet' ? 'tablet' :
++          (AppStorage.get<boolean>('phoneMultiprocess') === true ? 'on' : 'off');
++        AppStorage.setOrCreate('phoneProcessLaunch', launch);
++      }
++      let canStartRenderer: boolean | undefined = undefined;
        try {
          canStartRenderer = childProcessManager.isNativeChildProcessSupported();
-+        unsupported = canStartRenderer === false;
        } catch {
-         LogUtil.warn(TAG, 'Native child process capability unavailable on phone');
-       }
-@@ -191,7 +193,13 @@
+@@ -191,10 +199,23 @@
            '--disable-session-crashed-bubble'];
          if (googleConfig) { vec_args.push('--gaia-config=' + googleConfig); }
        }
 -      if (!canStartRenderer) {
-+      // Dedicated dev build only. A failed capability query, crash recovery
-+      // and the credential verification process keep the regular fallback.
-+      vec_args = vec_args.filter(arg => arg !== '--ohos-phone-fork');
-+      if (unsupported && deviceInfo.deviceType === 'phone' && !vault &&
-+        !AppStorage.get<boolean>('phoneRecoverAfterCrash') && !vec_args.includes('--single-process')) {
+-        vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
+-      }
+-      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');
++      // Only an explicit negative capability result on a phone permits same-UID fork.
++      vec_args = vec_args.filter(arg => arg !== '--ohos-phone-fork' && !arg.startsWith('--ohos-phone-fork='));
++      const allowChildren = (launch === 'tablet' || launch === 'on') &&
++        !vault && !AppStorage.get<boolean>('phoneRecoverAfterCrash') &&
++        !vec_args.includes('--single-process') && !vec_args.includes('--ohos-phone-renderer-fallback');
++      const systemChildren = allowChildren && canStartRenderer === true;
++      if (allowChildren && canStartRenderer === false && deviceInfo.deviceType === 'phone') {
 +        vec_args.push('--ohos-phone-fork', '--renderer-process-limit=4');
-+      } else if (!canStartRenderer) {
-         vec_args.push('--single-process', '--ohos-phone-renderer-fallback');
-       }
-       vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller', '--in-process-gpu');
++      } else if (!systemChildren) {
++        if (!vec_args.includes('--single-process')) { vec_args.push('--single-process'); }
++        if (!vec_args.includes('--ohos-phone-renderer-fallback')) { vec_args.push('--ohos-phone-renderer-fallback'); }
++      }
++      // Native tablets can use the same IPC GPU entry as the desktop shell.
++      if (!systemChildren || deviceInfo.deviceType !== 'tablet' || deviceInfo.sdkApiVersion < 26) {
++        if (!vec_args.includes('--in-process-gpu')) { vec_args.push('--in-process-gpu'); }
++      }
++      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller');
+       // chrome://version should describe the installed HAP, even for a
+       // separately signed build with a different version or SDK target.
+       try {
 --- a/chromium/src/main/ets/entryability/EntryAbility.ets
 +++ b/chromium/src/main/ets/entryability/EntryAbility.ets
 @@ -59,6 +59,18 @@

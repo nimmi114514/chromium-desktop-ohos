@@ -58,28 +58,33 @@ def check_passkey_permission(module, enabled):
         raise ValueError(f'Expected {int(enabled)} declaration(s) of {FIDO_PERMISSION}')
 
 
-def stage_manifests(project, native_passkeys, *, experimental=False):
+def stage_manifests(project, native_passkeys, *, experimental=False, tablet=False):
     dev_build = experimental and subprocess.check_output(
         ['git', 'branch', '--show-current'], cwd=ROOT, text=True).strip() == 'dev'
     # DevEco reads these files independently of Hvigor during automatic signing.
     # Never expose an intermediate desktop manifest, or reuse its timestamp.
     for source, relative in PHONE_MANIFESTS.items():
         contents = (PHONE / source).read_bytes()
+        data = json.loads(contents)
+        modified = False
         if source == 'app.json5':
-            data = json.loads(contents)
             identity = data['app']
             if dev_build:
                 identity['versionName'] += '_dev'
-                contents = (json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode()
+                modified = True
         elif relative == ENTRY_MANIFEST:
-            data = json.loads(contents)
             module = data['module']
             check_passkey_permission(module, True)
             if not native_passkeys:
                 other = [p for p in module.pop('requestPermissions') if p.get('name') != FIDO_PERMISSION]
                 if other:
                     module['requestPermissions'] = other
-                contents = (json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode()
+                modified = True
+        if tablet and source != 'app.json5':
+            data['module']['deviceTypes'] = ['phone', 'tablet']
+            modified = True
+        if modified:
+            contents = (json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode()
         path = project / relative
         if not path.exists() or path.read_bytes() != contents:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -398,7 +403,8 @@ def build_phone(args, parser, stack):
         project = PHONE / 'build/fork-v8-39bit-project'
     elif args.experimental_phone_fork:
         project = PHONE / 'build/fork-project'
-    identity = stage_manifests(project, web_fido, experimental=probe or args.experimental_phone_fork)
+    identity = stage_manifests(project, web_fido, experimental=probe or args.experimental_phone_fork,
+                               tablet=args.experimental_phone_fork)
     if web_fido:
         profile = args.build_profile or project / 'build-profile.json5'
         grant = profile_has_web_fido(profile, project)
@@ -579,7 +585,9 @@ def build_phone(args, parser, stack):
                         summary['version']['name'] != identity['versionName'] or
                         summary['version']['code'] != identity['versionCode']):
                     raise ValueError('Unexpected phone bundle or version in pack.info')
-                assert metadata['module']['deviceTypes'] == ['phone']
+                expected_devices = ['phone', 'tablet'] if args.experimental_phone_fork else ['phone']
+                if sorted(metadata['module']['deviceTypes']) != expected_devices:
+                    raise ValueError('Unexpected device types in phone HAP')
                 if [ability['name'] for ability in metadata['module']['abilities']] != ['EntryAbility']:
                     raise ValueError('The phone HAP must have one browser UIAbility')
                 if any(Path(name).name in {'libphoneprivate.so', 'libphoneprivate158.so'} for name in archive.namelist()):

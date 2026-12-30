@@ -648,7 +648,7 @@
 
  using namespace ohos::adapter;
 
-@@ -78,6 +388,7271 @@
+@@ -78,6 +388,7276 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -7913,6 +7913,11 @@
 +  state.Set("emptyOverview", IsEmptyPhoneHubSlot(active));
 +  state.Set("tabs", std::move(entries));
 +  state.Set("active", visible_active);
++  // PrepareBrowser may have fallen back before ChromeMain.
++  state.Set("processMode", content::RenderProcessHost::run_renderer_in_process()
++                               ? "single"
++                               : base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-fork")
++                                     ? "fork" : "native");
 +  state.Set("back", active->GetController().CanGoBack());
 +  state.Set("forward", active->GetController().CanGoForward());
 +  if (auto json = base::WriteJson(state))
@@ -7920,7 +7925,7 @@
  }
 
  // static
-@@ -128,12 +7703,68 @@
+@@ -128,12 +7708,68 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {

@@ -6,6 +6,7 @@ import { dataTypes, cookieChoices, cookieDetails, secureDnsDescription, httpsSum
 export const toolbarActions: string[] = ['打开新的标签页', '分享此页', '添加到书签', '翻译'];
 export const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
 export const DEVELOPER_OPTIONS = 'Developer options';
+export const MULTIPROCESS_TOGGLE = '多进程模式';
 export const SITE_SEARCH_TOGGLE = '手动添加搜索引擎';
 
 export function advancedSettings(developerEnabled: boolean): string[] {
@@ -30,6 +31,7 @@ export interface SettingsGroup {
 // custom URLs, site exceptions, form values or the user's browsing history.
 export interface SettingsSearchState {
   developerEnabled?: boolean;
+  showMultiprocess?: boolean;
   siteSearchEnabled?: boolean;
   hasRecentEngines?: boolean;
   largeScreen: boolean;
@@ -293,7 +295,10 @@ export function searchSettings(query: string, state: SettingsSearchState, saved:
   if (!query.trim() && !recent.length) { return []; }
   const index = new SettingsIndex(query.trim(), recent);
   accountSettings(index, state);
-  if (state.developerEnabled) { index.add(DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE); }
+  if (state.developerEnabled) {
+    index.add(DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE);
+    if (state.showMultiprocess) { index.add(DEVELOPER_OPTIONS, MULTIPROCESS_TOGGLE); }
+  }
   if (state.siteSearchEnabled) {
     index.add('搜索引擎', '网站搜索', '', '搜索引擎', ['添加网站', '未使用的快捷字词']);
   } else if (state.hasRecentEngines) {

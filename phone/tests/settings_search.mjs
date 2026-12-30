@@ -427,6 +427,98 @@ test('only the experimental entries move, with Developer options immediately bef
   }
 });
 
+test('multiprocess is searchable only in unlocked fork builds and reports the active mode', () => {
+  const title = '多进程模式';
+  const saved = rememberSetting('[]', DEVELOPER_OPTIONS, title);
+  for (const developerEnabled of [true, false]) {
+    for (const showMultiprocess of [true, false]) {
+      const options = { developerEnabled, showMultiprocess };
+      const expected = developerEnabled && showMultiprocess ? [DEVELOPER_OPTIONS] : [];
+      assert.deepEqual(matches(title, options).map(r => r.page), expected);
+      assert.deepEqual(searchSettings('', {...state, ...options}, saved).flatMap(g => g.items.map(r => r.page)), expected);
+    }
+  }
+  const {page} = processPage();
+  Object.assign(page, {processLaunch: 'on', multiprocess: true, processMode: 'fork'});
+  assert.match(page.processSummary(), /实验性多进程/);
+  page.processMode = 'native';
+  assert.match(page.processSummary(), /系统原生/);
+  page.processMode = 'single';
+  assert.match(page.processSummary(), /回退/);
+  page.multiprocess = false;
+  assert.match(page.processSummary(), /回退.*\n重启 Chromium 后关闭/);
+  page.processLaunch = 'off';
+  assert.match(page.processSummary(), /正在使用单进程/);
+  page.multiprocess = true;
+  assert.match(page.processSummary(), /正在使用单进程\n重启 Chromium 后开启/);
+});
+
+function processPage() {
+  const method = ui.slice(ui.indexOf('  private processSummary('), ui.indexOf('  private changeSiteSearch('));
+  const page = Function('DEVELOPER_OPTIONS', stripTypeScriptTypes('class Page {\n' +
+    method + '\n}') + '\nreturn new Page();')(DEVELOPER_OPTIONS);
+  const dialogs = [];
+  Object.assign(page, {developerEnabled: true, processLaunch: 'off', multiprocess: false, processMode: 'single',
+    currentSettingsPage: () => DEVELOPER_OPTIONS,
+    getUIContext: () => ({showAlertDialog: dialog => dialogs.push(dialog)})});
+  return {page, dialogs};
+}
+
+test('tablet process mode is read-only, shows fallback and never changes the phone preference', () => {
+  const row = ui.split("if (this.processLaunch === 'tablet') {").at(-1).split('} else if')[0];
+  assert.match(row, /MULTIPROCESS_TOGGLE, isOn: this\.processMode !== 'single'/);
+  assert.match(row, /available: false, detail: this\.processSummary\(\)/);
+  assert.match(row, /\.grayscale\(1\)/);
+  assert.doesNotMatch(row, /change:/);
+  for (const multiprocess of [false, true]) {
+    const {page, dialogs} = processPage();
+    Object.assign(page, {processLaunch: 'tablet', multiprocess, processMode: 'native'});
+    assert.equal(page.processSummary(), '平板默认使用系统原生多进程');
+    page.changeMultiprocess(!multiprocess);
+    page.processMode = 'single';
+    assert.equal(page.processSummary(), '平板默认开启，本次已回退到单进程');
+    page.changeMultiprocess(!multiprocess);
+    assert.equal(page.multiprocess, multiprocess);
+    assert.equal(dialogs.length, 0);
+  }
+});
+
+test('phone multiprocess is opt-in and discloses benefits and risks before saving', () => {
+  assert.match(ui, /PersistentStorage\.persistProp\('phoneMultiprocess', false\)/);
+  assert.match(ui, /@StorageLink\('phoneMultiprocess'\) multiprocess: boolean = false/);
+  assert.match(ui, /detail: this\.processSummary\(\), change: \(on: boolean\) => this\.changeMultiprocess\(on\)/);
+  const {page, dialogs} = processPage();
+  assert.match(page.processSummary(), /网页崩溃.*其他标签页.*更多内存/);
+  page.changeMultiprocess(true);
+  assert.equal(page.multiprocess, false);
+  const dialog = dialogs.pop();
+  assert.equal(dialog.title, '开启多进程模式？');
+  assert.equal(dialog.message, '开启后可能降低安全性。重启 Chromium 后生效。');
+  assert.equal(dialog.primaryButton.value, '取消');
+  dialog.primaryButton.action();
+  assert.equal(page.multiprocess, false);
+  page.changeMultiprocess(true);
+  assert.equal(dialogs[0].secondaryButton.value, '开启');
+  dialogs.pop().secondaryButton.action();
+  assert.equal(page.multiprocess, true);
+  assert.match(page.processSummary(), /重启 Chromium 后开启/);
+  page.changeMultiprocess(false);
+  assert.equal(page.multiprocess, false);
+  assert.doesNotMatch(page.processSummary(), /重启/);
+  assert.equal(dialogs.length, 0);
+});
+
+test('leaving Developer options invalidates a pending multiprocess confirmation', () => {
+  const {page, dialogs} = processPage();
+  page.changeMultiprocess(true);
+  page.currentSettingsPage = () => '关于 Chromium';
+  dialogs.pop().secondaryButton.action();
+  assert.equal(page.multiprocess, false);
+  page.processLaunch = '';
+  page.changeMultiprocess(true);
+  assert.equal(dialogs.length, 0);
+});
+
 test('locked developer options hide the page, descriptions, exceptions and stale recent results', () => {
   const enabled = {...state, developerEnabled: true};
   const saved = rememberSetting(rememberSetting('[]', 'site/darkWeb', '自动调暗网站'), DEVELOPER_OPTIONS, DEVELOPER_OPTIONS);

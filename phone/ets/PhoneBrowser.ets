@@ -66,7 +66,7 @@ import lazy { ClearPreview, PhoneDeletion } from './PhoneDeletion';
 import lazy { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { PhoneSiteSearch, SiteSearchEngine as SearchEngine } from './PhoneSiteSearch';
-import { advancedSettings, basicSettings, DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE,
+import { advancedSettings, basicSettings, DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE, MULTIPROCESS_TOGGLE,
   toolbarActions, searchSettings, rememberSetting, SettingsGroup } from './PhoneSettingsSearch';
 import { AboutPreference, KernelVersion, PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import lazy { PhoneHelp } from './PhoneHelp';
@@ -346,6 +346,7 @@ interface PaintPoint {
 }
 
 interface BrowserState extends PhoneSiteDetails {
+  processMode?: string;
   scrollTab?: number;
   scrollPhase?: string;
   scrollRatio?: number;
@@ -573,6 +574,7 @@ PersistentStorage.persistProp('phoneGoogleBiometrics', true);
 PersistentStorage.persistProp('phoneShowZoom', false);
 PersistentStorage.persistProp('phoneRecentSettings', '[]');
 PersistentStorage.persistProp('phoneDeveloperEnabled', false);
+PersistentStorage.persistProp('phoneMultiprocess', false);
 PersistentStorage.persistProp('phoneCustomHome', '');
 PersistentStorage.persistProp('phoneToolbarShortcutEnabled', false);
 PersistentStorage.persistProp('phoneToolbarShortcutAction', '分享此页');
@@ -804,6 +806,9 @@ struct PhoneBrowser {
   @State settingsQuery: string = '';
   @StorageLink('phoneRecentSettings') recentSettings: string = '[]';
   @StorageLink('phoneDeveloperEnabled') developerEnabled: boolean = false;
+  @StorageLink('phoneMultiprocess') multiprocess: boolean = false;
+  @StorageProp('phoneProcessLaunch') processLaunch: string = '';
+  @State processMode: string = '';
   @State preferences: SiteSetting[] = [];
   private googleVerification: PhoneGpmVerification = new PhoneGpmVerification();
   @StorageLink('phoneGoogleBiometrics') googleBiometrics: boolean = true;
@@ -1840,6 +1845,7 @@ struct PhoneBrowser {
       }
       if (!state.tabs) { return; }
       if (state.privateProfile) { return; }
+      if (state.processMode !== undefined) { this.processMode = state.processMode; }
       // During close, PhoneTabCards can already omit the pending tab while
       // the model still selects it. Wait for the end-of-command snapshot
       // before changing the grid, strip or previews. The empty hub has its
@@ -10022,6 +10028,42 @@ struct PhoneBrowser {
         this.account.passkeySync === 'off' ? '请先开启“密码和通行密钥”同步' : '当前无法保存到 Google 账号');
   }
 
+  private processSummary(): string {
+    if (this.processLaunch === 'tablet') {
+      return this.processMode === 'single' ? '平板默认开启，本次已回退到单进程' : '平板默认使用系统原生多进程';
+    }
+    let status = '';
+    if (this.processMode === 'fork') {
+      status = '正在使用实验性多进程';
+    } else if (this.processMode === 'native') {
+      status = '正在使用系统原生子进程';
+    } else if (this.processMode === 'single') {
+      status = this.processLaunch === 'on' ? '已回退到单进程' : '正在使用单进程';
+    }
+    if (this.multiprocess !== (this.processLaunch === 'on')) {
+      status += this.multiprocess ? '\n重启 Chromium 后开启' : '\n重启 Chromium 后关闭';
+    }
+    return '可减少网页崩溃对其他标签页的影响，但可能占用更多内存。' + (status ? '\n' + status : '');
+  }
+
+  private changeMultiprocess(on: boolean): void {
+    if (!this.developerEnabled || !this.processLaunch || this.processLaunch === 'tablet' || this.multiprocess === on) { return; }
+    if (!on) {
+      this.multiprocess = false;
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '开启多进程模式？',
+      message: '开启后可能降低安全性。重启 Chromium 后生效。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '开启', action: () => {
+        if (this.developerEnabled && this.currentSettingsPage() === DEVELOPER_OPTIONS) {
+          this.multiprocess = true;
+        }
+      } }
+    });
+  }
+
   private changeSiteSearch(on: boolean): void {
     if (!this.developerEnabled || !this.siteSearchWritable || this.siteSearchConfigured === on) { return; }
     this.send('setSiteSearchEnabled', on ? 'on' : 'off');
@@ -10089,6 +10131,7 @@ struct PhoneBrowser {
     if (!this.settingsQuery.trim() && saved === '[]') { return []; }
     return searchSettings(this.settingsQuery, {
       developerEnabled: this.developerEnabled, siteSearchEnabled: this.siteSearchEnabled,
+      showMultiprocess: this.processLaunch !== '',
       hasRecentEngines: !this.siteSearchEnabled && this.recentEngines().length > 0,
       largeScreen: this.largeScreen, showHome: this.showHome, signedIn: !!this.account.email,
       canSignout: !!this.account.canSignout, canEncrypt: !!this.account.canEncrypt, syncAll: this.account.full,
@@ -10705,6 +10748,14 @@ struct PhoneBrowser {
               detail: this.siteSearchConfigured === this.siteSearchEnabled ?
                 '允许添加自定义搜索引擎，并在地址栏使用快捷字词搜索网站' : '重启 Chromium 后生效',
               change: (on: boolean) => this.changeSiteSearch(on) })
+            if (this.processLaunch === 'tablet') {
+              PreferenceSwitch({ label: MULTIPROCESS_TOGGLE, isOn: this.processMode !== 'single',
+                available: false, detail: this.processSummary() })
+                .grayscale(1).opacity(0.6)
+            } else if (this.processLaunch !== '') {
+              PreferenceSwitch({ label: MULTIPROCESS_TOGGLE, isOn: this.multiprocess,
+                detail: this.processSummary(), change: (on: boolean) => this.changeMultiprocess(on) })
+            }
           }
         } else if (name === '工具栏中的快捷方式') {
           Image($r('app.media.phone_toolbar_shortcut_header')).width('100%').constraintSize({maxWidth:360})

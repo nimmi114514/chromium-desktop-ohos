@@ -47,7 +47,7 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
   ['experiment', forkExperiment]]) {
   const code = stripTypeScriptTypes(source.replace(/^import .*$/gm, '').replaceAll('export ', ''));
   function launchArgs(native, deviceType = 'phone', sdkApiVersion = 26, childProcesses = false,
-    recover = false, vault = name === 'verification') {
+    recover = false, vault = name === 'verification', storage = {phoneMultiprocess: true}) {
     const helper = runInNewContext(code + '\nCmdArgsHelper', {
       deviceInfo: { deviceType, sdkApiVersion },
       bundleManager: {
@@ -60,7 +60,11 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
         if (childProcesses instanceof Error) throw childProcesses;
         return childProcesses;
       } },
-      AppStorage: { get: key => key === 'phoneRecoverAfterCrash' ? recover : vault ? '3:4321' : undefined },
+      AppStorage: {
+        get: key => key === 'phoneRecoverAfterCrash' ? recover :
+          key === 'phoneVaultRequest' ? (vault ? '3:4321' : undefined) : storage[key],
+        setOrCreate: (key, value) => { storage[key] = value; },
+      },
       phoneRelease: () => 'test', PHONE_COMPAT_HOSTS: [],
     });
     helper.prepareGoogleConfig = () => null;
@@ -70,6 +74,58 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
   }
 
   if (name === 'experiment') {
+    test('phones default to single process even if native children are available', () => {
+      for (const supported of [false, true]) {
+        const storage = {};
+        const args = launchArgs({}, 'phone', 26, supported, false, false, storage);
+        assert.equal(storage.phoneProcessLaunch, 'off');
+        assert.ok(args.includes('--single-process') && !args.includes('--ohos-phone-fork'));
+      }
+    });
+
+    test('changing multiprocess needs a new browser on phones', () => {
+      for (const supported of [false, true]) {
+        const storage = {phoneMultiprocess: true};
+        const start = () => launchArgs({}, 'phone', 26, supported, false, false, storage);
+        const original = start();
+        assert.equal(original.includes('--ohos-phone-fork'), !supported);
+        assert.ok(original.includes('--in-process-gpu'));
+        assert.equal(original.includes('--renderer-process-limit=4'), !supported);
+        assert.ok(!original.includes('--single-process'));
+        storage.phoneMultiprocess = false;
+        assert.deepEqual(start(), original);
+        delete storage.phoneProcessLaunch;
+        const single = start();
+        for (const flag of ['--single-process', '--in-process-gpu', '--ohos-phone-renderer-fallback']) {
+          assert.equal(single.filter(arg => arg === flag).length, 1);
+        }
+        assert.ok(!single.includes('--ohos-phone-fork') && !single.includes('--renderer-process-limit=4'));
+        storage.phoneMultiprocess = true;
+        assert.deepEqual(start(), single);
+        delete storage.phoneProcessLaunch;
+        assert.deepEqual(start(), original);
+      }
+    });
+
+    test('tablets automatically use native children regardless of phone preferences or developer access', () => {
+      for (const phoneDeveloperEnabled of [false, true]) {
+        for (const pref of [{}, {phoneMultiprocess:false}, {phoneMultiprocess:true}]) {
+          const storage = {phoneDeveloperEnabled, ...pref};
+          const start = supported => launchArgs({}, 'tablet', 26, supported, false, false, storage);
+          for (const supported of [true, false, new Error('query failed'), true]) {
+            const args = start(supported);
+            assert.deepEqual(storage, {phoneDeveloperEnabled, ...pref, phoneProcessLaunch:'tablet'});
+            assert.equal(args.includes('--single-process'), supported !== true);
+            assert.equal(args.includes('--ohos-phone-renderer-fallback'), supported !== true);
+            assert.equal(args.includes('--in-process-gpu'), supported !== true);
+            assert.ok(!args.some(arg => arg.startsWith('--ohos-phone-fork') ||
+              arg.startsWith('--renderer-process-limit=')));
+            delete storage.phoneProcessLaunch;
+          }
+        }
+      }
+    });
+
     test('a stale fork argument cannot override the phone capability decision', () => {
       const fork = '--ohos-phone-fork';
       const native = { GetDevCommandLines: () => [fork, fork] };
@@ -97,8 +153,15 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
         launchArgs({}, 'phone', 26, false, true),
         launchArgs({}, 'phone', 26, false, false, true),
         launchArgs({}, 'tablet'),
+        launchArgs({GetDevCommandLines: () => ['--single-process', '--ohos-phone-fork']}, 'tablet', 26, true),
+        launchArgs({}, 'tablet', 26, true, true),
+        launchArgs({}, 'tablet', 26, true, false, true),
+        launchArgs({}, 'tablet', 26, new Error('no capability')),
+        launchArgs({}, 'phone', 26, true, true),
+        launchArgs({}, 'phone', 26, true, false, true),
       ]) {
         assert.ok(args.includes('--single-process') && args.includes('--ohos-phone-renderer-fallback'));
+        assert.ok(args.includes('--in-process-gpu'));
         assert.ok(!args.includes('--ohos-phone-fork'));
         assert.ok(!args.includes('--renderer-process-limit=4'));
       }

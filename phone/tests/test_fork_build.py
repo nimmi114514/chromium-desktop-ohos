@@ -239,6 +239,16 @@ class PhoneForkBuildTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     check_engine_process_mode(Path('runtime'), experimental=True)
 
+    def test_tablet_is_enabled_in_both_fork_modules_only(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            for tablet, native_passkeys in product((True, False), (True, False)):
+                stage_manifests(project, native_passkeys, experimental=True, tablet=tablet)
+                for module in ('chromium', 'web_engine'):
+                    path = project / module / 'src/main/module.json5'
+                    self.assertEqual(json.loads(path.read_bytes())['module']['deviceTypes'],
+                                     ['phone', 'tablet'] if tablet else ['phone'])
+
     def test_only_dev_experiments_change_the_display_version(self):
         source = (PHONE / 'app.json5').read_bytes()
         original = json.loads(source)['app']
