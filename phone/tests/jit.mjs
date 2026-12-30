@@ -172,9 +172,9 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
     return launchArgs(...params).filter(arg => arg.startsWith('--js-flags='));
   }
 
-  test(name + ': the phone version page uses metadata from the installed HAP', () => {
+  test(name + ': exposes the installed HAP version to Chromium', () => {
     const metadata = launchArgs({}).filter(arg => arg.startsWith('--ohos-hap-'));
-    assert.deepEqual(metadata, name === 'desktop' ? [] :
+    assert.deepEqual(metadata,
       ['--ohos-hap-version=2.3.4/23', '--ohos-hap-target-api=26']);
   });
 

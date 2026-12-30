@@ -42,9 +42,9 @@
 +        if (!vec_args.includes('--in-process-gpu')) { vec_args.push('--in-process-gpu'); }
 +      }
 +      vec_args.push('--no-first-run', '--ohos-phone-ui', '--enable-dom-distiller');
-       // chrome://version should describe the installed HAP, even for a
-       // separately signed build with a different version or SDK target.
-       try {
+       vec_args.push('--touch-selection-strategy=direction');
+       // Both normal and isolated verification launches discard external
+       // JS flags. Preserve the original system decision without probing again.
 --- a/chromium/src/main/ets/entryability/EntryAbility.ets
 +++ b/chromium/src/main/ets/entryability/EntryAbility.ets
 @@ -59,6 +59,18 @@

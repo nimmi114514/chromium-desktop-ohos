@@ -351,7 +351,10 @@ export function searchSettings(query: string, state: SettingsSearchState, saved:
     index.add('语言', '不询问是否翻译这些语言', '', '一律不翻译');
   }
   index.add('下载内容', '下载内容保存位置');
-  index.rows('关于 Chromium', ['应用版本', '内核版本', '操作系统']);
+  index.add('关于 Chromium', '应用版本', '检查更新');
+  index.rows('关于 Chromium', ['内核版本', '操作系统']);
+  index.add('关于 Chromium', '项目地址', 'GitHub', '关于 Chromium', ['源码', '源代码']);
+  index.add('关于 Chromium', '问题反馈', 'GitHub Issues');
   index.link('关于 Chromium', '法律信息', '开源许可和服务条款');
   index.rows('法律信息', ['开源许可', 'Google 服务条款', 'Google 隐私权政策']);
   return index.results();

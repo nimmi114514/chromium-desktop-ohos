@@ -234,6 +234,8 @@ export struct AboutPreference {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop label: string;
   @Prop detail: string;
+  @Prop status: string = '';
+  @BuilderParam leading: () => void = EmptyPreferences;
   open: () => void = () => {};
 
   // Android LongClickCopySummaryPreference consumes the long press on the
@@ -255,9 +257,13 @@ export struct AboutPreference {
 
   build() {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
-      Column({ space: 4 }) {
-        Text(this.label).fontSize(16).fontColor(this.colors.ink).width('100%')
-        Text(this.detail).fontSize(14).fontColor(this.colors.subtle).width('100%')
+      Row() {
+        this.leading()
+        Column({ space: 4 }) {
+          Text(this.status || this.label).fontSize(16).fontColor(this.colors.ink).width('100%')
+          Text(this.status ? this.label + ' ' + this.detail : this.detail)
+            .fontSize(14).fontColor(this.colors.subtle).width('100%')
+        }.layoutWeight(1)
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 72 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })

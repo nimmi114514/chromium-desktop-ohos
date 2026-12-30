@@ -32,6 +32,7 @@ import { NativeContext } from "../interface/CommonInterface";
 import JsBindingUtils from "./JsBindingUtils";
 import { ContextType } from "../common/Constants";
 import fs from '@ohos.file.fs';
+import { bundleManager } from '@kit.AbilityKit';
 
 const TAG = 'CmdArgsHelper';
 const SDK_VERSION_19 = 19;
@@ -167,6 +168,14 @@ export class CmdArgsHelper {
       }
     }
 
+    // Use the installed HAP version even after third-party signing.
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      vec_args.push('--ohos-hap-version=' + info.versionName + '/' + info.versionCode,
+        '--ohos-hap-target-api=' + info.targetVersion);
+    } catch {
+      LogUtil.warn(TAG, 'Unable to read HAP version details');
+    }
     return vec_args;
   }
 

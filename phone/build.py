@@ -460,6 +460,7 @@ def build_phone(args, parser, stack):
                        ('ets/PhonePrivateSurface.ets', 'chromium/src/main/ets/pages/PhonePrivateSurface.ets'),
                        ('ets/PhonePrivateFill.ets', 'chromium/src/main/ets/pages/PhonePrivateFill.ets'),
                        ('ets/PhonePreference.ets', 'chromium/src/main/ets/pages/PhonePreference.ets'),
+                       ('ets/PhoneAbout.ets', 'chromium/src/main/ets/pages/PhoneAbout.ets'),
                        ('ets/PhoneClipboard.ets', 'web_engine/src/main/ets/utils/PhoneClipboard.ets'),
                        ('ets/PhoneNotice.ets', 'web_engine/src/main/ets/utils/PhoneNotice.ets'),
                        ('ets/PhoneSnackbar.ets', 'chromium/src/main/ets/pages/PhoneSnackbar.ets'),

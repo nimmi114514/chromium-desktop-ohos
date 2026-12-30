@@ -15,6 +15,7 @@ import { SyncIssue, passkeySyncSummary, syncIssue, syncMessageDue } from './Phon
 import { accessGroupKey, biometricDetail, SiteAccessGroup, SiteData, SiteZoom, desktopForHost, PrivacyState, SafetyState, SiteRule, SiteSetting, privacyPages, regularSiteData, siteLabels, siteSummary } from './PhoneSecurityModel';
 import { picker } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
+import { AboutLink, PhoneAppVersion, projectUrl } from './PhoneAbout';
 import { pickPhoneUpload, uploadMediaTypes } from 'web_engine/src/main/ets/utils/PhoneUpload';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -11074,9 +11075,11 @@ struct PhoneBrowser {
           this.homeSettings()
         } else if (name === '关于 Chromium') {
           PreferenceGroup() {
-            AboutPreference({ label: '应用版本', detail: VERSION_NAME })
+            PhoneAppVersion({ label: '应用版本', detail: VERSION_NAME, link: (url: string) => this.googleLink(url) })
             KernelVersion({ label: '内核版本', detail: 'Chromium 158.0.8116.0', developerEnabled: $developerEnabled })
             AboutPreference({ label: '操作系统', detail: deviceInfo.osFullName })
+            AboutLink({ label: '项目地址', open: () => this.googleLink(projectUrl) })
+            AboutLink({ label: '问题反馈', open: () => this.googleLink(projectUrl + '/issues') })
             AboutPreference({ label: '法律信息', detail: '开源许可和服务条款',
               open: () => this.openPreference('法律信息') })
           }

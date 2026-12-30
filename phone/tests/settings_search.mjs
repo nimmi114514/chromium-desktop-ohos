@@ -62,6 +62,9 @@ test('child preferences are searchable by their label and description and open t
     ['窗口狭窄', '当窗口狭窄时，请求使用移动版视图', 'site/desktop'],
     ['保存位置', '下载内容保存位置', '下载内容'],
     ['内核版本', '内核版本', '关于 Chromium'],
+    ['检查更新', '应用版本', '关于 Chromium'],
+    ['源码', '项目地址', '关于 Chromium'],
+    ['Issues', '问题反馈', '关于 Chromium'],
     ['隐私权政策', 'Google 隐私权政策', '法律信息']
   ]) {
     assert.ok(matches(query).some(row => row.title === title && row.page === page), query);
@@ -557,13 +560,15 @@ test('the renamed dark mode keeps old recent results, the activation condition a
   }
 });
 
-test('all About rows have native pressed feedback and long press copies only the local summary', async () => {
+test('About rows have native pressed feedback and long press copies only the local summary', async () => {
   const about = ui.split("name === '关于 Chromium') {")[1].split("name === '法律信息') {")[0];
-  assert.deepEqual([...about.matchAll(/(AboutPreference|KernelVersion)\(\{ label: '([^']+)'/g)].map(m => m.slice(1)), [
-    ['AboutPreference','应用版本'], ['KernelVersion','内核版本'],
-    ['AboutPreference','操作系统'], ['AboutPreference','法律信息']
+  assert.deepEqual([...about.matchAll(/(PhoneAppVersion|AboutPreference|KernelVersion|AboutLink)\(\{ label: '([^']+)'/g)].map(m => m.slice(1)), [
+    ['PhoneAppVersion','应用版本'], ['KernelVersion','内核版本'],
+    ['AboutPreference','操作系统'], ['AboutLink','项目地址'], ['AboutLink','问题反馈'], ['AboutPreference','法律信息']
   ]);
   assert.match(about, /open: \(\) => this.openPreference\('法律信息'\)/);
+  assert.ok(about.includes("label: '项目地址', open: () => this.googleLink(projectUrl)"));
+  assert.ok(about.includes("label: '问题反馈', open: () => this.googleLink(projectUrl + '/issues')"));
   const preferences = read('../ets/PhonePreference.ets');
   const row = preferences.split('export struct AboutPreference {')[1].split('@Component')[0];
   assert.match(row, /Button\(\{ type: ButtonType.Normal, stateEffect: true \}\)/);
