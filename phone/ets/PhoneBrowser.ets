@@ -11539,13 +11539,16 @@ struct PhoneBrowser {
   }
 
   private regularPageCanReturnToTop(): boolean {
+    // A floating selection belongs to the visible page and can scroll with it.
+    const selection = this.selectionMenu;
+    const allowSelection = !!selection && selection.tab === this.activeId && !selection.privateWidget;
     return !this.privateMode && this.activeId >= 0 && !this.awaitingRestore &&
       !this.restoringWebPage && !this.showStartPage && !this.nativeScene() &&
-      !this.pdfPreview && this.tabCanReturnToTop();
+      !this.pdfPreview && this.tabCanReturnToTop(allowSelection) && !this.modalSitePrompt();
   }
 
   private returnWebPageToTop(): void {
-    if (this.regularPageCanReturnToTop() && !this.sitePromptId) {
+    if (this.regularPageCanReturnToTop()) {
       this.revealControls();
       scrollWebToTop(this.nativeContext, this.windowId, this.activeId);
     }

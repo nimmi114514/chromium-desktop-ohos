@@ -11,6 +11,7 @@ const scope = { ConfigData: { WINDOW_PREFIX: 'browser' }, CommandType: { kScroll
 const scroll = runInNewContext(stripTypeScriptTypes(
   '(' + bridge.slice(bridge.indexOf('function scrollWebToTop'), bridge.indexOf('\n}') + 2) + ')'), scope);
 const Browser = runInNewContext(stripTypeScriptTypes('(class Browser {\n' +
+  source.slice(source.indexOf('  private modalSitePrompt('), source.indexOf('  private controlsAllowed(')) +
   source.slice(source.indexOf('  private tabCanReturnToTop('), source.indexOf('  @Builder\n  tabSurfaces()')) +
   '})'), { scrollWebToTop: scroll });
 
@@ -35,6 +36,28 @@ test('desktop targets its own window, phone also identifies the visible tab', ()
   assert.equal(page.reveals, 2);
   assert.deepEqual(commands, ['5', '2/7', '2/9'].map(user_data =>
     [8, { user_data, url: '', is_sync: false, is_webapp: false }]));
+});
+
+test('a floating selection keeps the status bar listener and one tap scrolls the selected tab', () => {
+  const { page, commands } = setup();
+  page.selectionMenu = { id: 4, tab: 7, kind: 'textSelection', selectedText: 'Sample' };
+  page.sitePromptId = 4;
+  assert.equal(page.regularPageCanReturnToTop(), true);
+  assert.equal(page.reveals, 0);
+  page.returnWebPageToTop();
+  assert.equal(page.reveals, 1);
+  assert.deepEqual(commands.map(([, data]) => data.user_data), ['2/7']);
+});
+
+test('a stale selection cannot enable status bar scrolling through another prompt or surface', () => {
+  for (const state of [{ sitePromptId: 5 }, { activeId: 8 }, { menuOpen: true }, { tabSheet: true }]) {
+    const { page, commands } = setup();
+    page.selectionMenu = { id: 4, tab: 7, kind: 'textSelection' };
+    page.sitePromptId = 4;
+    Object.assign(page, state).returnWebPageToTop();
+    assert.equal(page.reveals, 0);
+    assert.equal(commands.length, 0);
+  }
 });
 
 test('a late status bar event never scrolls Chromium underneath another surface', () => {
