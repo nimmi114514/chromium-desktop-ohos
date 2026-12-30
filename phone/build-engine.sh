@@ -50,6 +50,9 @@ unshare -Urnm bash -euc '
     cp "$port/phone/fork/discard/"*.h chrome/browser/performance_manager/policies/
     cp "$port/phone/fork/"*.{cc,h} ohos/adapter/multiprocess/
   fi
+  patch --batch --fuzz=0 -p1 < "$phone/native/phone-multiprocess.patch"
+  patch --batch --fuzz=0 -p1 < "$phone/native/phone-private.patch"
+  patch --batch --fuzz=0 -p1 < "$phone/native/phone-private-window.patch"
   # Keep the SDK header and phone provider inside the disposable overlay.
   cp "$5" content/browser/webauth/phone_fido2_sdk.h
   cp "$phone/native/phone_passkeys.h" content/browser/webauth/

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 const src = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
 const methods = ['privateLinkActive', 'privateLinkTarget', 'privateLinkContext', 'openPrivateBackground',
-  'newPrivatePage', 'privateTabList', 'refreshPrivateTabs', 'clearPrivateSelection', 'privateLoaded'].map(name => {
+  'chromiumPrivate', 'newPrivatePage', 'privateTabList', 'refreshPrivateTabs', 'clearPrivateSelection', 'privateLoaded'].map(name => {
   const start = src.indexOf('  private ' + name + '(');
   assert.notEqual(start, -1, name);
   return src.slice(start, src.indexOf('\n  }', start) + 4);

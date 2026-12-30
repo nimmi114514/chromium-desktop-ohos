@@ -1,0 +1,268 @@
+--- a/chrome/browser/ui/ohos/execute_command_singleton.cc
++++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
+@@ -245,6 +245,8 @@
+ #include "components/reading_list/core/reading_list_entry.h"
+ #include "components/reading_list/core/reading_list_model.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/prefs/incognito_mode_prefs.h"
++#include "ohos/adapter/xcomponent/phone_private_window.h"
+ #include "components/bookmarks/browser/base_bookmark_model_observer.h"
+ #include "components/bookmarks/browser/bookmark_model.h"
+ #include "components/bookmarks/browser/bookmark_utils.h"
+@@ -5066,7 +5068,7 @@
+                       const std::string& value) {
+   auto* tabs = browser->GetTabStripModel();
+   auto* profile = browser->GetProfile();
+-  if (!tabs->SupportsTabGroups() || profile->IsOffTheRecord() || tabs->closing_all())
++  if (!tabs->SupportsTabGroups() || tabs->closing_all())
+     return;
+
+   auto input = base::JSONReader::Read(
+@@ -5108,7 +5110,7 @@
+     if (action == "newGroup" || !tabs->group_model()->ContainsTabGroup(*group))
+       return;
+     auto* local = tabs->group_model()->GetTabGroup(*group);
+-    auto* sync = tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
++    auto* sync = profile->IsOffTheRecord() ? nullptr : tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
+     const auto saved = sync ? sync->GetGroup(*group) : std::nullopt;
+     // Shared groups require collaboration-specific confirmation and flows.
+     if ((saved && saved->is_shared_tab_group()) ||
+@@ -5183,7 +5185,7 @@
+                                   static_cast<int>(range.length()) ||
+           PhonePreviewId::Get(local->GetFirstTab())->pending_group_sync_id.is_valid())
+         return;
+-      auto* sync = tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
++      auto* sync = profile->IsOffTheRecord() ? nullptr : tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
+       const auto saved = sync ? sync->GetGroup(*source) : std::nullopt;
+       if (saved && (saved->is_shared_tab_group() ||
+                     saved->saved_tabs().size() != range.length()))
+@@ -5210,7 +5212,7 @@
+       }
+       indices.clear();
+       std::map<tab_groups::TabGroupId, size_t> counts;
+-      auto* sync = tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
++      auto* sync = profile->IsOffTheRecord() ? nullptr : tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
+       for (int i = 0; i < tabs->count(); ++i) {
+         auto* tab = tabs->GetTabAtIndex(i);
+         const int id = static_cast<int>(tab->GetHandle().raw_value());
+@@ -5273,7 +5275,9 @@
+     tabs->ChangeTabGroupVisuals(*group, std::move(visual), /*is_customized=*/true);
+   }
+   if (creating) {
+-    if (auto* session = PhoneRegularSession::Get(profile))
++    if (profile->IsOffTheRecord())
++      SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("phoneCreatedGroup", group->ToString()));
++    else if (auto* session = PhoneRegularSession::Get(profile))
+       session->CreatedGroup(*group);
+   }
+ }
+@@ -5414,7 +5418,8 @@
+               entry->GetTimestamp().InMillisecondsSinceUnixEpoch()));
+       }
+     }
+-    tab.Set("previewKey", PhonePreviewKey(item));
++    if (!contents->GetBrowserContext()->IsOffTheRecord())
++      tab.Set("previewKey", PhonePreviewKey(item));
+     const auto* page = GetPhoneNativePage(contents->GetVisibleURL());
+     tab.Set("title", page ? page->title : base::UTF16ToUTF8(contents->GetTitle()));
+     if (tabs->SupportsTabGroups()) {
+@@ -6094,6 +6099,69 @@
+       return "无法添加此搜索引擎";
+   }
+   return {};
++}
++
++// The two widgets share one Ability, never a TabStripModel or storage partition.
++// Keep the surface until Browser has finished closing (including beforeunload).
++struct PhonePrivateWindow {
++  base::WeakPtr<BrowserWindowInterface> browser;
++  base::CallbackListSubscription closing;
++  base::CallbackListSubscription owner_closing;
++  base::CallbackListSubscription cancelled;
++};
++
++auto& PrivateWindows() {
++  static base::NoDestructor<std::map<int, PhonePrivateWindow>> windows;
++  return *windows;
++}
++
++void OpenPhonePrivateWindow(BrowserWindowInterface* owner, int widget) {
++  auto* profile = owner->GetProfile();
++  const int host = PhoneWidget(owner);
++  auto failed = [host, widget] {
++    SendPhoneMessage(host, base::DictValue().Set("privateFailed", widget));
++  };
++  if (widget <= 0 || !host || widget == host || owner->IsDeleteScheduled() ||
++      profile->IsOffTheRecord() || profile->ShutdownStarted() ||
++      content::RenderProcessHost::run_renderer_in_process() ||
++      !IncognitoModePrefs::IsIncognitoAllowed(profile) ||
++      PrivateWindows().contains(widget) || profile->HasPrimaryOTRProfile()) {
++    failed();
++    return;
++  }
++  BrowserWindowInterface* window = nullptr;
++  {
++    ohos::adapter::ScopedPhonePrivateWindow reservation(widget);
++    if (!reservation.valid()) {
++      failed();
++      return;
++    }
++    window = OpenEmptyWindow(profile->GetPrimaryOTRProfile(true),
++                             /*should_trigger_session_restore=*/false);
++  }
++  if (!window || PhoneWidget(window) != widget || !window->GetProfile()->IsOffTheRecord()) {
++    if (window) window->GetWindow()->Close();
++    failed();
++    return;
++  }
++  auto& binding = PrivateWindows()[widget];
++  binding.browser = window->GetWeakPtr();
++  binding.closing = window->RegisterBrowserDidClose(base::BindRepeating(
++      [](int host, int widget, BrowserWindowInterface*) {
++        PrivateWindows().erase(widget);
++        SendPhoneMessage(host, base::DictValue().Set("privateClosed", widget));
++      }, host, widget));
++  binding.cancelled = window->RegisterBrowserCloseCancelled(base::BindRepeating(
++      [](int host, int widget, BrowserWindowInterface*, BrowserWindowInterface::ClosingStatus) {
++        SendPhoneMessage(host, base::DictValue().Set("privateCloseCancelled", widget));
++      }, host, widget));
++  binding.owner_closing = owner->RegisterBrowserDidClose(base::BindRepeating(
++      [](int widget, BrowserWindowInterface*) {
++        auto it = PrivateWindows().find(widget);
++        if (it != PrivateWindows().end() && it->second.browser)
++          it->second.browser->GetWindow()->Close();
++      }, widget));
++  PublishPhoneTabs(window);
+ }
+
+ void RunPhoneAction(BrowserWindowInterface* browser, const std::string& action,
+@@ -7259,7 +7327,7 @@
+     if (navigation.CanGoBack()) {
+       navigation.GoBack();
+     } else if (tabs->count() > 1) {
+-      CloseWebContents(browser, contents, true);
++      CloseWebContents(browser, contents, !browser->GetProfile()->IsOffTheRecord());
+     } else if (browser->GetProfile()->IsOffTheRecord()) {
+       SendPhoneMessage(PhoneWidget(browser), base::DictValue().Set("closePrivateModel", true));
+     } else {
+@@ -7297,6 +7365,10 @@
+       if (from_empty) FinishPhoneTabReopen(tabs, tabs->GetActiveWebContents());
+     } else {
+       auto* closing = tabs->GetWebContentsAt(index);
++      if (browser->GetProfile()->IsOffTheRecord()) {
++        CloseWebContents(browser, closing, /*add_to_history=*/false);
++        return;
++      }
+       if (tabs->count() == 1)
+         AddEmptyPhoneHubSlot(browser);
+       CloseWebContents(browser, closing, true);
+@@ -7663,7 +7735,8 @@
+         signin ? "signin" : "failed"));
+     return;
+   }
+-  PhoneDownloadsObserver::Attach(browser->GetProfile(), widget);
++  if (!browser->GetProfile()->IsOffTheRecord())
++    PhoneDownloadsObserver::Attach(browser->GetProfile(), widget);
+   const int handle = static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value());
+   PhonePageColors::ObserveActive(active, widget, handle);
+   if (widget == g_deferred_phone_widget && !browser->GetProfile()->IsOffTheRecord())
+@@ -7783,7 +7856,54 @@
+         GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* item) {
+           if (PhoneWidget(item) != widget)
+             return true;
+-          const auto action = param.user_data.substr(split + 1);
++          auto action = param.user_data.substr(split + 1);
++          // Require both a private address and an active OTR binding. A stale
++          // private command must never be interpreted as regular navigation.
++          const bool otr = action.starts_with("otr:");
++          if (otr != item->GetProfile()->IsOffTheRecord() || item->IsDeleteScheduled())
++            return false;
++          if (otr) {
++            auto found = PrivateWindows().find(widget);
++            if (found == PrivateWindows().end() || found->second.browser.get() != item)
++              return false;
++            action.erase(0, 4);
++            if (action == "closePrivate") {
++              item->GetWindow()->Close();
++              return false;
++            }
++            // Only live tab operations cross this bridge. In particular, never
++            // restore, serialize, capture, or export the private tab strip.
++            static constexpr std::string_view allowed[] = {
++                "state", "phoneSurface", "toolbarInset", "keyboardShown", "hideKeyboard",
++                "exitPageFullscreen", "siteDialogReply", "open", "new", "select", "close",
++                "back", "forward", "systemBack", "reload", "stop", "desktopSite",
++                "find", "findPrevious", "endFind", "sharePage", "newGroup", "newInGroup",
++                "groupTabs", "ungroup", "ungroupAll", "nameGroup", "movePhoneTab"};
++            if (!std::ranges::contains(allowed, std::string_view(action)))
++              return false;
++          } else if (action == "createPrivate" && !phone_vault::IsVaultProcess()) {
++            int id;
++            if (base::StringToInt(param.url, &id)) {
++              // Creating a browser mutates GlobalBrowserCollection.
++              base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++                  FROM_HERE, base::BindOnce([](base::WeakPtr<BrowserWindowInterface> host, int id) {
++                    if (host) OpenPhonePrivateWindow(host.get(), id);
++                  }, item->GetWeakPtr(), id));
++            }
++            return false;
++          }
++          if (action == "phoneSurface") {
++            auto* page = item->GetTabStripModel()->GetActiveWebContents();
++            if (!page) return false;
++            if (param.url == "show") {
++              item->GetWindow()->Activate();
++              page->WasShown();
++              page->Focus();
++            } else if (param.url == "hide") {
++              page->WasHidden();
++            }
++            return false;
++          }
+           if (action == "phoneCacheVisibility") {
+             disk_cache::SetPhoneAppBackgrounded(param.url == "background");
+             return false;
+@@ -7818,7 +7938,9 @@
+               PublishPhoneTabs(window.get());
+             return false;
+           }
++          const auto target = item->GetWeakPtr();
+           RunPhoneAction(item, action, param.url);
++          if (!target || target->IsDeleteScheduled()) return false;
+           // Restore publishes the completed model. Preview and startup queries reply separately.
+           if (action != "listSavedGroups" && action != "deleteSavedGroup" &&
+               action != "scanPhoneTabs" && action != "tileOptions" &&
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -138,7 +138,8 @@
+                                   bool in_group,
+                                   base::OnceClosure execute) {
+   auto* tab = source ? tabs::TabInterface::MaybeGetFromContents(source) : nullptr;
+-  if (!tab || !tab->IsActivated() || source->GetBrowserContext()->IsOffTheRecord())
++  if (!tab || !tab->IsActivated() || !tab->GetBrowserWindowInterface() ||
++      tab->GetBrowserWindowInterface()->GetProfile() != source->GetBrowserContext())
+     return;
+   const PhoneContextLink link{source->GetWeakPtr(), target, in_group};
+   base::AutoReset<const PhoneContextLink*> scope(&g_phone_context_link, &link);
+--- a/chrome/browser/ui/ohos/phone_passwords.cc
++++ b/chrome/browser/ui/ohos/phone_passwords.cc
+@@ -89,8 +89,7 @@
+     content::WebContents* contents,
+     const PhoneLoginForm* returning = nullptr) {
+   if (contents->IsBeingDestroyed() ||
+-      contents->GetVisibility() != content::Visibility::VISIBLE ||
+-      contents->GetBrowserContext()->IsOffTheRecord())
++      contents->GetVisibility() != content::Visibility::VISIBLE)
+     return nullptr;
+   auto* frame = contents->GetFocusedFrame();
+   if (returning) {
+@@ -1126,8 +1125,7 @@
+
+ void PhoneKeyboardShown(content::WebContents* contents) {
+   if (contents->IsBeingDestroyed() ||
+-      contents->GetVisibility() != content::Visibility::VISIBLE ||
+-      contents->GetBrowserContext()->IsOffTheRecord())
++      contents->GetVisibility() != content::Visibility::VISIBLE)
+     return;
+   // The IME can be hidden and reopened with no DOM focus change. Never
+   // replay cached rows: bind a new request to the live document and field.

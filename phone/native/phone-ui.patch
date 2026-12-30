@@ -309,7 +309,7 @@
    }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -2,17 +2,297 @@
+@@ -2,17 +2,302 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
 
@@ -340,6 +340,9 @@
  #include "base/files/file_path.h"
  #include "base/functional/bind.h"
  #include "base/logging.h"
++#include "chrome/browser/trusted_vault/phone_biometric_upgrade.h"
++#include "base/task/bind_post_task.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
 +#include "chrome/common/chrome_isolated_world_ids.h"
 +#include "base/task/single_thread_task_runner.h"
 +#include "content/public/browser/render_frame_host.h"
@@ -559,6 +562,8 @@
 +#include "components/history/core/browser/top_sites.h"
 +#include "components/viz/common/frame_sinks/copy_output_result.h"
 +#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/touch_selection_controller_client_manager.h"
++#include "ui/touch_selection/touch_selection_controller.h"
 +#include "ui/gfx/codec/jpeg_codec.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/utf_string_conversions.h"
@@ -607,7 +612,7 @@
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-@@ -32,10 +312,40 @@
+@@ -32,10 +317,40 @@
  #include "ohos/adapter/file_manager/file_manager_adapter.h"
  #include "ui/aura/window.h"
  #include "ui/aura/window_tree_host.h"
@@ -648,7 +653,7 @@
 
  using namespace ohos::adapter;
 
-@@ -78,6 +388,7276 @@
+@@ -78,6 +393,7364 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -2317,6 +2322,11 @@
 +      else if (MatchesAccount(service, info) && !service->HasSyncConsent() &&
 +               !syncer::IsReplaceSyncPromosWithSignInPromosEnabled())
 +        signin_ui_util::EnableSyncFromSingleAccountPromo(profile_, info, signin_metrics::AccessPoint::kSettings);
++    } else if (action == "upgradePhoneBiometrics") {
++      if (value != base::NumberToString(revision_) || !CanUpgradeBiometrics(revision_) ||
++          !OpenBiometricUpgrade(browser, info)) {
++        SendPhoneMessage(widget_, base::DictValue().Set("phoneBiometricResult", false));
++      }
 +    } else if (action == "unlockPasskeys") {
 +      if (content::RenderProcessHost::run_renderer_in_process() &&
 +          MatchesAccount(service, info) && info.account_id == last_account_ &&
@@ -2443,6 +2453,74 @@
 +  void RefreshSync() {
 +    sync_update_queued_ = false;
 +    Publish(false);
++  }
++
++  bool CanUpgradeBiometrics(int revision) {
++    if (content::RenderProcessHost::run_renderer_in_process() || profile_->IsOffTheRecord() ||
++        !sync_.IsObserving() || revision != revision_) {
++      return false;
++    }
++    const auto info = Primary();
++    auto* service = sync_.GetSource();
++    return MatchesAccount(service, info) && info.account_id == last_account_ &&
++           service->GetActiveDataTypes().Has(syncer::WEBAUTHN_CREDENTIAL) &&
++           service->GetUserSettings()->GetSelectedTypes().Has(syncer::UserSelectableType::kPasswords);
++  }
++
++  bool OpenBiometricUpgrade(BrowserWindowInterface* browser, const CoreAccountInfo& info) {
++    auto* tabs = browser->GetTabStripModel();
++    auto* active = tabs->GetActiveWebContents();
++    if (!active || active->GetBrowserContext() != profile_ || info.gaia.empty())
++      return false;
++    for (int i = 0; i < tabs->count(); ++i) {
++      if (PhoneBiometricUpgrade::Get(tabs->GetWebContentsAt(i)))
++        return false;
++    }
++
++    // Let GAIA refresh an expired web session. Build the destination only from
++    // the current signed-in account, never from the caller or the omnibox.
++    const auto index = identity_.GetSource()->GetSessionIndexForPrimaryAccount().value_or(0);
++    const GURL url = phone_vault::PasskeyTarget(index, /*sign_in=*/true);
++    if (!url.is_valid())
++      return false;
++    auto contents = content::WebContents::Create(content::WebContents::CreateParams(profile_));
++    auto page = contents->GetWeakPtr();
++    auto request = std::make_unique<PhoneBiometricUpgrade>();
++    request->account = info.gaia;
++    request->authorized = base::BindRepeating(
++        [](base::WeakPtr<PhoneAccount> account, int revision, base::TimeTicks start) {
++          return account && account->CanUpgradeBiometrics(revision) &&
++                 base::TimeTicks::Now() - start < base::Minutes(10);
++        }, weak_factory_.GetWeakPtr(), revision_, base::TimeTicks::Now());
++    request->complete = base::BindPostTaskToCurrentDefault(base::BindOnce(
++        &PhoneAccount::FinishBiometricUpgrade, weak_factory_.GetWeakPtr(), revision_,
++        browser->GetWeakPtr(), active->GetWeakPtr(), page));
++    contents->SetUserData(&PhoneBiometricUpgrade::kKey, std::move(request));
++    tabs->AddWebContents(std::move(contents), -1, ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
++                         AddTabTypes::ADD_ACTIVE);
++    if (!page)
++      return false;
++    page->GetController().LoadURL(url, content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, {});
++    return true;
++  }
++
++  void FinishBiometricUpgrade(int revision, base::WeakPtr<BrowserWindowInterface> browser,
++                              base::WeakPtr<content::WebContents> caller,
++                              base::WeakPtr<content::WebContents> page, bool success) {
++    if (!browser || !PhoneBiometricUpgrade::Get(page.get()) || browser->IsDeleteScheduled())
++      return;
++    auto* tabs = browser->GetTabStripModel();
++    if (tabs->GetIndexOfWebContents(page.get()) < 0)
++      return;
++    if (tabs->GetActiveWebContents() == page.get()) {
++      if (CanUpgradeBiometrics(revision))
++        SendPhoneMessage(widget_, base::DictValue().Set("phoneBiometricResult", success));
++      const int index = caller ? tabs->GetIndexOfWebContents(caller.get()) : -1;
++      if (index >= 0)
++        tabs->ActivateTabAt(index);
++    }
++    if (page)
++      page->Close();
 +  }
 +
 +  void ResolveSyncError(BrowserWindowInterface* browser,
@@ -6555,7 +6633,7 @@
 +  }
 +  if (action == "account" || action == "accountSignin" || action == "accountSelect" ||
 +      action == "googlePreference" || action == "accountSignout" || action == "resolveSyncError" ||
-+      action == "unlockPasskeys" ||
++      action == "unlockPasskeys" || action == "upgradePhoneBiometrics" ||
 +      action == "phoneSignin" || action == "signinTerms" || action == "historySyncOptIn" || action == "syncEncryption") {
 +    if (!browser->GetProfile()->IsOffTheRecord())
 +      PhoneAccount::For(browser->GetProfile(), PhoneWidget(browser)).Handle(browser, action, value);
@@ -7396,6 +7474,9 @@
 +      }
 +    }
 +    SendPhoneMessage(PhoneWidget(browser), std::move(result));
++  } else if (action == "savePdf") {
++    if (!CanSavePage(browser) || !phone_pdf::Save(browser, contents, value))
++      NotifyPhonePageSave(browser, "failed");
 +  } else if (action == "sharePage" || action == "save") {
 +    int expected;
 +    auto* active = tabs->GetTabAtIndex(tabs->active_index());
@@ -7414,7 +7495,9 @@
 +      }
 +      return;
 +    }
-+    const bool allowed = document_url.SchemeIsHTTPOrHTTPS() && CanSavePage(browser);
++    // A PDF commits an inert HTML placeholder. Never archive it as a page.
++    const bool allowed = document_url.SchemeIsHTTPOrHTTPS() && CanSavePage(browser) &&
++                         phone_pdf::State(contents).empty();
 +    if (!allowed) {
 +      NotifyPhonePageSave(browser, "failed");
 +      return;
@@ -7425,7 +7508,7 @@
 +      if (!browser || !page ||
 +          browser->GetTabStripModel()->GetActiveWebContents() != page.get() ||
 +          !page->GetPrimaryMainFrame()->GetLastCommittedURL().EqualsIgnoringRef(url) ||
-+          !CanSavePage(browser.get())) return;
++          !phone_pdf::State(page.get()).empty() || !CanSavePage(browser.get())) return;
 +      if (decision == "view") {
 +        AddTabAt(browser.get(), url, -1, true);
 +        return;
@@ -7465,6 +7548,16 @@
 +    if (ui::InputMethodOHOS::IsPanelVisibleFor(ime) || action == "hideKeyboard") {
 +      if (ime)
 +        ime->SetVirtualKeyboardVisibilityIfEnabled(false);
++      return;
++    }
++    // The floating menu is temporarily absent during a drag or scroll.
++    // Back still belongs to an active touch range, not to tab history.
++    auto* widget_view = contents->GetRenderWidgetHostView();
++    auto* manager = widget_view ? widget_view->GetTouchSelectionControllerClientManager() : nullptr;
++    auto* selection = manager ? manager->GetTouchSelectionController() : nullptr;
++    if (selection && selection->active_status() ==
++                         ui::TouchSelectionController::ActiveStatus::kSelectionActive) {
++      contents->CollapseSelection();
 +      return;
 +    }
 +    if (navigation.CanGoBack()) {
@@ -7925,7 +8018,7 @@
  }
 
  // static
-@@ -128,12 +7708,68 @@
+@@ -128,12 +7789,68 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -9738,9 +9831,83 @@
    return base::FeatureList::IsEnabled(extensions_features::kApiGlicPrivate);
  }
  
+--- a/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
+@@ -1714,8 +1714,26 @@
+   GetFrame()->GetDocument()->UpdateStyleAndLayout(
+       DocumentUpdateReason::kSelection);
+
++  // RevealSelection alone stops when there is whitespace after the
++  // last visible word. Scroll the same layout box as drag selection,
++  // then resolve the extent again against the updated viewport.
++  gfx::Point target = point;
++  auto& viewport = GetFrame()->GetPage()->GetVisualViewport();
++  const int height = viewport.Size().height();
++  if (height > 0 && (point.y() < 0 || point.y() >= height)) {
++    auto selection = GetFrame()->Selection().ComputeVisibleSelectionInDomTree();
++    Node* focus = selection.IsRange() ? selection.Focus().AnchorNode() : nullptr;
++    if (focus && focus->GetLayoutObject()) {
++      if (auto* box = LayoutBox::FindAutoscrollable(focus->GetLayoutObject(),
++                                                   false)) {
++        box->Autoscroll(PhysicalOffset::FromPointFRound(
++            viewport.ViewportToRootFrame(gfx::PointF(point))));
++        target.set_y(std::clamp(point.y(), 0, height - 1));
++      }
++    }
++  }
+   GetFrame()->Selection().MoveRangeSelectionExtent(
+-      GetFrame()->View()->ViewportToFrame(point));
++      GetFrame()->View()->ViewportToFrame(target));
+ }
+
+ void WebLocalFrameImpl::MoveRangeSelection(
+--- a/content/browser/renderer_host/input/touch_selection_controller_client_aura.h
++++ b/content/browser/renderer_host/input/touch_selection_controller_client_aura.h
+@@ -15,6 +15,10 @@
+ #include "content/public/browser/touch_selection_controller_client_manager.h"
+ #include "ui/touch_selection/touch_selection_controller.h"
+ #include "ui/touch_selection/touch_selection_menu_runner.h"
++
++namespace aura {
++class Window;
++}
+
+ namespace ui {
+ class TouchSelectionMagnifierAura;
+@@ -45,6 +49,9 @@
+   // Called when |rwhva_|'s window is moved, to update the quick menu's
+   // position.
+   void OnWindowMoved();
++
++  // The phone compositor translates the web surface, not its Aura siblings.
++  void SetPhoneContentOffset(int offset);
+
+   // Called on first touch down/last touch up to hide/show the quick menu.
+   void OnTouchDown();
+@@ -121,6 +128,12 @@
+   // RenderWidgetHostViewAura tears down; null afterwards.
+   raw_ptr<RenderWidgetHostViewAura> rwhva_;
+
++  void ExtendAtViewportEdge();
++  base::RepeatingTimer edge_timer_;
++  gfx::PointF edge_extent_;
++  int phone_content_offset_ = 0;
++  std::unique_ptr<aura::Window> phone_handles_;
++
+   class InternalClient final : public TouchSelectionControllerClient {
+    public:
+     explicit InternalClient(RenderWidgetHostViewAura* rwhva) : rwhva_(rwhva) {}
 --- a/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
 +++ b/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
-@@ -13,6 +13,7 @@
+@@ -4,6 +4,7 @@
+
+ #include "content/browser/renderer_host/input/touch_selection_controller_client_aura.h"
+
++#include <algorithm>
+ #include <set>
+
+ #include "base/functional/bind.h"
+@@ -13,6 +14,7 @@
  #include "content/browser/renderer_host/render_widget_host_impl.h"
  #include "content/browser/renderer_host/render_widget_host_view_aura.h"
  #include "content/public/browser/context_menu_params.h"
@@ -9748,7 +9915,128 @@
  #include "content/public/browser/render_view_host.h"
  #include "third_party/blink/public/mojom/input/input_handler.mojom-shared.h"
  #include "ui/aura/client/cursor_client.h"
-@@ -524,6 +525,9 @@
+@@ -38,6 +40,9 @@
+ // Delay before showing the quick menu, in milliseconds.
+ constexpr int kQuickMenuDelayInMs = 100;
+
++// Follow the symmetric non-iOS LayoutBox autoscroll belt, in view DIPs.
++constexpr int kPhoneEdgeBelt = 20;
++
+ }  // namespace
+
+ // An aura::Env event observer that hides touch selection ui on mouse and
+@@ -120,6 +125,7 @@
+ }
+
+ void TouchSelectionControllerClientAura::Detach() {
++  edge_timer_.Stop();
+   rwhva_ = nullptr;
+   internal_client_.Detach();
+   env_event_observer_.reset();
+@@ -129,6 +135,18 @@
+
+ void TouchSelectionControllerClientAura::OnWindowMoved() {
+   UpdateQuickMenu();
++}
++
++void TouchSelectionControllerClientAura::SetPhoneContentOffset(int offset) {
++  if (!rwhva_ || phone_content_offset_ == offset)
++    return;
++  phone_content_offset_ = offset;
++  if (phone_handles_) {
++    gfx::Transform translation;
++    translation.Translate(0, offset);
++    phone_handles_->SetTransform(translation);
++    UpdateQuickMenu();
++  }
+ }
+
+ void TouchSelectionControllerClientAura::OnTouchDown() {
+@@ -251,6 +269,8 @@
+     return;
+   }
+
++  if (active_client_ != client)
++    edge_timer_.Stop();
+   active_client_ = client;
+   active_menu_client_ = menu_client;
+   manager_selection_start_ = start;
+@@ -333,6 +353,8 @@
+                 gfx::ToRoundedRect(weak_this->rwhva_->selection_controller()
+                                        ->GetVisibleRectBetweenBounds());
+
++            anchor_rect.Offset(0, weak_this->phone_content_offset_);
++
+             // Clip the anchor rect to the rwhva bounds and only show the menu
+             // if there is at least some (possibly zero-area) overlap. We use
+             // `InclusiveIntersect` rather than checking `IsEmpty` here, since
+@@ -455,7 +477,49 @@
+
+ void TouchSelectionControllerClientAura::MoveRangeSelectionExtent(
+     const gfx::PointF& extent) {
++  // Keep Android's range anchor and directional word selection. The
++  // fingertip, not the handle centre, determines entry into the edge belt.
++  edge_extent_ = extent;
++  if (rwhva_ && handle_drag_in_progress_) {
++    const auto& touch = rwhva_->event_handler()->pointer_state();
++    const int height = rwhva_->GetVisibleViewportSize().height();
++    if (touch.GetPointerCount() == 1 && height > 2 * kPhoneEdgeBelt &&
++        (touch.GetY(0) < kPhoneEdgeBelt ||
++         touch.GetY(0) > height - kPhoneEdgeBelt)) {
++      if (!edge_timer_.IsRunning()) {
++        edge_timer_.Start(FROM_HERE, base::Milliseconds(32), this,
++                          &TouchSelectionControllerClientAura::ExtendAtViewportEdge);
++      }
++      return;
++    }
++  }
++  edge_timer_.Stop();
+   active_client_->MoveRangeSelectionExtent(extent);
++}
++
++void TouchSelectionControllerClientAura::ExtendAtViewportEdge() {
++  if (!rwhva_ || !handle_drag_in_progress_ || !rwhva_->IsShowing() ||
++      !rwhva_->HasFocus()) {
++    edge_timer_.Stop();
++    return;
++  }
++  const auto& touch = rwhva_->event_handler()->pointer_state();
++  const int height = rwhva_->GetVisibleViewportSize().height();
++  if (touch.GetPointerCount() != 1 || height <= 2 * kPhoneEdgeBelt) {
++    edge_timer_.Stop();
++    return;
++  }
++  const float y = touch.GetY(0);
++  const float depth = kPhoneEdgeBelt - std::min(y, height - y);
++  if (depth <= 0) {
++    edge_timer_.Stop();
++    return;
++  }
++  // Continue hitting the next part of the document even with a stationary
++  // finger. Bound the step so that the range cannot jump a screenful.
++  const float step = std::clamp(depth * 0.6f, 1.f, 12.f);
++  active_client_->MoveRangeSelectionExtent(
++      gfx::PointF(edge_extent_.x(), y < kPhoneEdgeBelt ? -step : height + step));
+ }
+
+ void TouchSelectionControllerClientAura::InternalClient::
+@@ -505,6 +569,7 @@
+       break;
+     case ui::SELECTION_HANDLES_CLEARED:
+     case ui::INSERTION_HANDLE_CLEARED:
++      edge_timer_.Stop();
+       env_event_observer_.reset();
+       quick_menu_requested_ = false;
+       UpdateQuickMenu();
+@@ -516,6 +581,7 @@
+       break;
+     case ui::SELECTION_HANDLE_DRAG_STOPPED:
+     case ui::INSERTION_HANDLE_DRAG_STOPPED:
++      edge_timer_.Stop();
+       handle_drag_in_progress_ = false;
+       UpdateQuickMenu();
+       HideMagnifier();
+@@ -524,6 +590,9 @@
      case ui::INSERTION_HANDLE_MOVED:
        UpdateQuickMenu();
        if (handle_drag_in_progress_) {
@@ -9758,6 +10046,29 @@
          ShowMagnifier();
        }
        break;
+@@ -557,8 +626,20 @@
+   // This function is purely related to the top-level view's window, so it
+   // is always handled here and never in
+   // TouchSelectionControllerClientChildFrame.
+-  return std::unique_ptr<ui::TouchHandleDrawable>(
+-      new ui::TouchHandleDrawableAura(rwhva_->GetNativeView()));
++  // Keep selection, hit testing and drag updates in content DIPs. Translate
++  // only the drawing parent, like Android ViewAndroid::content_offset().
++  if (!phone_handles_) {
++    phone_handles_ = std::make_unique<aura::Window>(nullptr);
++    phone_handles_->Init(ui::LAYER_NOT_DRAWN);
++    phone_handles_->set_owned_by_parent(false);
++    phone_handles_->SetEventTargetingPolicy(aura::EventTargetingPolicy::kNone);
++    rwhva_->GetNativeView()->AddChild(phone_handles_.get());
++    gfx::Transform translation;
++    translation.Translate(0, phone_content_offset_);
++    phone_handles_->SetTransform(translation);
++    phone_handles_->Show();
++  }
++  return std::make_unique<ui::TouchHandleDrawableAura>(phone_handles_.get());
+ }
+
+ void TouchSelectionControllerClientAura::DidScroll() {}
 --- /dev/null
 +++ b/content/public/browser/ohos_phone_gesture_client.h
 @@ -0,0 +1,46 @@
@@ -9999,7 +10310,7 @@
  }
 
  std::string_view RenderWidgetHostViewAura::GetLogContext() const {
-@@ -3040,6 +3161,18 @@
+@@ -3040,6 +3161,20 @@
 
    // TODO(crbug.com/40219248): Remove toSkColor and make all SkColor4f.
    SetContentBackgroundColor(metadata.root_background_color.toSkColor());
@@ -10009,6 +10320,8 @@
 +    phone_content_offset_y_ = std::round(bars.top_controls_height *
 +                                         bars.top_controls_shown_ratio) /
 +                              GetDeviceScaleFactor();
++    selection_controller_client_->SetPhoneContentOffset(
++        std::round(phone_content_offset_y_));
 +    if (phone_controls_ratio_ != bars.top_controls_shown_ratio) {
 +      phone_controls_ratio_ = bars.top_controls_shown_ratio;
 +      client->OnPhoneControlsRatio(phone_controls_ratio_);
@@ -10018,6 +10331,19 @@
    if (inset_surface_id_.is_valid() && metadata.local_surface_id &&
        metadata.local_surface_id.value().is_valid() &&
        metadata.local_surface_id.value().IsSameOrNewerThan(inset_surface_id_)) {
+@@ -3631,8 +3766,10 @@
+       ui::GestureConfiguration::GetInstance()->long_press_time_in_ms());
+   tsc_config.tap_slop = ui::GestureConfiguration::GetInstance()
+                             ->max_touch_move_in_pixels_for_click();
+-  tsc_config.enable_longpress_drag_selection =
+-      features::IsTouchTextEditingRedesignEnabled();
++  // Android enables LongPressDragSelector from M and hides the handle
++  // under the dragging finger from P. Let the existing controller own MOVE.
++  tsc_config.enable_longpress_drag_selection = true;
++  tsc_config.hide_active_handle = true;
+   selection_controller_ = std::make_unique<ui::TouchSelectionController>(
+       selection_controller_client_.get(), tsc_config);
+ }
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -3,6 +3,8 @@
@@ -11210,7 +11536,7 @@
  #include <memory>
  
  #include "base/check_op.h"
-@@ -66,7 +88,107 @@
+@@ -66,7 +88,111 @@
  
  // ChromeViewsDelegate --------------------------------------------------------
  
@@ -11291,6 +11617,10 @@
 +                const std::string& choice) {
 +    id_ = 0;
 +    auto contents = std::exchange(contents_, {});
++    if (choice == "clearSelection" && contents) {
++      contents->CollapseSelection();
++      return;
++    }
 +    if (choice == "vault" && contents && login) {
 +      std::move(login).Run();
 +      return;
@@ -15273,7 +15603,7 @@
 
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/phone_vault.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,67 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -15288,6 +15618,19 @@
 +
 +namespace phone_vault {
 +
++inline GURL PasskeyTarget(size_t index, bool sign_in) {
++  const auto* urls = GaiaUrls::GetInstance();
++  const GURL url = urls->SigninChromePasskeyUnlockUrl(index);
++  if (!IsVaultURL(url) || !urls->gaia_origin().IsSameOriginWith(url))
++    return {};
++  if (!sign_in)
++    return url;
++  return net::AppendQueryParameter(
++      net::AppendQueryParameter(urls->gaia_url().Resolve("/ServiceLogin"),
++                                "authuser", base::NumberToString(index)),
++      "continue", url.spec());
++}
++
 +// The one-shot handoff contains only the action and GAIA cookie-jar index.
 +// Reconstruct the destination here, never from a Want or a web redirect.
 +inline GURL VaultTarget(bool sign_in = false) {
@@ -15301,15 +15644,7 @@
 +  }
 +  const auto* urls = GaiaUrls::GetInstance();
 +  if (request[0] == 'p' || request[0] == 'b') {
-+    const GURL url = urls->SigninChromePasskeyUnlockUrl(index);
-+    if (!IsVaultURL(url) || !urls->gaia_origin().IsSameOriginWith(url))
-+      return {};
-+    if (!sign_in)
-+      return url;
-+    return net::AppendQueryParameter(
-+        net::AppendQueryParameter(urls->gaia_url().Resolve("/ServiceLogin"),
-+                                  "authuser", base::NumberToString(index)),
-+        "continue", url.spec());
++    return PasskeyTarget(index, sign_in);
 +  }
 +  const GURL url = request[0] <= '4'
 +      ? urls->SigninChromeSyncKeysRetrievalUrl(index)
@@ -16020,15 +16355,16 @@
  }
 --- a/chrome/browser/ui/webauthn/authenticator_request_window.cc
 +++ b/chrome/browser/ui/webauthn/authenticator_request_window.cc
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,8 @@
  #include <utility>
 
  #include "base/command_line.h"
 +#include "base/supports_user_data.h"
++#include "chrome/browser/trusted_vault/phone_biometric_upgrade.h"
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
  #include "base/memory/raw_ptr.h"
-@@ -37,6 +38,7 @@
+@@ -37,6 +39,7 @@
  #include "components/trusted_vault/trusted_vault_histograms.h"
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/navigation_handle.h"
@@ -16036,7 +16372,7 @@
  #include "content/public/browser/web_contents_observer.h"
  #include "device/fido/enclave/metrics.h"
  #include "device/fido/public/features.h"
-@@ -179,6 +181,9 @@
+@@ -179,6 +182,9 @@
    base::OnceCallback<void(bool)> callback_;
  };
 
@@ -16046,21 +16382,26 @@
  // Shows a pop-up window containing some WebAuthn-related UI. This object
  // owns itself.
  class AuthenticatorRequestWindow
-@@ -196,8 +201,21 @@
+@@ -196,8 +202,26 @@
      Profile* const profile =
          Profile::FromBrowserContext(caller_web_contents->GetBrowserContext())
              ->GetOriginalProfile();
 +    const bool phone =
 +        base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui");
-+    if (phone && content::RenderProcessHost::run_renderer_in_process() &&
-+        step_ == AuthenticatorRequestDialogModel::Step::kGPMRecoverSecurityDomain) {
++    const bool private_caller =
++        caller_web_contents->GetBrowserContext()->IsOffTheRecord();
++    // Never insert a regular-profile GAIA tab into an OTR tab strip.
++    if (phone && (private_caller ||
++                  (content::RenderProcessHost::run_renderer_in_process() &&
++                   step_ == AuthenticatorRequestDialogModel::Step::kGPMRecoverSecurityDomain))) {
 +      // The normal single-process renderer cannot expose GAIA's private
 +      // API. Offer the existing isolated restart, without carrying an RP
 +      // challenge, origin, or pending credentials across the restart.
 +      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 +          FROM_HERE, base::BindOnce(&AuthenticatorRequestWindow::OfferIsolatedUnlock,
 +                                    weak_ptr_factory_.GetWeakPtr(),
-+                                    caller_web_contents->GetWeakPtr()));
++                                    private_caller ? base::WeakPtr<content::WebContents>()
++                                                   : caller_web_contents->GetWeakPtr()));
 +      return;
 +    }
      // If the profile is shutting down, don't attempt to create a pop-up.
@@ -16069,7 +16410,7 @@
          BrowserWindowInterface::CreationStatus::kOk) {
        return;
      }
-@@ -207,30 +225,39 @@
+@@ -207,30 +231,39 @@
      BrowserWindowInterface* const caller_browser =
          GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
              caller_web_contents);
@@ -16093,6 +16434,7 @@
 -        BrowserWindowCreateParams::ValueSpecified::kSpecified;
 -    BrowserWindowInterface* browser =
 -        CreateBrowserWindow(std::move(browser_params));
+-
 +    if (!caller_browser)
 +      return;
 +    BrowserWindowInterface* browser = caller_browser;
@@ -16117,7 +16459,7 @@
 +          BrowserWindowCreateParams::ValueSpecified::kSpecified;
 +      browser =
 +          CreateBrowserWindow(std::move(browser_params));
-
++
 +    }
      content::WebContents::CreateParams webcontents_params(profile);
      std::unique_ptr<content::WebContents> web_contents =
@@ -16129,7 +16471,7 @@
      WebContentsObserver::Observe(web_contents.get());
 
      signin::IdentityManager* identity_manager =
-@@ -283,10 +310,25 @@
+@@ -283,10 +316,25 @@
          NOTREACHED();
      }
 
@@ -16157,7 +16499,7 @@
 
      if (navigation_handle &&
          step_ ==
-@@ -301,6 +343,8 @@
+@@ -301,6 +349,8 @@
        }
      }
 
@@ -16166,7 +16508,7 @@
      browser->GetTabStripModel()->AddWebContents(
          std::move(web_contents), /*index=*/0,
          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-@@ -346,9 +390,31 @@
+@@ -346,9 +396,31 @@
    }
 
   private:
@@ -16199,7 +16541,7 @@
      }
      delete this;
    }
-@@ -369,6 +435,7 @@
+@@ -369,6 +441,7 @@
    raw_ptr<AuthenticatorRequestDialogModel> model_;
    std::unique_ptr<ReauthWebContentsObserver> reauth_observer_;
    std::unique_ptr<PasskeyResetWebContentsObserver> passkey_reset_observer_;
@@ -16207,12 +16549,13 @@
    base::WeakPtr<content::WebContents> web_contents_weak_ptr_;
    base::ScopedObservation<AuthenticatorRequestDialogModel,
                            AuthenticatorRequestWindow>
-@@ -378,6 +445,10 @@
+@@ -378,6 +451,11 @@
 
  }  // namespace
 
 +bool IsPhonePasskeyRecoveryTab(content::WebContents* contents) {
-+  return contents && contents->GetUserData(&kPhoneRecoveryKey);
++  return contents && (contents->GetUserData(&kPhoneRecoveryKey) ||
++                      PhoneBiometricUpgrade::Get(contents));
 +}
 +
  void ShowAuthenticatorRequestWindow(content::WebContents* web_contents,
@@ -16545,12 +16888,20 @@
  namespace {
 
  std::string ToString(EnclaveManager::ActionForUMA action) {
-@@ -366,6 +341,51 @@
+@@ -209,6 +184,7 @@
+ struct EnclaveManager::PendingAction {
+   base::OnceCallback<void(ActionOutcome)> callback;
+   base::flat_set<GaiaId> gaia_ids_to_remove;
++  bool phone_biometric_upgrade = false;
+   bool want_registration = false;
+   bool renew_pin = false;
+   std::unique_ptr<StoreKeysArgs> store_keys_args;
+@@ -366,6 +342,51 @@
    return std::vector<uint8_t>(span.begin(), span.end());
  }
 
-+// Only the one-shot, isolated account verification process can replace a
-+// PIN-only registration. A normal WebAuthn request must never do so.
++// Single-process verification uses the one-shot account process. In a
++// multiprocess browser, the upgrade request is scoped to one PendingAction.
 +bool PhoneUpgradeRequested() {
 +  return base::CommandLine::ForCurrentProcess()
 +      ->GetSwitchValueASCII(phone_vault::kVaultSwitch).starts_with("b:");
@@ -16597,7 +16948,7 @@
  std::string VecToString(base::span<const uint8_t> v) {
    return std::string(base::as_string_view(v));
  }
-@@ -1228,6 +1248,10 @@
+@@ -1228,6 +1249,10 @@
    }
 
    ~StateMachine() {
@@ -16608,7 +16959,7 @@
      if (action_->callback) {
        std::move(action_->callback)
            .Run(ActionOutcome::kStateMachineHasBeenDestroyed);
-@@ -1938,7 +1962,7 @@
+@@ -1938,7 +1963,7 @@
      DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
      state_ = State::kGeneratingKeys;
 
@@ -16617,7 +16968,7 @@
 
      AreUserVerifyingKeysSupported(base::BindOnce(
          [](base::WeakPtr<StateMachine> state_machine,
-@@ -2072,7 +2096,7 @@
+@@ -2072,7 +2097,7 @@
      if (std::holds_alternative<UVSigningKey>(maybe_uv_key)) {
        auto uv_key = std::move(std::get<UVSigningKey>(maybe_uv_key));
        if (uv_key) {
@@ -16626,7 +16977,7 @@
              base::MakeRefCounted<crypto::RefCountedUserVerifyingSigningKey>(
                  std::move(uv_key));
          user_->set_deferred_uv_key_creation(false);
-@@ -2082,38 +2106,42 @@
+@@ -2082,38 +2107,42 @@
        user_->set_deferred_uv_key_creation(true);
      }
 
@@ -16677,7 +17028,7 @@
        manager_->WriteState(&local_state_);
      }
 
-@@ -2140,8 +2168,8 @@
+@@ -2140,8 +2169,8 @@
          std::move(token),
          /*reauthentication_token=*/std::nullopt,
          BuildRegistrationMessage(
@@ -16688,7 +17039,7 @@
          enclave::EnclaveTransactionTypeForUMA::kDeviceRegister,
          enclave::SigningCallback(),
          base::BindOnce(&StateMachine::OnEnclaveResponse,
-@@ -2178,7 +2206,8 @@
+@@ -2178,7 +2207,8 @@
      }
 
      user_->set_registered(true);
@@ -16698,7 +17049,7 @@
      state_ = State::kNextAction;
    }
 
-@@ -2202,7 +2231,7 @@
+@@ -2202,7 +2232,7 @@
          cbor::Value(
              BuildSecretWrappingEnclaveRequest(new_security_domain_secrets_)),
          enclave::EnclaveTransactionTypeForUMA::kKeysWrapSecrets,
@@ -16707,7 +17058,7 @@
          base::BindOnce(
              [](base::WeakPtr<StateMachine> machine,
                 base::expected<cbor::Value, enclave::TransactError> response) {
-@@ -2277,11 +2306,16 @@
+@@ -2277,11 +2307,16 @@
        case trusted_vault::TrustedVaultRegistrationStatus::kSuccess:
        case trusted_vault::TrustedVaultRegistrationStatus::kAlreadyRegistered:
          user_->set_joined(true);
@@ -16725,7 +17076,7 @@
          Stop(
              ActionOutcome::kDoJoiningDomainFailedTrustedVaultRegistrationError);
          break;
-@@ -3039,6 +3073,20 @@
+@@ -3039,6 +3074,21 @@
          return;
        }
      }
@@ -16733,7 +17084,8 @@
 +      // Only stage after fresh GAIA keys and a valid PIN fallback are available.
 +      // Work on StateMachine's copy. Persist nothing until the new device joins.
 +      const auto& keys = action_->opportunistic_store_keys_args;
-+      if (!PhoneUpgradeRequested() || system_uv != SystemUv::kSupported ||
++      if ((!action_->phone_biometric_upgrade && !PhoneUpgradeRequested()) ||
++          system_uv != SystemUv::kSupported ||
 +          !wrapped_pin || !user_->joined() || !user_->wrapped_uv_private_key().empty() ||
 +          !keys || keys->gaia_id != primary_account_info_->gaia || keys->keys.empty() ||
 +          !user_->wrapped_security_domain_secrets().contains(keys->keys.back().version)) {
@@ -16746,7 +17098,7 @@
      // As next steps we are adding the current device to account and registering
      // the GPM PIN.
      action_->store_keys_args =
-@@ -3215,6 +3263,31 @@
+@@ -3215,6 +3265,31 @@
    bool processing_ = false;
 
    const std::unique_ptr<EnclaveManager::PendingAction> action_;
@@ -16778,7 +17130,7 @@
 
    std::unique_ptr<StoreKeysArgs> store_keys_args_for_joining_;
    base::flat_map<int32_t, std::vector<uint8_t>> new_security_domain_secrets_;
-@@ -3744,43 +3817,7 @@
+@@ -3744,43 +3819,7 @@
          DCHECK_CALLED_ON_VALID_SEQUENCE(enclave_manager->sequence_checker_);
 
          auto signing_callback = base::BindOnce(
@@ -16823,7 +17175,44 @@
              enclave_manager->user_->device_id(),
              std::move(message_to_be_signed), std::move(result_callback));
 
-@@ -4377,7 +4414,11 @@
+@@ -4353,6 +4392,36 @@
+   }
+ }
+
++void EnclaveManager::UpgradePhoneBiometrics(
++    const GaiaId& gaia_id,
++    std::vector<TrustedVaultKeyAndVersion> keys,
++    Callback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!IsStoringKeysFromOutOfContextRetrievalEnabled() || !IsReady() ||
++      !primary_account_info_ || primary_account_info_->gaia != gaia_id ||
++      !user_->wrapped_uv_private_key().empty() || !user_->has_wrapped_pin() ||
++      keys.empty() || store_keys_lock_depth_ || has_pending_keys() ||
++      state_machine_ || !pending_actions_.empty()) {
++    std::move(callback).Run(false);
++    return;
++  }
++
++  // Do not store the intent on the profile or route these keys through the
++  // pending-key cache. Reuse the PIN check and staged registration below.
++  auto action = std::make_unique<PendingAction>();
++  action->phone_biometric_upgrade = true;
++  action->opportunistic_store_keys_args = std::make_unique<StoreKeysArgs>();
++  action->opportunistic_store_keys_args->gaia_id = gaia_id;
++  action->opportunistic_store_keys_args->keys = std::move(keys);
++  action->callback = base::BindOnce(
++      [](Callback done, ActionOutcome outcome) {
++        std::move(done).Run(outcome == ActionOutcome::kSuccess);
++      },
++      std::move(callback));
++  pending_actions_.emplace_back(std::move(action));
++  Act();
++}
++
+ void EnclaveManager::StoreKeysFromOutOfContextRetrieval(
+     const GaiaId& gaia_id,
+     std::vector<TrustedVaultKeyAndVersion> keys) {
+@@ -4377,7 +4446,11 @@
      bool is_registered) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -18659,6 +19048,16 @@
  #endif  // BUILDFLAG(IS_ANDROID)
  #if BUILDFLAG(IS_WIN)
      {"omnibox-on-device-head-suggestions",
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.h
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.h
+@@ -307,6 +307,7 @@
+   // Stores the current state of the active pointers targeting this
+   // object.
+   ui::MotionEventAura pointer_state_;
++  bool selection_owns_touch_ = false;
+
+   // The following are not owned. They should outlive |this|
+   raw_ptr<RenderWidgetHostImpl> host_;
 --- a/content/browser/renderer_host/render_widget_host_view_event_handler.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
 @@ -3,6 +3,8 @@
@@ -18670,7 +19069,7 @@
 
  #include "base/command_line.h"
  #include "base/metrics/user_metrics.h"
-@@ -509,6 +511,18 @@
+@@ -509,9 +511,25 @@
      return;
    }
 
@@ -18689,7 +19088,36 @@
    blink::WebTouchEvent touch_event;
    bool handled =
        delegate_->selection_controller()->WillHandleTouchEvent(pointer_state_);
-@@ -578,6 +592,30 @@
++  if (had_no_pointer)
++    selection_owns_touch_ = false;
++  if (handled)
++    selection_owns_touch_ = true;
+   if (handled) {
+     event->SetHandled();
+   } else {
+@@ -563,6 +581,21 @@
+     return;
+   }
+
++  // Aura may synthesize a scroll begin from the original unconsumed
++  // DOWN even after LongPressDragSelector has consumed the move.
++  if (event->details().device_type() == ui::GestureDeviceType::DEVICE_TOUCHSCREEN) {
++    const auto type = event->type();
++    if (selection_owns_touch_ &&
++        (type == ui::EventType::kGestureScrollBegin ||
++         type == ui::EventType::kGestureScrollUpdate ||
++         type == ui::EventType::kGestureScrollEnd ||
++         type == ui::EventType::kScrollFlingStart)) {
++      event->SetHandled();
++      return;
++    }
++    if (type == ui::EventType::kGestureScrollBegin)
++      delegate_->selection_controller()->OnScrollBeginEvent();
++  }
+   HandleGestureForTouchSelection(event);
+   if (event->handled())
+     return;
+@@ -578,6 +611,30 @@
    }
 
    blink::WebGestureEvent gesture = ui::MakeWebGestureEvent(*event);
@@ -19079,3 +19507,105 @@
      quad->is_reflection = is_reflection_;
      if (override_child_paint_flags()) {
        quad->override_child_filter_quality = GetFilterQuality();
+--- a/chrome/browser/webauthn/enclave_manager.h
++++ b/chrome/browser/webauthn/enclave_manager.h
+@@ -473,6 +473,12 @@
+       std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys,
+       std::optional<trusted_vault::TrustedVaultUserActionTriggerForUMA>
+           user_action_trigger);
++  // Explicit upgrade from an already registered PIN-only phone. The result
++  // belongs to the initiating tab, never to another web sign-in.
++  void UpgradePhoneBiometrics(
++      const GaiaId& gaia_id,
++      std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys,
++      Callback callback);
+   bool IsStoringKeysFromOutOfContextRetrievalEnabled();
+
+   // Slowly compute a PIN claim for the given PIN for submission to the enclave.
+--- a/chrome/browser/trusted_vault/trusted_vault_encryption_keys_tab_helper.cc
++++ b/chrome/browser/trusted_vault/trusted_vault_encryption_keys_tab_helper.cc
+@@ -20,6 +20,8 @@
+ #include "build/buildflag.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/signin/google_accounts_private_api_util.h"
++#include "chrome/browser/trusted_vault/phone_biometric_upgrade.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "chrome/browser/trusted_vault/trusted_vault_service_factory.h"
+ #include "chrome/browser/webauthn/enclave_manager.h"
+ #include "chrome/browser/webauthn/enclave_manager_factory.h"
+@@ -176,6 +178,30 @@
+         trusted_vault_service_ == nullptr);
+
+     if (security_domain == trusted_vault::SecurityDomainId::kPasskeys) {
++      // The normal origin and dedicated-process checks run before this API
++      // is exposed. Do not forward the upgrade to another tab, account or an
++      // unrelated pending WebAuthn operation.
++      auto& frame = receivers_.CurrentTargetFrame();
++      auto* contents = content::WebContents::FromRenderFrameHost(&frame);
++      if (auto* upgrade = PhoneBiometricUpgrade::Get(contents)) {
++        if (upgrade->complete && frame.IsInPrimaryMainFrame()) {
++          const bool local_only =
++              base::FeatureList::IsEnabled(device::kWebAuthnLocalGpmPasskeys) &&
++              device::kWebAuthnLocalGpmPasskeysMode.Get() ==
++                  device::LocalGpmPasskeysMode::kAllUsers;
++          if (!local_only && enclave_manager_ &&
++              !contents->GetBrowserContext()->IsOffTheRecord() &&
++              contents->GetVisibility() == content::Visibility::VISIBLE &&
++              gaia_id == upgrade->account && upgrade->authorized.Run()) {
++            enclave_manager_->UpgradePhoneBiometrics(
++                gaia_id, std::move(keys), std::move(upgrade->complete));
++          } else {
++            std::move(upgrade->complete).Run(false);
++          }
++        }
++        std::move(done_cb).Run();
++        return;
++      }
+       if (!base::FeatureList::IsEnabled(device::kWebAuthnLocalGpmPasskeys)) {
+         if (enclave_manager_) {
+           enclave_manager_->StoreKeys(gaia_id, std::move(keys),
+@@ -348,6 +374,14 @@
+     return;
+   }
+
++  // Navigating away from the verified origin ends the request. Neither a
++  // later return to GAIA nor a delayed completion may claim a reused tab.
++  if (navigation_handle->IsInPrimaryMainFrame() && navigation_handle->HasCommitted() &&
++      PhoneBiometricUpgrade::Get(web_contents()) &&
++      !ShouldExposeGoogleAccountsPrivateApi(navigation_handle)) {
++    web_contents()->RemoveUserData(&PhoneBiometricUpgrade::kKey);
++  }
++
+   if (ShouldExposeGoogleAccountsPrivateApi(navigation_handle)) {
+     EncryptionKeyApi::CreateForCurrentDocument(
+         navigation_handle->GetRenderFrameHost(), enclave_manager_,
+--- /dev/null
++++ b/chrome/browser/trusted_vault/phone_biometric_upgrade.h
+@@ -0,0 +1,27 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_TRUSTED_VAULT_PHONE_BIOMETRIC_UPGRADE_H_
++#define CHROME_BROWSER_TRUSTED_VAULT_PHONE_BIOMETRIC_UPGRADE_H_
++
++#include "base/functional/callback.h"
++#include "base/supports_user_data.h"
++#include "content/public/browser/web_contents.h"
++#include "google_apis/gaia/gaia_id.h"
++
++// Only a browser-created, user-confirmed verification tab gets this one-shot
++// request. A normal GAIA navigation, including in another tab, cannot opt in.
++struct PhoneBiometricUpgrade : public base::SupportsUserData::Data {
++  static constexpr char kKey = 0;
++  static PhoneBiometricUpgrade* Get(content::WebContents* contents) {
++    return contents ? static_cast<PhoneBiometricUpgrade*>(
++                          contents->GetUserData(&kKey)) : nullptr;
++  }
++
++  GaiaId account;
++  base::RepeatingCallback<bool()> authorized;
++  base::OnceCallback<void(bool)> complete;
++};
++
++#endif  // CHROME_BROWSER_TRUSTED_VAULT_PHONE_BIOMETRIC_UPGRADE_H_

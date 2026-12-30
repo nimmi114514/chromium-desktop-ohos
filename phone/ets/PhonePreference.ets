@@ -326,6 +326,7 @@ export struct PhoneActionButton {
   @Prop available: boolean = true;
   @Prop tint: ResourceColor | undefined = undefined;
   @Prop inMenu: boolean = false;
+  @Prop highlight: boolean = false;
   activate: () => void = () => {};
 
   build() {
@@ -333,9 +334,11 @@ export struct PhoneActionButton {
       Stack() {
         Stack() {
           Image(this.source).width(24).height(24).focusable(false)
-            .fillColor(this.available ? (this.tint ?? this.colors.ink) : this.colors.menuIconDisabled)
+            .fillColor(this.highlight ? this.colors.onSelected :
+              this.available ? (this.tint ?? this.colors.ink) : this.colors.menuIconDisabled)
         }.width(40).height(40).borderRadius(20)
-          .backgroundColor(this.available ? this.colors.menuTool : this.colors.menuToolDisabled)
+          .backgroundColor(this.highlight ? this.colors.selected :
+            this.available ? this.colors.menuTool : this.colors.menuToolDisabled)
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
         Button({ type: ButtonType.Circle }).width('100%').height(48).padding(0)
           .backgroundColor(Color.Transparent).enabled(this.available).accessibilityText(this.label).onClick(() => this.activate())

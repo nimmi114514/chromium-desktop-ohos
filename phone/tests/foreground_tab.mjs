@@ -112,7 +112,7 @@ test('leaving the page during expansion cancels both handoff paths', () => {
 const hubMethods = ['animateTab', 'resetTabMotion', 'presentRegular'].map(browserMethod).join('\n');
 
 test('grid selects before exit animation except when changing models or finishing old-tab actions', () => {
-  const methods = ['hubCommand', 'changeModel'].map(browserMethod).join('\n');
+  const methods = ['hubCommand', 'changeModel', 'chromiumPrivate'].map(browserMethod).join('\n');
   const Grid = runInNewContext(stripTypeScriptTypes('(class Grid { ' + methods + ' })'));
   for (const state of [{}, {privateMode:true}, {finding:true}, {editing:true}]) {
     const events = [];

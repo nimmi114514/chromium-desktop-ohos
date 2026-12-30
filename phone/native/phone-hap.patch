@@ -51,6 +51,42 @@ index 81ec531..cc35a0f 100644
      this.deviceInfoAdapter = deviceInfoAdapter;
      this.themeAdapter = themeAdapter;
      this.nodeHandleManager = nodeHandleManager;
+@@ -553,3 +554,3 @@
+   unbind(id: string, callback: (nodeContent: NodeContent | undefined) => void) {
+-    let nodeContent = this.nodeHandleManager.getNodeContent(id);
++    let nodeContent = this.nodeHandleManager.getNodeContent(id, true);
+     if (!nodeContent) {
+--- a/web_engine/src/main/ets/common/NodeHandleManager.ets
++++ b/web_engine/src/main/ets/common/NodeHandleManager.ets
+@@ -37,2 +37,5 @@
+   private nodeContentStorage: Map<string, NodeContent> = new Map<string, NodeContent>();
++  // BrowserDidClose can remove the private component before the native
++  // window detaches its node. Retain bound slots until AppWindow.UnBind.
++  private phoneSlots: Map<string, boolean> = new Map<string, boolean>();
+   private static instance: NodeHandleManager | undefined = undefined;
+@@ -47,2 +50,3 @@
+-  public addNodeContent(id: string, nodeContent: NodeContent) {
++  public addNodeContent(id: string, nodeContent: NodeContent, privateSlot: boolean = false) {
++    if (privateSlot) { this.phoneSlots.set(id, false); }
+     if(this.nodeContentStorage.get(id)) {
+@@ -55,2 +59,4 @@
+   public removeNodeContent(id: string) {
++    if (this.phoneSlots.get(id)) { return; }
++    this.phoneSlots.delete(id);
+     this.nodeContentStorage.delete(id);
+@@ -59,3 +65,11 @@
+-  public getNodeContent(id: string): NodeContent | undefined {
++  public getNodeContent(id: string, unbind: boolean = false): NodeContent | undefined {
+     let nodeContent = this.nodeContentStorage.get(id);
++    if (this.phoneSlots.has(id)) {
++      if (unbind) {
++        this.phoneSlots.delete(id);
++        this.nodeContentStorage.delete(id);
++      } else {
++        this.phoneSlots.set(id, true);
++      }
++    }
+     if (nodeContent) {
 diff --git a/web_engine/src/main/ets/adapter/WebAppAdapter.ets b/web_engine/src/main/ets/adapter/WebAppAdapter.ets
 --- a/web_engine/src/main/ets/adapter/WebAppAdapter.ets
 +++ b/web_engine/src/main/ets/adapter/WebAppAdapter.ets
@@ -142,7 +178,7 @@ diff --git a/web_engine/src/main/ets/components/WebNodeHandleWindow.ets b/web_en
 diff --git a/web_engine/src/main/ets/components/WebWindow.ets b/web_engine/src/main/ets/components/WebWindow.ets
 --- a/web_engine/src/main/ets/components/WebWindow.ets
 +++ b/web_engine/src/main/ets/components/WebWindow.ets
-@@ -43,13 +43,18 @@
+@@ -43,17 +43,22 @@
  
  @Component
  export struct WebWindow {
@@ -162,7 +198,24 @@ diff --git a/web_engine/src/main/ets/components/WebWindow.ets b/web_engine/src/m
    }
  
    private static TAG: string = 'WebWindow';
-@@ -85,7 +90,7 @@
+-  @LocalStorageLink('xcomponentId') xComponentId: string = '';
++  @LocalStorageLink('xcomponentId') abilityWindowId: string = '';
+   @LocalStorageLink('startUri') startUri: string = '';
+   @LocalStorageLink('appId') appId: string = '';
+   @LocalStorageLink('window') window: window.Window | undefined = undefined;
+@@ -64,3 +69,10 @@
+   private XCOMPONENT_NAME: string = 'xcomponent';
+-  private MODULE_NAME: string = this.xComponentId + ':' + this.XCOMPONENT_NAME;
++  phoneSurfaceId: string = '';
++  onPhoneSurfaceReady?: () => void;
++  private get xComponentId(): string {
++    return this.phoneSurfaceId || this.abilityWindowId;
++  }
++  private get MODULE_NAME(): string {
++    return this.xComponentId + ':' + this.XCOMPONENT_NAME;
++  }
+   private dragDropAdapter: DragDropAdapter = Inject.get(DragDropAdapter);
+@@ -85,7 +97,7 @@
    build() {
      Stack() {
        this.browserContent()
@@ -171,15 +224,24 @@ diff --git a/web_engine/src/main/ets/components/WebWindow.ets b/web_engine/src/m
          BrowserStartupNotice({ state: this.startupState, retry: () => this.startup.retry() })
        }
      }.width('100%').height('100%')
-@@ -167,7 +172,7 @@
+@@ -167,7 +179,11 @@
        .onLoad(() => {
          LogUtil.info(WebWindow.TAG, 'onLoad xComponentId:' + this.xComponentId);
++        if (this.phoneSurfaceId) {
++          this.onPhoneSurfaceReady?.();
++          return;
++        }
          this.setDefaultBounds();
 -        let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId);
 +        let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId, this.phoneUi);
          CmdArgsHelper.preProcessArgs(vec_args);
          this.startBrowser(vec_args);
  
+@@ -177,3 +193,3 @@
+       })
+-      .id(this.XCOMPONENT_NAME)
++      .id(this.phoneSurfaceId || this.XCOMPONENT_NAME)
+       .renderFit(RenderFit.TOP_LEFT)
 diff --git a/web_engine/src/main/ets/utils/CmdArgsHelper.ets b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
 index 9eb6b3d..7cc1b06 100644
 --- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
@@ -212,7 +274,7 @@ index 9eb6b3d..7cc1b06 100644
      if (appId !== undefined) {
        vec_args.push(appId);
      }
-@@ -167,6 +170,46 @@
+@@ -167,6 +170,47 @@
        }
      }
 
@@ -250,6 +312,7 @@ index 9eb6b3d..7cc1b06 100644
 +      } catch {
 +        LogUtil.warn(TAG, 'Unable to read HAP version details');
 +      }
++      vec_args.push('--touch-selection-strategy=direction');
 +      // Both normal and isolated verification launches discard external
 +      // JS flags. Preserve the original system decision without probing again.
 +      if (jsFlagsValue && jsFlagsValue.split(' ').includes('--jitless')) {
@@ -463,13 +526,15 @@ diff --git a/web_engine/src/main/ets/adapter/ExternalProtocolAdapter.ets b/web_e
      const context = this.ctxAdapter.getContext();
 --- a/web_engine/src/main/ets/interface/CommonInterface.ts
 +++ b/web_engine/src/main/ets/interface/CommonInterface.ts
-@@ -72,4 +72,5 @@
+@@ -72,4 +72,7 @@
  export interface NativeContext {
++  AllocatePhonePrivateWidget: () => number;
++  ReleasePhonePrivateWidget: (widget: number) => void;
 +  SubmitPhonePin: (dialogId: number, value: string) => boolean;
    runBrowser: (vec_args: string[]) => void;
    tryRunBrowser: (vec_args: string[]) => number;
    hasBrowserMainStarted: () => boolean;
-@@ -341,6 +342,9 @@
+@@ -341,6 +344,9 @@
  }
  
  export interface SelectFileDialogParams {

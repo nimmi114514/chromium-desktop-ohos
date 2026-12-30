@@ -260,10 +260,11 @@ def check_engine_process_mode(runtime, experimental):
     fork_browser = b'_ZN4ohos10phone_fork18IsPhoneForkBrowserEv'
     fork_apis = (b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi',
                  b'_ZN4ohos10phone_fork26IsPhoneForkServerConnectedEv')
+    private_window = b'_ZN4ohos7adapter24ScopedPhonePrivateWindow4TakeEv'
     supported_apis = []
     for library, undefined in (('libadapter.so', False), ('libchrome_main_web.so', True)):
         symbols = subprocess.check_output(['readelf', '--wide', '--dyn-syms', runtime / library])
-        roles = {name: set() for name in (fork_browser, *fork_apis)}
+        roles = {name: set() for name in (fork_browser, *fork_apis, private_window)}
         for line in symbols.splitlines():
             fields = line.split(maxsplit=8)
             if len(fields) < 8 or fields[7] not in roles:
@@ -272,6 +273,8 @@ def check_engine_process_mode(runtime, experimental):
             roles[name].add((kind, binding, visibility, section == b'UND'))
 
         expected_role = {(b'FUNC', b'GLOBAL', b'DEFAULT', undefined)}
+        if roles[private_window] != expected_role:
+            raise ValueError(f'Missing phone private window ABI in {library}. Rebuild without --reuse-phone-engine')
         if roles[fork_browser] != (expected_role if experimental else set()):
             raise ValueError(f'Unexpected phone engine process configuration in {library}')
         for name in fork_apis:
@@ -448,6 +451,7 @@ def build_phone(args, parser, stack):
     for name, dest in [('hvigorfile.ts', 'chromium/hvigorfile.ts'),
                        ('ets/EntryAbility.ets', 'chromium/src/main/ets/entryability/EntryAbility.ets'),
                        ('ets/PhonePrivateTab.ets', 'chromium/src/main/ets/pages/PhonePrivateTab.ets'),
+                       ('ets/PhonePrivateSurface.ets', 'chromium/src/main/ets/pages/PhonePrivateSurface.ets'),
                        ('ets/PhonePrivateFill.ets', 'chromium/src/main/ets/pages/PhonePrivateFill.ets'),
                        ('ets/PhonePreference.ets', 'chromium/src/main/ets/pages/PhonePreference.ets'),
                        ('ets/PhoneClipboard.ets', 'web_engine/src/main/ets/utils/PhoneClipboard.ets'),
@@ -486,6 +490,9 @@ def build_phone(args, parser, stack):
                        ('ets/PhoneVault.ets', 'chromium/src/main/ets/pages/PhoneVault.ets'),
                        ('ets/PhoneSiteSettings.ets', 'chromium/src/main/ets/pages/PhoneSiteSettings.ets'),
                        ('ets/PhonePdf.ets', 'chromium/src/main/ets/pages/PhonePdf.ets'),
+                       ('ets/PhonePdfScroll.ets', 'chromium/src/main/ets/pages/PhonePdfScroll.ets'),
+                       ('ets/PhonePdfRange.ets', 'chromium/src/main/ets/pages/PhonePdfRange.ets'),
+                       ('ets/PhoneNativeSelection.ets', 'chromium/src/main/ets/pages/PhoneNativeSelection.ets'),
                        ('ets/PhonePrivacy.ets', 'chromium/src/main/ets/pages/PhonePrivacy.ets'),
                        ('ets/PhoneOmnibox.ets', 'chromium/src/main/ets/pages/PhoneOmnibox.ets'),
                        ('ets/PhoneGroupBar.ets', 'chromium/src/main/ets/pages/PhoneGroupBar.ets'),

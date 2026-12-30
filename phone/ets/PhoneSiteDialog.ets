@@ -79,6 +79,7 @@ export interface SiteDialogModel {
   alternate?: string;
   privateLogin?: boolean;
   privateRepost?: DataResubmissionHandler;
+  privateWidget?: number;
   username?: string;
   update?: boolean;
   multiple?: boolean;

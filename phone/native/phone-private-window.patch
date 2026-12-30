@@ -1,0 +1,216 @@
+--- /dev/null
++++ b/ohos/adapter/xcomponent/phone_private_window.h
+@@ -0,0 +1,26 @@
++#ifndef OHOS_ADAPTER_XCOMPONENT_PHONE_PRIVATE_WINDOW_H_
++#define OHOS_ADAPTER_XCOMPONENT_PHONE_PRIVATE_WINDOW_H_
++
++#include "ohos/adapter/export.h"
++
++namespace ohos::adapter {
++
++// Scope one synchronous Browser::Create on Chromium's UI thread. The surface
++// is allocated by ArkUI and is never eligible for general window reuse.
++class ADAPTER_EXPORT_API ScopedPhonePrivateWindow {
++ public:
++  explicit ScopedPhonePrivateWindow(int widget);
++  ~ScopedPhonePrivateWindow();
++  ScopedPhonePrivateWindow(const ScopedPhonePrivateWindow&) = delete;
++  ScopedPhonePrivateWindow& operator=(const ScopedPhonePrivateWindow&) = delete;
++
++  bool valid() const { return valid_; }
++  static int Take();
++
++ private:
++  bool valid_ = false;
++};
++
++}  // namespace ohos::adapter
++
++#endif  // OHOS_ADAPTER_XCOMPONENT_PHONE_PRIVATE_WINDOW_H_
+--- a/ohos/adapter/xcomponent/xcomponent_manager.cc
++++ b/ohos/adapter/xcomponent/xcomponent_manager.cc
+@@ -47,6 +47,66 @@
+ #include "ohos/adapter/task_runner/main_thread_task_runner.h"
+ #include "ohos/adapter/xcomponent/adapter/window_adapter.h"
+ #include "ohos/adapter/xcomponent/node_handle_util.h"
++#include "ohos/adapter/xcomponent/phone_private_window.h"
++
++namespace ohos::adapter {
++namespace {
++
++// ArkUI creates and removes surfaces on its main thread. The browser thread
++// claims the requested surface once. Do not put either the native node or the
++// declarative XComponent into the reusable Ability / surface queues.
++struct PrivateSurfaces {
++  std::mutex lock;
++  std::unordered_map<std::string, bool> claimed;
++};
++
++PrivateSurfaces& Surfaces() {
++  static auto* surfaces = new PrivateSurfaces;
++  return *surfaces;
++}
++
++thread_local int pending_private_widget = 0;
++
++bool IsPrivateSurface(const std::string& id) {
++  auto& surfaces = Surfaces();
++  std::lock_guard<std::mutex> guard(surfaces.lock);
++  return surfaces.claimed.contains(id);
++}
++
++}  // namespace
++
++ScopedPhonePrivateWindow::ScopedPhonePrivateWindow(int widget) {
++  if (widget <= 0 || pending_private_widget)
++    return;
++  auto& windows = xcomponent::WindowAdapter::GetInstance();
++  const auto id = windows.GetWindowId(widget);
++  // The legacy XComponent supplies its own surface before ArkUI's onLoad.
++  // NodeHandle creates the native surface during platform window creation.
++  if (!nodeHandle::NodeHandleImpl::GetInstance().IsSupportNodeHandle() &&
++      !windows.GetWindow(id))
++    return;
++  auto& surfaces = Surfaces();
++  std::lock_guard<std::mutex> guard(surfaces.lock);
++  auto it = surfaces.claimed.find(id);
++  if (it == surfaces.claimed.end() || it->second)
++    return;
++  it->second = true;
++  pending_private_widget = widget;
++  valid_ = true;
++}
++
++ScopedPhonePrivateWindow::~ScopedPhonePrivateWindow() {
++  if (valid_)
++    pending_private_widget = 0;
++}
++
++int ScopedPhonePrivateWindow::Take() {
++  const int widget = pending_private_widget;
++  pending_private_widget = 0;
++  return widget;
++}
++
++}  // namespace ohos::adapter
+
+ namespace ohos::adapter::xcomponent {
+
+@@ -698,5 +758,6 @@
+     iter->second.set_value(true);
+   } else {
+-    reuse_window_.push(id);
++    if (!IsPrivateSurface(id))
++      reuse_window_.push(id);
+   }
+ }
+@@ -748,3 +809,20 @@
++int AllocatePhonePrivateWidget() {
++  auto& windows = WindowAdapter::GetInstance();
++  const int widget = windows.NextWindowWidgetId();
++  auto& surfaces = Surfaces();
++  std::lock_guard<std::mutex> guard(surfaces.lock);
++  surfaces.claimed.emplace(windows.GetWindowId(widget), false);
++  return widget;
++}
++
++void ReleasePhonePrivateWidget(int widget) {
++  auto& surfaces = Surfaces();
++  std::lock_guard<std::mutex> guard(surfaces.lock);
++  surfaces.claimed.erase(WindowAdapter::GetInstance().GetWindowId(widget));
++}
++
+ JSBIND_GLOBAL() {
++  JSBIND_FUNCTION(AllocatePhonePrivateWidget);
++  JSBIND_FUNCTION(ReleasePhonePrivateWidget);
+   JSBIND_FUNCTION(OnAbilityStartedCB);
+ }
+--- a/ui/ozone/platform/ohos/host/ohos_toplevel_window.cc
++++ b/ui/ozone/platform/ohos/host/ohos_toplevel_window.cc
+@@ -43,7 +43,10 @@
+ #include "ohos/adapter/device_info/device_info.h"
+ #include "ohos/adapter/ime_adapter/input_method_ohos_adapter.h"
+ #include "ohos/adapter/node_handle/node_handle_impl.h"
++#include "ohos/adapter/task_runner/main_thread_task_runner.h"
+ #include "ohos/adapter/window/app_window_adapter.h"
++#include "ohos/adapter/xcomponent/adapter/window_adapter.h"
++#include "ohos/adapter/xcomponent/phone_private_window.h"
+ #include "ohos/adapter/xcomponent/xcomponent_manager.h"
+ #include "ui/base/hit_test.h"
+ #include "ui/base/ui_base_features.h"
+@@ -109,7 +112,19 @@
+
+   CloseInternal();
+
+-  gfx::AcceleratedWidget widget_id = GetWidget();
++  if (phone_private_surface_ && NodeHandleImpl::GetInstance().IsSupportNodeHandle()) {
++    OhosWindow::UnBindNodeHandle();
++    // This surface has no separate Ability to release its native node.
++    if (!is_ability_bound_) {
++      ohos::adapter::taskRunner::MainThreadTaskRunner::GetInstance().PostTask(
++          [id = GetWindowUniqueId()] {
++            auto& windows = ohos::adapter::xcomponent::WindowAdapter::GetInstance();
++            if (windows.GetWindow(id))
++              windows.RemoveWindow(id);
++            XComponentManager::GetInstance()->RemoveNodeHandleXComponent(id);
++          });
++    }
++  }
+   OhosWindow::Close();
+ }
+
+@@ -265,7 +280,14 @@
+ bool OhosToplevelWindow::OnCreateWindow(WindowInitParameter param) {
+   LOG(INFO) << "[ohoswindow] OhosToplevelWindow::OnCreateWindow, "
+             << "type is " << static_cast<int>(param.type);
+-  if (NodeHandleImpl::GetInstance().IsSupportNodeHandle()) {
++  const int private_widget = ohos::adapter::ScopedPhonePrivateWindow::Take();
++  const bool use_nodes = NodeHandleImpl::GetInstance().IsSupportNodeHandle();
++  if (private_widget) {
++    // ContentSlot and XComponent are owned by the regular phone Ability.
++    // Neither path may consume another window's pending creation request.
++    phone_private_surface_ = true;
++    param.window_id = util::ConvertWidgetIdToWindowId(private_widget);
++  } else if (use_nodes) {
+     std::string ability_id =
+         XComponentManager::GetInstance()->GetCreatedAbility();
+     if (ability_id.empty()) {
+@@ -278,7 +300,9 @@
+     init_param_ = param;
+   }
+
+-  std::string create_id = XComponentManager::GetInstance()->CreateWindow(param);
++  std::string create_id = phone_private_surface_ && !use_nodes
++                              ? param.window_id
++                              : XComponentManager::GetInstance()->CreateWindow(param);
+   if (create_id.empty()) {
+     return false;
+   }
+@@ -658,6 +682,8 @@
+ }
+
+ void OhosToplevelWindow::SetTitle(const std::u16string& title) {
++  if (phone_private_surface_)
++    return;
+   if (window_title_ == title) {
+     return;
+   }
+@@ -668,6 +694,8 @@
+ }
+
+ void OhosToplevelWindow::CloseInternal() {
++  if (phone_private_surface_)
++    return;
+   // we must waiting for the browser thread to exit safely
+   if (window_manager()->IsWindowAtLast()) {
+     LOG(WARNING) << "waiting for the browser thread to exit safely";
+--- a/ui/ozone/platform/ohos/host/ohos_toplevel_window.h
++++ b/ui/ozone/platform/ohos/host/ohos_toplevel_window.h
+@@ -183,6 +183,7 @@
+   AbilityType ability_type_ = AbilityType::kEntryAbility;
+   std::string app_id_;
+
++  bool phone_private_surface_ = false;
+   bool need_create_ability_ = false;
+   WindowInitParameter init_param_;
+ };

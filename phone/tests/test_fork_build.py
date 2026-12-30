@@ -199,6 +199,8 @@ class PhoneForkBuildTest(unittest.TestCase):
         known_dead = b'_ZN4ohos10phone_fork28SignalOhosForkChildKnownDeadEi'
         connected = b'_ZN4ohos10phone_fork26IsPhoneForkServerConnectedEv'
 
+        private_window = b'_ZN4ohos7adapter24ScopedPhonePrivateWindow4TakeEv'
+
         def symbol_row(section, name):
             return b'  81: 0000000000000000  0 FUNC GLOBAL DEFAULT %s %s\n' % (section, name)
 
@@ -207,7 +209,8 @@ class PhoneForkBuildTest(unittest.TestCase):
                 # Mode 0 has only similarly named functions, 1 has the old ABI,
                 # 2 adds child reaping, and 3 adds the server state query.
                 with patch('phone.build.subprocess.check_output', side_effect=[
-                        symbol_row(section, fork_browser + b'_other')
+                        symbol_row(section, private_window)
+                        + symbol_row(section, fork_browser + b'_other')
                         + symbol_row(section, known_dead + b'_other')
                         + symbol_row(section, connected + b'_other')
                         + (symbol_row(section, fork_browser) if mode else b'')
@@ -221,14 +224,17 @@ class PhoneForkBuildTest(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'process configuration|Mismatched phone fork ABI'):
                             check_engine_process_mode(Path('runtime'), experimental)
 
-        adapter = symbol_row(b'15', fork_browser) + symbol_row(b'15', known_dead)
-        engine = symbol_row(b'UND', fork_browser) + symbol_row(b'UND', known_dead)
+        with patch('phone.build.subprocess.check_output', return_value=b''):
+            with self.assertRaisesRegex(ValueError, 'private window ABI'):
+                check_engine_process_mode(Path('runtime'), experimental=False)
+        adapter = symbol_row(b'15', private_window) + symbol_row(b'15', fork_browser) + symbol_row(b'15', known_dead)
+        engine = symbol_row(b'UND', private_window) + symbol_row(b'UND', fork_browser) + symbol_row(b'UND', known_dead)
         for adapter_symbols, engine_symbols, message in (
                 (adapter + symbol_row(b'UND', connected), engine, 'ABI symbol in libadapter'),
                 (adapter, engine + symbol_row(b'15', connected), 'ABI symbol in libchrome_main_web'),
                 (adapter, engine.replace(known_dead, connected), 'Mismatched phone fork ABI'),
-                (engine, engine, 'process configuration in libadapter'),
-                (adapter, adapter, 'process configuration in libchrome_main_web'),
+                (engine, engine, 'private window ABI in libadapter'),
+                (adapter, adapter, 'private window ABI in libchrome_main_web'),
                 (adapter.replace(symbol_row(b'15', known_dead), symbol_row(b'UND', known_dead)),
                  engine, 'ABI symbol in libadapter'),
                 (adapter, engine.replace(symbol_row(b'UND', known_dead), symbol_row(b'15', known_dead)),
