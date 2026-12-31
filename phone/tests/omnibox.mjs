@@ -20,7 +20,9 @@ function component(file, names, context = {}) {
 const Browser = component('PhoneBrowser', ['editAddress', 'navigationReady', 'requestSuggestions',
   'shareOmniboxPage', 'stopEditing', 'openBrowserLink']);
 const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 'clipboardEligible',
-  'rows', 'change', 'showAttachments', 'iconWidth', 'suggestionHeight'], { setTimeout: fn => fn() });
+  'rows', 'change', 'showAttachments', 'iconWidth', 'suggestionHeight', 'completionFor',
+  'refreshCompletion', 'showCompletionSelection', 'inputChanged', 'submitCurrent'],
+  { setTimeout: fn => fn(), MenuPolicy: { DEFAULT: 0, HIDE: 1, SHOW: 2 } });
 const version = 'chrome://version/';
 
 function focus(overrides = {}) {
@@ -169,4 +171,85 @@ test('the keyboard constrains suggestions without shrinking the full-height phon
   assert.match(panel, /backgroundColor\(this.colors.tile\)/);
   const owner = read('PhoneBrowser').split('  focusedAddress() {')[1].split('  private shortcuts()')[0];
   assert.match(owner, /height\('100%'\)\s*\.backgroundColor\(this.fullToolbar\(\) \? Color.Transparent : this.colors.tile\)/);
+});
+
+const completionRow = fill => ({ title: fill, detail: '', url: 'https://' + fill.replace(/\/$/, ''), search: false,
+  history: false, fill, deletable: false });
+
+test('inline completion extends the typed prefix and selects only the suffix', () => {
+  const {box} = focus();
+  const selections = [];
+  box.mounted = true;
+  box.query = 'bai';
+  box.completion = '';
+  box.suggestions = [completionRow('bai'), completionRow('baidu.com/')];
+  box.input = {
+    setTextSelection(start, end, options) { selections.push([start, end, options.menuPolicy]); },
+    getSelection() {
+      const last = selections.at(-1);
+      return last ? {start: last[0], end: last[1]} : undefined;
+    }
+  };
+  box.refreshCompletion();
+  assert.equal(box.completion, 'du.com/');
+  assert.deepEqual(selections, [[3, 10, 1]]);
+  box.suggestions = [completionRow('baidu.com/')];
+  box.completion = 'du.com/';
+  box.query = 'BAI';
+  assert.equal(box.completionFor(box.rows()), 'du.com/');
+  box.tablet = true;
+  assert.equal(box.completionFor(box.rows()), '');
+  box.tablet = false;
+  box.query = 'bai ';
+  assert.equal(box.completionFor(box.rows()), '');
+  box.query = 'x';
+  assert.equal(box.completionFor(box.rows()), '');
+  box.query = 'bai';
+  box.composing = true;
+  assert.equal(box.completionFor(box.rows()), '');
+  box.composing = false;
+  box.privateMode = true;
+  assert.equal(box.completionFor(box.rows()), '');
+});
+
+test('completion text is display only and submit accepts it', () => {
+  const {box, sent} = focus();
+  const start = sent.length;
+  const accepted = [];
+  let submits = 0;
+  box.query = 'bai';
+  box.completion = 'du.com/';
+  box.accept = text => accepted.push(text);
+  box.submit = () => { submits += 1; };
+  box.inputChanged('baidu.com/');
+  assert.equal(box.query, 'bai');
+  assert.equal(box.completion, 'du.com/');
+  box.inputChanged('b');
+  assert.equal(box.query, 'b');
+  assert.equal(box.completion, '');
+  assert.deepEqual(sent.at(-1), ['suggest', 'b']);
+  box.query = 'bai';
+  box.completion = 'du.com/';
+  box.inputChanged('bai');
+  assert.equal(box.query, 'bai');
+  assert.equal(box.completion, '');
+  assert.equal(sent.length, start + 1);
+  box.query = 'bai';
+  box.completion = 'du.com/';
+  box.submitCurrent();
+  assert.deepEqual(accepted, ['baidu.com/']);
+  assert.equal(submits, 0);
+  box.completion = '';
+  box.query = 'hello';
+  box.submitCurrent();
+  assert.equal(submits, 1);
+  box.composing = false;
+  box.query = 'bai';
+  box.completion = 'du.com/';
+  box.inputChanged('bai', {offset: 0, value: 'pin'});
+  assert.equal(box.composing, true);
+  assert.equal(box.completion, '');
+  assert.equal(box.completionFor(box.rows()), '');
+  box.inputChanged('bai');
+  assert.equal(box.composing, false);
 });

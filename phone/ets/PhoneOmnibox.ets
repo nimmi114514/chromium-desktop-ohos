@@ -30,16 +30,18 @@ export interface FrequentSite {
 @Component
 export struct PhoneOmnibox {
   @Consume('phoneColors') colors: PhoneColors;
-  @Link @Watch('refreshClipboard') query: string;
+  @Link @Watch('queryChanged') query: string;
   @Prop @Watch('refreshClipboard') clipboardTab: number = -1;
   @State private clipboard: ClipboardSuggestion | undefined = undefined;
+  @State private completion: string = '';
+  private composing: boolean = false;
   private clipboardEpoch: number = 0;
   private clipboardExpiry: number = -1;
   private readingClipboard: boolean = false;
   private board?: pasteboard.SystemPasteboard;
   private boardChanged = (): void => { this.refreshClipboard(); };
   selectClipboard: (item: ClipboardSuggestion) => void = () => {};
-  @Link suggestions: SearchSuggestion[];
+  @Link @Watch('suggestionsChanged') suggestions: SearchSuggestion[];
   @Prop tablet: boolean;
   @Prop largeScreen: boolean;
   @Prop landscape: boolean;
@@ -54,10 +56,10 @@ export struct PhoneOmnibox {
   @Prop currentUrl: string;
   @Prop currentTitle: string;
   @Prop hint: string;
-  @Prop @Watch('refreshClipboard') privateMode: boolean;
+  @Prop @Watch('contextChanged') privateMode: boolean;
   @Prop voice: boolean;
   @Prop provider: HomeProvider;
-  @Prop @Watch('refreshClipboard') preview: string;
+  @Prop @Watch('contextChanged') preview: string;
   @Prop sites: FrequentSite[];
   icons: SiteIcons = new SiteIcons();
   private input: TextInputController | undefined = canIUse('SystemCapability.ArkUI.ArkUI.Full') ?
@@ -67,6 +69,7 @@ export struct PhoneOmnibox {
   fetchIcon: (url: string) => void = () => {};
   suggest: (text: string) => void = () => {};
   submit: () => void = () => {};
+  accept: (text: string) => void = () => {};
   open: (url: string) => void = () => {};
   dismiss: () => void = () => {};
   share: (tab: number, address: string) => void = () => {};
@@ -78,11 +81,14 @@ export struct PhoneOmnibox {
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.composing = false;
     this.refreshClipboard();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.composing = false;
+    this.completion = '';
     this.refreshClipboard();
   }
 
@@ -171,11 +177,98 @@ export struct PhoneOmnibox {
 
   private change(text: string, placeCursor: boolean): void {
     if (!text || !this.query) { this.results.scrollTo({ xOffset: 0, yOffset: 0 }); }
+    this.completion = '';
     this.query = text;
     this.suggest(text);
     if (placeCursor) {
       setTimeout(() => { if (this.query === text) { this.focusInput(text.length); } }, 0);
     }
+  }
+
+  private contextChanged(): void {
+    if (this.completion) { this.completion = ''; }
+    this.composing = false;
+    this.refreshClipboard();
+  }
+
+  private queryChanged(): void {
+    if (this.completion) { this.completion = ''; }
+    this.refreshClipboard();
+  }
+
+  private suggestionsChanged(): void {
+    this.refreshCompletion();
+  }
+
+  // Complete only when the recommended fill extends what the user typed.
+  private completionFor(rows: SearchSuggestion[]): string {
+    const typed = this.query;
+    if (!typed || this.tablet || this.privateMode || this.preview || this.composing) { return ''; }
+    if (/\s$/.test(typed)) { return ''; }
+    const prefix = typed.toLowerCase();
+    for (let i = 0; i < rows.length; i++) {
+      const fill = rows[i].fill || '';
+      if (fill.length > typed.length && fill.slice(0, typed.length).toLowerCase() === prefix) {
+        return fill.slice(typed.length);
+      }
+    }
+    return '';
+  }
+
+  private refreshCompletion(): void {
+    const next = this.completionFor(this.rows());
+    if (next === this.completion) { return; }
+    this.completion = next;
+    if (next) { setTimeout(() => this.showCompletionSelection(next, 0), 0); }
+  }
+
+  // The input shows typed text plus the completion suffix. Select the suffix so
+  // typing replaces it and Backspace removes it, without changing the query
+  // that Chromium classifies and suggests for.
+  private showCompletionSelection(suffix: string, attempt: number): void {
+    if (!this.mounted || this.completion !== suffix) { return; }
+    const full = this.query + suffix;
+    const start = this.query.length;
+    try {
+      const controller = this.input;
+      if (!controller) { return; }
+      controller.setTextSelection(start, full.length, { menuPolicy: MenuPolicy.HIDE });
+      if (attempt >= 3) { return; }
+      // The text state can reach the component after this callback; confirm the
+      // selection was not clamped and retry briefly when it was.
+      setTimeout(() => {
+        if (!this.mounted || this.completion !== suffix) { return; }
+        try {
+          const range = controller.getSelection();
+          if (!range || range.start !== start || range.end !== full.length) {
+            this.showCompletionSelection(suffix, attempt + 1);
+          }
+        } catch (_) {}
+      }, 16);
+    } catch (_) {}
+  }
+
+  private inputChanged(value: string, previewText?: PreviewText): void {
+    if (previewText && previewText.value) {
+      this.composing = true;
+      if (this.completion) { this.completion = ''; }
+      this.change(value, false);
+      return;
+    }
+    this.composing = false;
+    // Ignore the echo of our own programmatic completion text.
+    if (this.completion && value === this.query + this.completion) { return; }
+    if (value === this.query) {
+      // Backspace deleted the selected suffix; keep the typed query.
+      if (this.completion) { this.completion = ''; }
+      return;
+    }
+    this.change(value, false);
+  }
+
+  private submitCurrent(): void {
+    if (this.completion) { this.accept(this.query + this.completion); }
+    else { this.submit(); }
   }
 
   private showingPage(): boolean {
@@ -295,15 +388,15 @@ export struct PhoneOmnibox {
             .backgroundColor(this.colors.page).borderRadius(8)
         }.margin({right:8}).accessibilityText('移除图片').onClick(() => { this.dropImage(); this.focusInput(); })
       }
-      TextInput({ text: this.query, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
+      TextInput({ text: this.query + this.completion, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
         .id('phoneOmnibox').layoutWeight(1).height(48).padding({left:4}).borderRadius(0)
         .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
         .placeholderColor(this.colors.subtle).caretColor(this.colors.accent)
         .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
         .enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
         .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
-        .onChange((value: string) => this.change(value, false))
-        .onSubmit(() => this.submit())
+        .onChange((value: string, previewText?: PreviewText) => this.inputChanged(value, previewText))
+        .onSubmit(() => this.submitCurrent())
       if (this.query) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_clear'), label:'清除文字',
           activate: () => this.change('', true)})

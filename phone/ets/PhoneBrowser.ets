@@ -3641,10 +3641,10 @@ struct PhoneBrowser {
     }
   }
 
-  private submitAddress(): void {
-    const text = this.address.trim();
+  private submitAddress(text: string = this.address): void {
+    const value = text.trim();
     if (this.searchImage) { this.submitSearchImage(); }
-    else if (text) { this.action('submit', text); }
+    else if (value) { this.action('submit', value); }
   }
 
   // URLs explicitly selected in browser UI can open WebUI. Keep this separate
@@ -5534,6 +5534,7 @@ struct PhoneBrowser {
           preview:this.searchImage?.jpeg || '', sites:this.privateMode ? [] : this.sites, icons:this.icons,
           fetchIcon:(url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
           suggest:(text: string) => this.requestSuggestions(text), submit:() => this.submitAddress(),
+          accept:(text: string) => this.submitAddress(text),
           open:(url: string) => this.openBrowserLink(url), dismiss:() => this.stopEditing(),
           share:(tab: number, address: string) => this.shareOmniboxPage(tab, address),
           remove:(url: string) => { if (!this.privateMode && this.editing) { this.send('deleteSuggestion', url); } },
