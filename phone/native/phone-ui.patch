@@ -6717,7 +6717,7 @@
 +  } else if (action == "desktopSite" && contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
 +    const bool desktop = value == "true";
 +    if (phone_sites::SetDesktop(browser->GetProfile(), contents->GetLastCommittedURL(), desktop)) {
-+      navigation.LoadOriginalRequestURL();
++      phone_sites::SwitchUserAgent(contents, desktop);
 +    }
 +  } else if (action == "reader" && contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
 +    if (!dom_distiller::DistillerJavaScriptWorldIdIsSet()) {
@@ -8805,7 +8805,7 @@
 +
 +// Match Android's sw600dp classification on the display hosting the page.
 +// A rotation of a narrow phone must not select the tablet viewport.
-+blink::mojom::ViewportStyle OhosPhoneDesktopViewport(RenderFrameHostImpl* frame) {
++blink::mojom::ViewportStyle OhosPhoneViewportStyle(RenderFrameHostImpl* frame) {
 +  auto* screen = display::Screen::Get();
 +  if (!screen)
 +    return blink::mojom::ViewportStyle::kMobile;
@@ -8840,9 +8840,9 @@
 +    const bool desktop = !web_ui && metadata && !metadata->mobile && entry &&
 +                         entry->GetIsOverridingUserAgent();
 +    prefs.viewport_meta_enabled = !desktop;
-+    // Only phones below sw600dp need the 980 CSS pixel desktop fallback.
-+    prefs.viewport_style = desktop ? OhosPhoneDesktopViewport(main_frame)
-+                                   : blink::mojom::ViewportStyle::kMobile;
++    // Android selects the default layout width by display size in both
++    // modes. Requesting a desktop site separately disables viewport meta.
++    prefs.viewport_style = OhosPhoneViewportStyle(main_frame);
 +    // Use the window width for WebUI documents without a viewport tag.
 +    // A wide diagnostics table should scroll without shrinking all the text.
 +    if (web_ui)
@@ -8878,11 +8878,11 @@
    }
 
 +#if BUILDFLAG(IS_OHOS)
-+  // Folding changes the display class without navigating. Recompute only
-+  // when the requested desktop site's viewport policy actually changes.
-+  if (web_preferences_ && !web_preferences_->viewport_meta_enabled &&
++  // Folding changes the display class without navigating in either mode.
++  if (web_preferences_ &&
++      !GetLastCommittedURL().SchemeIs(kChromeUIScheme) &&
 +      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui") &&
-+      web_preferences_->viewport_style != OhosPhoneDesktopViewport(rfh)) {
++      web_preferences_->viewport_style != OhosPhoneViewportStyle(rfh)) {
 +    OnWebPreferencesChanged();
 +  }
 +#endif
@@ -19436,3 +19436,65 @@
 +};
 +
 +#endif  // CHROME_BROWSER_TRUSTED_VAULT_PHONE_BIOMETRIC_UPGRADE_H_
+--- /dev/null
++++ b/content/public/browser/phone_navigation_policy.h
+@@ -0,0 +1,24 @@
++// Copyright 2027 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_PUBLIC_BROWSER_PHONE_NAVIGATION_POLICY_H_
++#define CONTENT_PUBLIC_BROWSER_PHONE_NAVIGATION_POLICY_H_
++
++#include "base/supports_user_data.h"
++#include "content/public/browser/navigation_controller.h"
++
++namespace content {
++
++// The phone embedder supplies the per-tab site setting without introducing a
++// dependency on Chrome from the navigation controller.
++class PhoneNavigationPolicy : public base::SupportsUserData::Data {
++ public:
++  static inline constexpr char kKey = 0;
++  virtual NavigationController::UserAgentOverrideOption
++  CalculateUserAgentOverrideOption(const GURL& url) = 0;
++};
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_PHONE_NAVIGATION_POLICY_H_
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -34,6 +34,9 @@
+  */
+
+ #include "content/browser/renderer_host/navigation_controller_impl.h"
++
++#include "content/public/browser/phone_navigation_policy.h"
++#include "content/public/browser/web_contents.h"
+
+ #include <algorithm>
+ #include <ranges>
+@@ -4306,8 +4309,20 @@
+   // passed as a const reference, this is not possible.
+   // TODO(clamy): When we only create a NavigationRequest, move this to
+   // CreateNavigationRequestFromLoadURLParams.
+-  bool override_user_agent =
+-      ShouldOverrideUserAgentInNextNavigation(params.override_user_agent);
++  auto option = params.override_user_agent;
++  // Equivalent to Android TabImpl.loadUrl: resolve the mode before creating
++  // both the pending entry and request. Preserve explicit caller choices.
++  if (!params.is_renderer_initiated && node->IsOutermostMainFrame() &&
++      option == UA_OVERRIDE_INHERIT && params.url.SchemeIsHTTPOrHTTPS()) {
++    auto* contents = WebContents::FromRenderFrameHost(node->current_frame_host());
++    if (contents) {
++      auto* policy = static_cast<PhoneNavigationPolicy*>(
++          contents->GetUserData(&PhoneNavigationPolicy::kKey));
++      if (policy)
++        option = policy->CalculateUserAgentOverrideOption(params.url);
++    }
++  }
++  bool override_user_agent = ShouldOverrideUserAgentInNextNavigation(option);
+
+   // An entry replacement must happen if the current browsing context should
+   // maintain a trivial session history.

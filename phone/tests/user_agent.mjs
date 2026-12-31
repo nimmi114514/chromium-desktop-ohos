@@ -114,3 +114,33 @@ test('a desktop override is local to one private tab and clearing it restores ho
   assert.equal(a.controller.metadata.get(Controller.mobile).architecture, '');
   assert.equal(a.controller.metadata.get(Controller.mobile).bitness, '');
 });
+
+test('Android sw600dp viewport follows the display independently of desktop site mode', () => {
+  const section = nativePatch.split('+++ b/content/browser/web_contents/web_contents_impl.cc')[1]
+    .split('\n--- ')[0].replace(/^\+/gm, '');
+  assert.match(section, /kTabletMinWidthDp = 600;/);
+  assert.match(section, /std::min\(pixels.width\(\), pixels.height\(\)\) >=\s*kTabletMinWidthDp \* scale/);
+  assert.match(section, /prefs.viewport_meta_enabled = !desktop;/);
+  assert.match(section, /prefs.viewport_style = OhosPhoneViewportStyle\(main_frame\);/);
+  assert.match(section, /if \(web_ui\)\s*prefs.viewport_style = blink::mojom::ViewportStyle::kDefault;/);
+  const resize = section.slice(section.indexOf('// Folding changes'));
+  assert.doesNotMatch(resize, /!web_preferences_->viewport_meta_enabled/);
+  assert.match(resize, /!GetLastCommittedURL\(\).SchemeIs\(kChromeUIScheme\)/);
+  assert.match(resize, /viewport_style != OhosPhoneViewportStyle\(rfh\)\) \{\s*OnWebPreferencesChanged\(\);/);
+});
+
+test('regular tabs provision desktop UA once and select it per navigation like Android', () => {
+  const policy = readFileSync(new URL('../native/phone_site_policy.h', import.meta.url), 'utf8');
+  const attach = policy.slice(policy.indexOf('static void Attach'), policy.indexOf('void DidStartNavigation'));
+  const start = policy.slice(policy.indexOf('void DidStartNavigation'), policy.indexOf('void DidFinishNavigation'));
+  assert.match(attach, /HasSwitch\("ohos-phone-ui"\)[\s\S]*SetUserAgentOverride\(DesktopAgent\(\), false\)/);
+  assert.doesNotMatch(start, /SetUserAgentOverride\(/);
+  assert.match(start, /!handle->IsRendererInitiated\(\) \|\| !handle->IsInOutermostMainFrame\(\) \|\|\s*handle->IsSameDocument\(\)/);
+  assert.match(start, /handle->SetIsOverridingUserAgent\(UseDesktop\(web_contents\(\), handle->GetURL\(\)\)\)/);
+  assert.match(policy, /if \(desktop == current\)\s*return Controller::UA_OVERRIDE_INHERIT;\s*return desktop \? Controller::UA_OVERRIDE_TRUE : Controller::UA_OVERRIDE_FALSE;/);
+  const controller = nativePatch.split('+++ b/content/browser/renderer_host/navigation_controller_impl.cc')[1];
+  assert.match(controller, /!params.is_renderer_initiated && node->IsOutermostMainFrame\(\) &&\s*\+\s*option == UA_OVERRIDE_INHERIT/);
+  assert.match(controller, /CalculateUserAgentOverrideOption\(params.url\)[\s\S]*ShouldOverrideUserAgentInNextNavigation\(option\)/);
+  assert.match(nativePatch, /phone_sites::SwitchUserAgent\(contents, desktop\)/);
+  assert.match(policy, /entry->SetIsOverridingUserAgent\(desktop\);\s*contents->NotifyPreferencesChanged\(\);\s*controller.LoadOriginalRequestURL\(\);/);
+});

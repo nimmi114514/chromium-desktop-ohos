@@ -14,6 +14,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/phone_navigation_policy.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/gfx/geometry/rect.h"
@@ -79,42 +80,67 @@ inline blink::UserAgentOverride DesktopAgent() {
   return agent;
 }
 
-// Attach before the tab's first load, including restored/background tabs.
-// In Android the Java tab and the native observer share these duties. OHOS
-// must select the UA and client hints here for both navigation initiators.
-class Navigation final : public base::SupportsUserData::Data,
+// Android's TabImpl and navigation observer both resolve the site setting.
+// Keep the same decision for toolbar loads, links and restored entries.
+inline bool UseDesktop(content::WebContents* contents, const GURL& url) {
+  if (!url.SchemeIsHTTPOrHTTPS())
+    return false;
+  auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
+  content_settings::SettingInfo info;
+  if (map->GetContentSetting(url, url, kDesktop, &info) != CONTENT_SETTING_ALLOW)
+    return false;
+  if (!info.primary_pattern.MatchesAllHosts() ||
+      !profile->GetPrefs()->GetBoolean(kNarrowWindow))
+    return true;
+  const int width = contents->GetContainerBounds().width();
+  return width <= 0 || width >= 600;
+}
+
+inline void SwitchUserAgent(content::WebContents* contents, bool desktop) {
+  auto& controller = contents->GetController();
+  auto* entry = controller.GetLastCommittedEntry();
+  if (!entry || entry->IsInitialEntry() ||
+      entry->GetIsOverridingUserAgent() == desktop)
+    return;
+  entry->SetIsOverridingUserAgent(desktop);
+  contents->NotifyPreferencesChanged();
+  controller.LoadOriginalRequestURL();
+}
+
+class Navigation final : public content::PhoneNavigationPolicy,
                          public content::WebContentsObserver {
  public:
   explicit Navigation(content::WebContents* contents)
       : content::WebContentsObserver(contents) {}
 
   static void Attach(content::WebContents* contents) {
-    static constexpr char key = 0;
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
-      contents->SetUserData(&key, std::make_unique<Navigation>(contents));
+      // Like Android TabImpl, provision the desktop value once. Each
+      // navigation selects it or the default mobile UA with its entry flag.
+      contents->SetUserAgentOverride(DesktopAgent(), false);
+      contents->SetUserData(&kKey, std::make_unique<Navigation>(contents));
     }
   }
 
+  content::NavigationController::UserAgentOverrideOption
+  CalculateUserAgentOverrideOption(const GURL& url) override {
+    using Controller = content::NavigationController;
+    const auto* entry = web_contents()->GetController().GetLastCommittedEntry();
+    const bool current = entry && entry->GetIsOverridingUserAgent();
+    const bool desktop = UseDesktop(web_contents(), url);
+    if (desktop == current)
+      return Controller::UA_OVERRIDE_INHERIT;
+    return desktop ? Controller::UA_OVERRIDE_TRUE : Controller::UA_OVERRIDE_FALSE;
+  }
+
   void DidStartNavigation(content::NavigationHandle* handle) override {
-    if (!handle->IsInOutermostMainFrame() || handle->IsSameDocument() ||
-        !handle->GetURL().SchemeIsHTTPOrHTTPS()) {
+    // Browser loads already selected their option before creating the entry.
+    if (!handle->IsRendererInitiated() || !handle->IsInOutermostMainFrame() ||
+        handle->IsSameDocument() || !handle->GetURL().SchemeIsHTTPOrHTTPS()) {
       return;
     }
-    auto* profile = Profile::FromBrowserContext(web_contents()->GetBrowserContext());
-    auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
-    const GURL& url = handle->GetURL();
-    content_settings::SettingInfo info;
-    bool desktop = map->GetContentSetting(url, url, kDesktop, &info) ==
-                   CONTENT_SETTING_ALLOW;
-    if (desktop && info.primary_pattern.MatchesAllHosts() &&
-        profile->GetPrefs()->GetBoolean(kNarrowWindow)) {
-      const int width = web_contents()->GetContainerBounds().width();
-      desktop = width <= 0 || width >= 600;
-    }
-    if (desktop) {
-      web_contents()->SetUserAgentOverride(DesktopAgent(), false);
-    }
-    handle->SetIsOverridingUserAgent(desktop);
+    handle->SetIsOverridingUserAgent(UseDesktop(web_contents(), handle->GetURL()));
   }
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
