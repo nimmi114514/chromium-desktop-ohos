@@ -9029,7 +9029,7 @@
  std::string GetPlatformForUAMetadata() {
 +#if BUILDFLAG(IS_OHOS)
 +  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
-+    return "OpenHarmony";
++    return "Linux";
 +#endif
  #if BUILDFLAG(IS_ANDROID)
    if (base::android::device_info::is_desktop() ||

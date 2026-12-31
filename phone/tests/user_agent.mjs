@@ -47,14 +47,14 @@ test('both desktop site implementations use the desktop HAP platform and keep th
   assert.match(native, /hints\.bitness = "64";/);
 });
 
-test('mobile UA and client hints retain the OpenHarmony platform', () => {
+test('mobile UA retains OpenHarmony while client hints report Linux and mobile', () => {
   const ua = nativePatch.split('+++ b/components/embedder_support/user_agent_utils.cc')[1]
     .split('\n--- a/')[0].replace(/^\+/gm, '');
   assert.match(ua, /"Phone; OpenHarmony " \+ version \+ "; Android 10",\s*product \+ " Mobile"/);
   assert.match(ua, /" ArkWebCompat"/);
   assert.doesNotMatch(nativePatch, /ohos-phone-ua-hosts|NeedsCompatibilityToken/);
   assert.match(ua, /GetMobileBitForUAMetadata\(\)[^}]+HasSwitch\("ohos-phone-ui"\)\)\s*return true;/);
-  assert.match(ua, /GetPlatformForUAMetadata\(\)[^}]+HasSwitch\("ohos-phone-ui"\)\)\s*return "OpenHarmony";/);
+  assert.match(ua, /GetPlatformForUAMetadata\(\)[^}]+HasSwitch\("ohos-phone-ui"\)\)\s*return "Linux";/);
 });
 
 test('a cross-site subframe uses the committed desktop choice of its local root', () => {
@@ -91,7 +91,7 @@ test('a desktop override is local to one private tab and clearing it restores th
   b.configureUserAgent(false);
   const mobile = a.controller.effective();
   assert.match(mobile, /OpenHarmony 6\.1; Android 10/);
-  assert.equal(a.controller.metadata.get(mobile).platform, 'OpenHarmony');
+  assert.equal(a.controller.metadata.get(mobile).platform, 'Linux');
   assert.equal(a.controller.metadata.get(mobile).mobile, true);
   assert.equal(a.controller.metadata.get(mobile).architecture, '');
   assert.equal(a.controller.metadata.get(mobile).bitness, '');

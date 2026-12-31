@@ -84,7 +84,7 @@ export class PhonePrivateTab {
       meta.setBrandVersionList([chromium]);
       meta.setFullVersion(agents.version);
     }
-    meta.setPlatform(desktop ? 'Linux' : 'OpenHarmony');
+    meta.setPlatform('Linux');
     meta.setMobile(!desktop);
     meta.setFormFactors([desktop ? webview.UserAgentFormFactor.DESKTOP : webview.UserAgentFormFactor.MOBILE]);
     meta.setPlatformVersion(desktop ? '' : agents.release);
