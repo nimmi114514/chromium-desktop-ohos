@@ -12589,7 +12589,8 @@
    return blink::WebString();
  }
 
-@@ -5052,4 +5062,9 @@
+@@ -5051,21 +5061,30 @@
+         ->GetRendererPreferences()
          .user_agent_override.ua_metadata_override;
    }
 +#if BUILDFLAG(IS_OHOS)
@@ -12599,6 +12600,35 @@
 +#endif
    return std::nullopt;
  }
+
+ bool RenderFrameImpl::ShouldUseUserAgentOverride() const {
+-  auto* web_view = GetWebView();
+-  // TODO(nasko): When the top-level frame is remote, there is no
+-  // WebDocumentLoader associated with it, so the checks below are not valid.
+-  // Temporarily return early and fix properly as part of
+-  // https://crbug.com/426555.
+-  if (web_view->MainFrame()->IsWebRemoteFrame()) {
++  auto* root = GetWebView()->MainFrame();
++#if BUILDFLAG(IS_OHOS)
++  // A cross-site child can have a remote main frame even in single-process
++  // mode. Its local root committed the tab's UA choice with the navigation.
++  // Renderer preferences alone can still hold an override from a prior page.
++  if (root->IsWebRemoteFrame() && frame_ &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    root = frame_->LocalRoot();
++  }
++#endif
++  if (root->IsWebRemoteFrame()) {
+     return false;
+   }
+-  const WebLocalFrame* main_frame = web_view->MainFrame()->ToWebLocalFrame();
+-
+-  WebDocumentLoader* document_loader = main_frame->GetDocumentLoader();
++  WebDocumentLoader* document_loader =
++      root->ToWebLocalFrame()->GetDocumentLoader();
+   DocumentState* document_state =
+       document_loader ? DocumentState::FromDocumentLoader(document_loader)
+                       : nullptr;
 --- a/chrome/browser/password_manager/chrome_password_manager_client.cc
 +++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
 @@ -12,6 +12,14 @@

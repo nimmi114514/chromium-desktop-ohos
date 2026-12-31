@@ -65,14 +65,13 @@ inline bool SetDesktop(Profile* profile, const GURL& url, bool desktop) {
 
 inline blink::UserAgentOverride DesktopAgent() {
   blink::UserAgentOverride agent;
-  agent.ua_string_override =
-      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-      embedder_support::GetProductAndVersion() + " Safari/537.36";
+  agent.ua_string_override = embedder_support::BuildUserAgentFromOSAndProduct(
+      "X11; Linux aarch64", embedder_support::GetProductAndVersion());
   auto hints = embedder_support::GetUserAgentMetadata();
   hints.platform = "Linux";
   hints.mobile = false;
   hints.model.clear();
-  hints.architecture = "x86";
+  hints.architecture = "arm";
   hints.bitness = "64";
   hints.platform_version.clear();
   hints.form_factors = {"Desktop"};

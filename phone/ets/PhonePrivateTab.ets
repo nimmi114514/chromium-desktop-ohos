@@ -92,7 +92,7 @@ export class PhonePrivateTab {
     meta.setFormFactors([desktop ? webview.UserAgentFormFactor.DESKTOP : webview.UserAgentFormFactor.MOBILE]);
     meta.setPlatformVersion(desktop ? '' : agents.release);
     meta.setModel('');
-    meta.setArchitecture(desktop ? 'x86' : '');
+    meta.setArchitecture(desktop ? 'arm' : '');
     meta.setBitness(desktop ? '64' : '');
     this.controller.setUserAgentMetadata(agent, meta);
   }

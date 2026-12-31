@@ -26,6 +26,6 @@ export class PrivateUserAgents {
     const suffix = ')' + product + ' Mobile Safari/537.36 ' + (ark ? ark[0] : 'ArkWebCompat');
     this.mobile = platform + suffix;
     this.compatible = platform + '; Android 10' + suffix;
-    this.desktop = 'Mozilla/5.0 (X11; Linux x86_64)' + product + ' Safari/537.36';
+    this.desktop = 'Mozilla/5.0 (X11; Linux aarch64)' + product + ' Safari/537.36';
   }
 }

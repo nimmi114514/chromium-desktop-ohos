@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 
 const read = file => readFileSync(new URL('../ets/' + file + '.ets', import.meta.url), 'utf8');
+const nativePatch = readFileSync(new URL('../native/phone-ui.patch', import.meta.url), 'utf8');
 const source = read('PhoneUserAgent') + '\n' + read('PhonePrivateTab').replace(/^import .+;$/gm, '');
 const load = new Function('deviceInfo', 'webview',
   stripTypeScriptTypes(source.replace(/^export /gm, '')) +
@@ -18,7 +19,8 @@ test('mobile and compatibility UAs retain the actual engine and platform', () =>
   assert.match(ua.mobile, /\(Phone; OpenHarmony 7\.0\).*Chrome\/132\.0\.0\.0 Mobile .*ArkWeb\/6\.0\.0\.125/);
   assert.doesNotMatch(ua.mobile, /Android|HuaweiBrowser|ArkWebCompat/);
   assert.equal(ua.compatible.replace('; Android 10', ''), ua.mobile);
-  assert.match(ua.desktop, /X11; Linux x86_64/);
+  assert.equal(ua.desktop, 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
+    'Chrome/132.0.0.0 Safari/537.36');
   assert.doesNotMatch(ua.desktop, /Phone|Mobile|Android|OpenHarmony|ArkWeb/);
   assert.ok(PHONE_COMPAT_HOSTS.includes('www.google.com'));
   assert.ok(PHONE_COMPAT_HOSTS.includes('www.baidu.com'));
@@ -35,6 +37,38 @@ test('a missing system ArkWeb version uses just the mobile compatibility token',
   assert.doesNotMatch(ua.desktop, /ArkWeb/);
 });
 
+test('both desktop site implementations use the desktop HAP platform and keep the engine version', () => {
+  const shell = readFileSync(new URL('../../web_engine/src/main/ets/utils/CmdArgsHelper.ets', import.meta.url), 'utf8');
+  const desktop = shell.match(/const DESKTOP_USER_AGENT =\s*'([^']+)'/)[1];
+  const engine = desktop.match(/Chrome\/\d+\.0\.0\.0/)[0];
+  const { PrivateUserAgents } = load({}, {});
+  const ua = new PrivateUserAgents(original.replace('Chrome/132.0.12.34', engine), '7.0');
+  assert.equal(ua.desktop, desktop);
+
+  const native = readFileSync(new URL('../native/phone_site_policy.h', import.meta.url), 'utf8');
+  assert.match(native, /BuildUserAgentFromOSAndProduct\(\s*"X11; Linux aarch64", embedder_support::GetProductAndVersion\(\)\)/);
+  assert.match(native, /hints\.architecture = "arm";/);
+  assert.match(native, /hints\.bitness = "64";/);
+});
+
+test('mobile UA and client hints retain the OpenHarmony platform', () => {
+  const ua = nativePatch.split('+++ b/components/embedder_support/user_agent_utils.cc')[1]
+    .split('\n--- a/')[0].replace(/^\+/gm, '');
+  assert.match(ua, /"Phone; OpenHarmony " \+ version, product \+ " Mobile"/);
+  assert.match(ua, /GetMobileBitForUAMetadata\(\)[^}]+HasSwitch\("ohos-phone-ui"\)\)\s*return true;/);
+  assert.match(ua, /GetPlatformForUAMetadata\(\)[^}]+HasSwitch\("ohos-phone-ui"\)\)\s*return "OpenHarmony";/);
+});
+
+test('a cross-site subframe uses the committed desktop choice of its local root', () => {
+  const start = nativePatch.indexOf('bool RenderFrameImpl::ShouldUseUserAgentOverride()');
+  assert.notEqual(start, -1);
+  const frame = nativePatch.slice(start, nativePatch.indexOf('\n--- a/', start))
+    .split('\n').filter(line => !line.startsWith('-')).map(line => line.slice(1)).join('\n');
+  assert.match(frame, /root->IsWebRemoteFrame\(\) && frame_ &&\s*.*HasSwitch\("ohos-phone-ui"\)\) \{\s*root = frame_->LocalRoot\(\);/);
+  assert.match(frame, /GetDocumentLoader\(\);\s*DocumentState\* document_state =\s*document_loader \? DocumentState::FromDocumentLoader/);
+  assert.doesNotMatch(frame, /GetRendererPreferences|ua_metadata_override/);
+});
+
 test('a desktop override is local to one private tab and clearing it restores host rules', () => {
   const hosts = new Map();
   class Controller {
@@ -45,7 +79,7 @@ test('a desktop override is local to one private tab and clearing it restores ho
     getUserAgentMetadata() {
       return {getBrandVersionList: () => ['Chromium'], setPlatform(v) { this.platform = v; },
         setMobile(v) { this.mobile = v; }, setFormFactors() {}, setPlatformVersion() {},
-        setModel() {}, setArchitecture() {}, setBitness() {}};
+        setModel() {}, setArchitecture(v) { this.architecture = v; }, setBitness(v) { this.bitness = v; }};
     }
     setUserAgentMetadata(agent, metadata) { this.metadata.set(agent, metadata); }
     setCustomUserAgent(value) { this.override = value; }
@@ -64,11 +98,19 @@ test('a desktop override is local to one private tab and clearing it restores ho
   assert.match(compat, /OpenHarmony 6\.1; Android 10/);
   assert.equal(a.controller.metadata.get(compat).platform, 'OpenHarmony');
   assert.equal(a.controller.metadata.get(compat).mobile, true);
+  assert.equal(a.controller.metadata.get(compat).architecture, '');
+  assert.equal(a.controller.metadata.get(compat).bitness, '');
   assert.equal(a.controller.effective(domain + '.example.org'), Controller.mobile);
   a.configureUserAgent(true);
-  assert.equal(a.controller.metadata.get(a.controller.effective(domain)).mobile, false);
+  const desktop = a.controller.metadata.get(a.controller.effective(domain));
+  assert.equal(desktop.mobile, false);
+  assert.equal(desktop.platform, 'Linux');
+  assert.equal(desktop.architecture, 'arm');
+  assert.equal(desktop.bitness, '64');
   assert.equal(b.controller.effective(domain), compat);
   a.configureUserAgent(false);
   assert.equal(a.controller.effective(domain), compat);
   assert.equal(a.controller.effective('m.youtube.com'), Controller.mobile);
+  assert.equal(a.controller.metadata.get(Controller.mobile).architecture, '');
+  assert.equal(a.controller.metadata.get(Controller.mobile).bitness, '');
 });
