@@ -65,7 +65,7 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
           key === 'phoneVaultRequest' ? (vault ? '3:4321' : undefined) : storage[key],
         setOrCreate: (key, value) => { storage[key] = value; },
       },
-      phoneRelease: () => 'test', PHONE_COMPAT_HOSTS: [],
+      phoneRelease: () => 'test',
     });
     helper.prepareGoogleConfig = () => null;
     const args = Array.from(helper.buildArgs('about:blank', undefined, undefined, name !== 'desktop'));
@@ -184,6 +184,7 @@ for (const [name, source] of [['desktop', desktop], ['phone', phone], ['verifica
     for (const childProcesses of [false, true]) {
       const args = launchArgs({ ShouldDisableJit: () => false }, 'phone', 26, childProcesses);
       assert.equal(args.includes('--ohos-phone-ui'), name !== 'desktop');
+      assert.equal(args.some(arg => arg.startsWith('--ohos-phone-ua-hosts=')), false);
       const fork = name === 'experiment' && !childProcesses;
       assert.equal(args.includes('--ohos-phone-fork'), fork);
       assert.equal(args.includes('--single-process'), name !== 'desktop' && !childProcesses && !fork);

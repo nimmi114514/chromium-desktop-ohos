@@ -1,6 +1,6 @@
 import { webview } from '@kit.ArkWeb';
 import deviceInfo from '@ohos.deviceInfo';
-import { PHONE_COMPAT_HOSTS, phoneRelease, PrivateUserAgents } from 'web_engine/src/main/ets/utils/PhoneUserAgent';
+import { phoneRelease, PrivateUserAgents } from 'web_engine/src/main/ets/utils/PhoneUserAgent';
 
 export const PRIVATE_START = 'about:blank#newtab';
 
@@ -66,15 +66,12 @@ export class PhonePrivateTab {
 
   private static agents?: PrivateUserAgents;
 
-  // ArkWeb gives per-controller overrides priority over host rules. Register
-  // the mobile defaults before creating a Web and reserve that override for
-  // an explicitly requested desktop tab.
+  // Set the mobile default before creating a Web. Only desktop tabs override it.
   static initializeUserAgents(): void {
     const agents = new PrivateUserAgents(webview.WebviewController.getDefaultUserAgent(),
       phoneRelease(deviceInfo.majorVersion, deviceInfo.seniorVersion));
     PhonePrivateTab.agents = agents;
     webview.WebviewController.setAppCustomUserAgent(agents.mobile);
-    webview.WebviewController.setUserAgentForHosts(agents.compatible, PHONE_COMPAT_HOSTS);
   }
 
   private registerMetadata(agents: PrivateUserAgents, agent: string, desktop: boolean): void {
@@ -102,7 +99,6 @@ export class PhonePrivateTab {
     if (!agents) { return; }
     if (typeof this.controller.setUserAgentMetadata === 'function') {
       this.registerMetadata(agents, agents.mobile, false);
-      this.registerMetadata(agents, agents.compatible, false);
       this.registerMetadata(agents, agents.desktop, true);
     }
     if (desktop || this.desktop) {

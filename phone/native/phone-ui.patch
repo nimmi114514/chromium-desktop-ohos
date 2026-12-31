@@ -8996,7 +8996,7 @@
    ChildProcess::current()->SetIOThreadType(base::ThreadType::kPresentation);
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
-@@ -458,6 +458,14 @@
+@@ -458,6 +458,15 @@
    }
  #endif
  
@@ -9005,7 +9005,8 @@
 +    const std::string version = base::CommandLine::ForCurrentProcess()
 +                                    ->GetSwitchValueASCII("ohos-phone-version");
 +    return BuildUserAgentFromOSAndProduct(
-+        "Phone; OpenHarmony " + version, product + " Mobile") + " ArkWebCompat";
++        "Phone; OpenHarmony " + version + "; Android 10",
++        product + " Mobile") + " ArkWebCompat";
 +  }
 +#endif
    return ShouldSendUserAgentUnifiedPlatform()
@@ -12249,37 +12250,9 @@
  }
 
  void OhosToplevelWindow::Maximize() {
---- a/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc
-+++ b/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc
-@@ -50,6 +50,7 @@
- #include "content/public/browser/url_loader_throttles.h"
- #include "content/public/browser/web_contents.h"
- #include "content/public/browser/web_contents_delegate.h"
-+#include "content/public/common/ohos_phone_user_agent.h"
- #include "content/public/common/content_constants.h"
- #include "net/cookies/site_for_cookies.h"
- #include "net/traffic_annotation/network_traffic_annotation.h"
-@@ -115,7 +116,8 @@
-       }
-     }
-   }
--  return embedder_support::GetUserAgent();
-+  return content::ohos_phone::UserAgentForUrl(
-+      request_url, embedder_support::GetUserAgent());
- }
-
- // Used for StateTransitions matching.
 --- a/content/browser/preloading/prefetch/prefetch_resource_request_utils.cc
 +++ b/content/browser/preloading/prefetch/prefetch_resource_request_utils.cc
-@@ -23,6 +23,7 @@
- #include "content/public/browser/frame_accept_header.h"
- #include "content/public/browser/web_contents.h"
- #include "content/public/browser/web_contents_delegate.h"
-+#include "content/public/common/ohos_phone_user_agent.h"
- #include "content/public/common/content_features.h"
- #include "services/network/public/cpp/client_hints.h"
- #include "services/network/public/cpp/http_request_headers_update_params.h"
-@@ -256,6 +257,14 @@
+@@ -256,6 +256,13 @@
      const GURL& request_url,
      const PrefetchRequest& prefetch_request) {
    if (!ShouldApplyUserAgentOverride(request_url, prefetch_request)) {
@@ -12287,14 +12260,13 @@
 +    if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
 +      request_headers.SetHeader(
 +          net::HttpRequestHeaders::kUserAgent,
-+          ohos_phone::UserAgentForUrl(request_url,
-+                                      GetContentClient()->browser()->GetUserAgent()));
++          GetContentClient()->browser()->GetUserAgent());
 +    }
 +#endif
      return;
    }
    WebContents* referring_web_contents =
-@@ -560,9 +569,12 @@
+@@ -560,9 +567,12 @@
 
    // ------------------------------------------------------------------------
    // [3] WebContents override (`User-Agent`):
@@ -12320,14 +12292,6 @@
  #include "content/common/content_navigation_policy.h"
  #include "content/common/debug_utils.h"
  #include "content/common/features.h"
-@@ -150,6 +151,7 @@
- #include "content/public/browser/tracing_support.h"
- #include "content/public/browser/visibility.h"
- #include "content/public/browser/weak_document_ptr.h"
-+#include "content/public/common/ohos_phone_user_agent.h"
- #include "content/public/common/content_client.h"
- #include "content/public/common/content_features.h"
- #include "content/public/common/content_switches.h"
 @@ -418,8 +420,18 @@
    // https://w3c.github.io/webappsec/specs/upgrade/#feature-detect
    headers->SetHeaderIfMissing("Upgrade-Insecure-Requests", "1");
@@ -12373,21 +12337,6 @@
    TRACE_EVENT("navigation", "NavigationRequest::OnRequestRedirected",
                perfetto::Flow::FromPointer(this));
    ScopedCrashKeys crash_keys(*this);
-@@ -11798,6 +11818,14 @@
- }
-
- std::string NavigationRequest::GetUserAgentOverride() {
-+#if BUILDFLAG(IS_OHOS)
-+  // This is recomputed on each redirect. A requested desktop site wins.
-+  if (!is_overriding_user_agent() &&
-+      ohos_phone::NeedsCompatibilityToken(common_params_->url)) {
-+    return ohos_phone::UserAgentForUrl(common_params_->url,
-+        GetContentClient()->browser()->GetUserAgent());
-+  }
-+#endif
-   return is_overriding_user_agent()
-              ? frame_tree_node_->navigator()
-                    .GetDelegate()
 @@ -12188,7 +12216,9 @@
    }
 
@@ -12401,58 +12350,17 @@
 
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -4013,6 +4013,11 @@
+@@ -4013,6 +4013,10 @@
        switches::kUseCmdDecoder,
        switches::kUseFakeCodecForPeerConnection,
        switches::kUseFakeUIForMediaStream,
 +#if BUILDFLAG(IS_OHOS)
 +      "ohos-phone-ui",
 +      "ohos-phone-version",
-+      "ohos-phone-ua-hosts",
 +#endif
        embedder_support::kUseMobileUserAgent,
        switches::kVideoCaptureUseGpuMemoryBuffer,
        switches::kVideoThreads,
---- a/content/browser/service_worker/service_worker_version.cc
-+++ b/content/browser/service_worker/service_worker_version.cc
-@@ -61,6 +61,7 @@
- #include "content/public/browser/page_navigator.h"
- #include "content/public/browser/service_worker_context.h"
- #include "content/public/browser/service_worker_external_request_result.h"
-+#include "content/public/common/ohos_phone_user_agent.h"
- #include "content/public/common/content_client.h"
- #include "content/public/common/content_features.h"
- #include "content/public/common/result_codes.h"
-@@ -2822,7 +2823,8 @@
-       outside_fetch_client_settings_object_.Clone();
-
-   ContentBrowserClient* browser_client = GetContentClient()->browser();
--  params->user_agent = browser_client->GetUserAgent();
-+  params->user_agent = ohos_phone::UserAgentForUrl(
-+      script_url_, browser_client->GetUserAgent());
-   params->ua_metadata = browser_client->GetUserAgentMetadata();
-   params->is_installed = IsInstalled(status_);
-   params->script_url_to_skip_throttling = updated_script_url_;
---- a/content/browser/worker_host/shared_worker_host.cc
-+++ b/content/browser/worker_host/shared_worker_host.cc
-@@ -45,6 +45,7 @@
- #include "content/public/browser/service_worker_context.h"
- #include "content/public/browser/site_isolation_policy.h"
- #include "content/public/browser/weak_document_ptr.h"
-+#include "content/public/common/ohos_phone_user_agent.h"
- #include "content/public/common/child_process_id_util.h"
- #include "content/public/common/content_client.h"
- #include "net/base/isolation_info.h"
-@@ -512,7 +513,8 @@
-       instance_.worker_storage_key().origin(),
-       creator_policy_container_host_ &&
-           creator_policy_container_host_->policies().is_web_secure_context,
--      GetContentClient()->browser()->GetUserAgent(),
-+      ohos_phone::UserAgentForUrl(instance_.url(),
-+                                  GetContentClient()->browser()->GetUserAgent()),
-       GetContentClient()->browser()->GetUserAgentMetadata(),
-       devtools_handle_->pause_on_start(), devtools_handle_->dev_tools_token(),
-       std::move(renderer_preferences), std::move(preference_watcher_receiver),
 --- a/content/browser/worker_host/worker_script_fetcher.cc
 +++ b/content/browser/worker_host/worker_script_fetcher.cc
 @@ -6,6 +6,7 @@
@@ -12471,22 +12379,13 @@
  #include "content/browser/renderer_host/policy_container_host.h"
  #include "content/browser/renderer_host/render_frame_host_impl.h"
  #include "content/browser/renderer_preferences_util.h"
-@@ -44,6 +46,7 @@
- #include "content/public/browser/web_ui_url_loader_factory.h"
- #include "content/public/common/content_client.h"
- #include "content/public/common/content_features.h"
-+#include "content/public/common/ohos_phone_user_agent.h"
- #include "content/public/common/referrer.h"
- #include "content/public/common/url_constants.h"
- #include "ipc/constants.mojom.h"
-@@ -412,6 +415,31 @@
+@@ -412,6 +414,27 @@
 
    AddAdditionalRequestHeaders(resource_request.get(), browser_context);
 
 +#if BUILDFLAG(IS_OHOS)
 +  // The browser fetches the initial script before the worker exists. Dedicated
-+  // workers inherit their document's UA, including "Desktop site". A shared
-+  // worker can serve multiple tabs, so keep its UA scoped to its own URL.
++  // workers inherit their document's UA, including "Desktop site".
 +  if (initial_request_url.SchemeIsHTTPOrHTTPS() &&
 +      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
 +    std::string agent;
@@ -12497,9 +12396,6 @@
 +                  .GetDelegate()
 +                  ->GetUserAgentOverride(node->frame_tree())
 +                  .ua_string_override;
-+    } else if (ohos_phone::NeedsCompatibilityToken(initial_request_url)) {
-+      agent = ohos_phone::WithCompatibilityToken(
-+          GetContentClient()->browser()->GetUserAgent());
 +    }
 +    if (!agent.empty()) {
 +      resource_request->headers.SetHeaderIfMissing(
@@ -12511,94 +12407,9 @@
    // Notify that the request for fetching the main worker script is about to
    // start to DevTools. It fires `Network.onRequestWillBeSent` event. For
    // dedicated workers, `creator_render_frame_host` can be null when a worker
---- /dev/null
-+++ b/content/public/common/ohos_phone_user_agent.h
-@@ -0,0 +1,49 @@
-+// Copyright 2026 The Chromium Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+#ifndef CONTENT_PUBLIC_COMMON_OHOS_PHONE_USER_AGENT_H_
-+#define CONTENT_PUBLIC_COMMON_OHOS_PHONE_USER_AGENT_H_
-+
-+#include <algorithm>
-+#include <string>
-+#include <utility>
-+#include <vector>
-+
-+#include "base/command_line.h"
-+#include "base/no_destructor.h"
-+#include "base/strings/string_split.h"
-+#include "url/gurl.h"
-+
-+namespace content::ohos_phone {
-+
-+// The ArkUI shell supplies the same mobile search hosts to Chromium and ArkWeb.
-+// Match a parsed destination, never a substring, referrer or previous tab URL.
-+inline bool NeedsCompatibilityToken(const GURL& url) {
-+  static const base::NoDestructor<std::vector<std::string>> hosts(
-+      base::SplitString(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+                            "ohos-phone-ua-hosts"),
-+                        ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY));
-+  return url.SchemeIsHTTPOrHTTPS() && std::ranges::contains(*hosts, url.host());
-+}
-+
-+// Keep the native platform in both the UA and Client Hints. Only the legacy
-+// OS field needs a compatibility token for these mobile search pages.
-+inline std::string WithCompatibilityToken(std::string agent) {
-+  if (agent.starts_with("Mozilla/5.0 (Phone; OpenHarmony ")) {
-+    const auto end = agent.find(')');
-+    if (end != std::string::npos && agent.find("; Android ") == std::string::npos)
-+      agent.insert(end, "; Android 10");
-+  }
-+  return agent;
-+}
-+
-+inline std::string UserAgentForUrl(const GURL& url, std::string agent) {
-+  if (NeedsCompatibilityToken(url))
-+    return WithCompatibilityToken(std::move(agent));
-+  return agent;
-+}
-+
-+}  // namespace content::ohos_phone
-+
-+#endif  // CONTENT_PUBLIC_COMMON_OHOS_PHONE_USER_AGENT_H_
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -71,6 +71,7 @@
- #include "content/common/renderer_host.mojom.h"
- #include "content/common/web_package/signed_exchange_utils.h"
- #include "content/common/web_ui_loading_util.h"
-+#include "content/public/common/ohos_phone_user_agent.h"
- #include "content/public/common/bindings_policy.h"
- #include "content/public/common/content_constants.h"
- #include "content/public/common/content_features.h"
-@@ -5041,6 +5042,15 @@
-                                    .user_agent_override.ua_string_override);
-   }
-
-+#if BUILDFLAG(IS_OHOS)
-+  // Scope the identity to the document, including back/forward cache restores.
-+  // Blink uses this for navigator.userAgent and the document's subresources.
-+  const auto* loader = frame_ ? frame_->GetDocumentLoader() : nullptr;
-+  if (loader && ohos_phone::NeedsCompatibilityToken(loader->GetUrl())) {
-+    return WebString::FromUtf8(ohos_phone::UserAgentForUrl(
-+        loader->GetUrl(), RenderThread::Get()->GetUserAgent().Utf8()));
-+  }
-+#endif
-   return blink::WebString();
- }
-
-@@ -5051,21 +5061,30 @@
-         ->GetRendererPreferences()
-         .user_agent_override.ua_metadata_override;
-   }
-+#if BUILDFLAG(IS_OHOS)
-+  const auto* loader = frame_ ? frame_->GetDocumentLoader() : nullptr;
-+  if (loader && ohos_phone::NeedsCompatibilityToken(loader->GetUrl()))
-+    return RenderThread::Get()->GetUserAgentMetadata();
-+#endif
-   return std::nullopt;
+@@ -5055,17 +5055,21 @@
  }
 
  bool RenderFrameImpl::ShouldUseUserAgentOverride() const {

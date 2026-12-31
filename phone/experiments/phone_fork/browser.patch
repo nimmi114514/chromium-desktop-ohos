@@ -1,8 +1,7 @@
 --- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
 +++ b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
-@@ -175,7 +175,15 @@
-       vec_args.push('--ohos-phone-version=' + phoneRelease(deviceInfo.majorVersion, deviceInfo.seniorVersion),
-         '--ohos-phone-ua-hosts=' + PHONE_COMPAT_HOSTS.join(','));
+@@ -175,6 +175,14 @@
+       vec_args.push('--ohos-phone-version=' + phoneRelease(deviceInfo.majorVersion, deviceInfo.seniorVersion));
        // The phone profile targets API 26, which exposes the platform capability query.
 -      let canStartRenderer = false;
 +      // Snapshot once for this browser process. A warm launch must not apply a pending change.
@@ -17,7 +16,7 @@
        try {
          canStartRenderer = childProcessManager.isNativeChildProcessSupported();
        } catch {
-@@ -191,10 +199,23 @@
+@@ -190,10 +198,23 @@
            '--disable-session-crashed-bubble'];
          if (googleConfig) { vec_args.push('--gaia-config=' + googleConfig); }
        }
