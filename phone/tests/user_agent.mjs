@@ -136,3 +136,18 @@ test('regular tabs provision desktop UA once and select it per navigation like A
   assert.match(nativePatch, /phone_sites::SwitchUserAgent\(contents, desktop\)/);
   assert.match(policy, /entry->SetIsOverridingUserAgent\(desktop\);\s*contents->NotifyPreferencesChanged\(\);\s*controller.LoadOriginalRequestURL\(\);/);
 });
+
+test('phone prefetch shares the destination UA decision with hints on first load and redirect', () => {
+  const section = file => nativePatch.split('+++ b/content/browser/' + file + '\n')[1]
+    .split('\n--- a/')[0].replace(/^-[^\n]*\n/gm, '').replace(/^[+ ]/gm, '');
+  const prefetch = section('preloading/prefetch/prefetch_resource_request_utils.cc');
+  assert.match(prefetch, /GetUserData\(&PhoneNavigationPolicy::kKey\)/);
+  assert.match(prefetch, /if \(!policy && !base::FeatureList::IsEnabled/);
+  assert.match(prefetch, /policy && option == NavigationController::UA_OVERRIDE_INHERIT\) \{\s*option = policy->CalculateUserAgentOverrideOption\(request_url\)/);
+  assert.equal(prefetch.match(/ua_source = MaybeApplyOverrideForWebContentsUserAgentHeader\(/g)?.length, 2);
+  assert.equal(prefetch.match(/request_url_origin, prefetch_request, ua_source\)/g)?.length, 2);
+  assert.match(prefetch, /ua_source != nullptr, referring_ftn, ua_source/);
+  const hints = section('client_hints/client_hints.cc');
+  assert.match(hints, /prefetch_ua_source \? prefetch_ua_source : frame_tree_node/);
+  assert.match(hints, /is_ua_override_on, nullptr, \{\},\s*ftn_for_devtools_override, prefetch_ua_source/);
+});
