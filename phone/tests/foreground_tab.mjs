@@ -109,7 +109,7 @@ test('leaving the page during expansion cancels both handoff paths', () => {
   assert.deepEqual(selections, []);
 });
 
-const hubMethods = ['animateTab', 'resetTabMotion', 'presentRegular'].map(browserMethod).join('\n');
+const hubMethods = ['animateTab', 'resetTabMotion', 'applyViewportState', 'presentRegular'].map(browserMethod).join('\n');
 
 test('grid selects before exit animation except when changing models or finishing old-tab actions', () => {
   const methods = ['hubCommand', 'changeModel', 'chromiumPrivate'].map(browserMethod).join('\n');

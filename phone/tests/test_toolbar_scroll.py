@@ -246,3 +246,56 @@ int main() {{
             subprocess.run(['c++', '-std=c++20', '-x', 'c++', '-', '-o', exe],
                            input=code, text=True, check=True)
             subprocess.run([exe], check=True)
+
+    def test_visual_viewport_does_not_subtract_a_fixed_toolbar_twice(self):
+        patch = (Path(__file__).parents[1] / 'native/phone-ui.patch').read_text()
+        start = patch.index('+    auto& controls = GetBrowserControls();')
+        end = patch.index('+    visual_viewport.SetBrowserControlsAdjustment(adjustment);', start)
+        body = '\n'.join(line[1:] for line in patch[start:end].splitlines())
+        code = r"""
+#include <cassert>
+#define BUILDFLAG(flag) 1
+namespace base {
+struct CommandLine {
+    bool phone = true;
+    static CommandLine* ForCurrentProcess() { static CommandLine c; return &c; }
+    bool HasSwitch(const char*) const { return phone; }
+};
+}
+struct Controls {
+    bool shrink = true;
+    bool animate_browser_controls_height_changes = false;
+    float ratio = 1;
+    float UnreportedSizeAdjustment() const { return (shrink ? 56.f : 0.f) - ratio * 56.f; }
+    bool ShrinkViewport() const { return shrink; }
+    const Controls& Params() const { return *this; }
+} bars;
+Controls& GetBrowserControls() { return bars; }
+float adjustmentForFrame() {
+""" + body + r"""
+    return adjustment;
+}
+int main() {
+    assert(adjustmentForFrame() == 0);
+    bars.ratio += 1;
+    assert(adjustmentForFrame() == 0);
+    assert(bars.ratio == 2);
+    bars.animate_browser_controls_height_changes = true;
+    assert(adjustmentForFrame() == -56);
+    bars.animate_browser_controls_height_changes = false;
+    base::CommandLine::ForCurrentProcess()->phone = false;
+    assert(adjustmentForFrame() == -56);
+    base::CommandLine::ForCurrentProcess()->phone = true;
+    bars.ratio -= 1;
+    assert(adjustmentForFrame() == 0);
+    bars.ratio = 0.5f;
+    assert(adjustmentForFrame() == 28);
+    bars.shrink = false;
+    assert(adjustmentForFrame() == -28);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'viewport'
+            subprocess.run(['c++', '-std=c++20', '-x', 'c++', '-', '-o', exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], check=True)

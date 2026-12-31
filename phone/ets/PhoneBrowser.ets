@@ -752,6 +752,7 @@ struct PhoneBrowser {
   private menuNav: NavPathStack = new NavPathStack();
   private settingsNav: NavPathStack = new NavPathStack();
   private lastToolbarInset: string = '';
+  private updatingViewport: boolean = false;
   private regularScrolling: boolean = false;
   private regularControlsLive: boolean = false;
   private controls: PhoneBrowserControls = new PhoneBrowserControls();
@@ -1961,9 +1962,11 @@ struct PhoneBrowser {
       this.searchImage = undefined;
     }
     if (this.activeId !== tab.id || this.currentUrl !== tab.url) { this.zoomPanel = false; }
-    this.activeId = tab.id;
-    this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
-    this.updateNavigation(state);
+    this.applyViewportState(() => {
+      this.activeId = tab.id;
+      this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
+      this.updateNavigation(state);
+    });
     this.pageColor = state.pageColor ?? -1;
     this.back = state.back;
     this.forward = state.forward;
@@ -1987,7 +1990,6 @@ struct PhoneBrowser {
     }
     this.requestDiscover();
     if (!this.editing) { this.address = this.currentUrl; }
-    this.syncToolbarInset();
     this.advanceImageFlight();
     if (this.pendingHubPlay && this.hubSelection?.id === tab.id && !this.tabSheet && !this.privateMode) {
       const play = this.pendingHubPlay;
@@ -2637,13 +2639,14 @@ struct PhoneBrowser {
     if (!win) { return; }
     try {
       const ui = this.getUIContext();
-      this.readLayout(win);
-      const status = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height;
-      const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT).topRect.height;
-      this.topInset = ui.px2vp(Math.max(status, cutout));
-      this.bottomInset = ui.px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
-      this.updateSheetViewport();
-      this.syncToolbarInset();
+      this.applyViewportState(() => {
+        this.readLayout(win);
+        const status = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height;
+        const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT).topRect.height;
+        this.topInset = ui.px2vp(Math.max(status, cutout));
+        this.bottomInset = ui.px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
+        this.updateSheetViewport();
+      });
     } catch (e) {
       console.debug('Window changing displays: ' + (e as BusinessError).code);
     }
@@ -2691,6 +2694,11 @@ struct PhoneBrowser {
         left: rect.left + Math.round(ui.vp2px(Number(area.globalPosition.x))), top: top,
         width: Math.round(ui.vp2px(width)), height: Math.max(1, bottom - top)
       };
+      // Repeated area callbacks can round to the same physical rectangle.
+      // Initial attachment still explicitly replays the last measured bounds.
+      const previous = this.surfaceBounds;
+      if (previous && previous.left === bounds.left && previous.top === bounds.top &&
+          previous.width === bounds.width && previous.height === bounds.height) { return; }
       this.surfaceBounds = bounds;
       if (this.activeId >= 0 || this.vaultAttached) { this.resizeWebSurface(bounds); }
     } catch (e) {
@@ -2933,7 +2941,21 @@ struct PhoneBrowser {
     return this.bottomControlsHeight() * (1 - this.visibleBar / 56);
   }
 
+  // ArkUI watchers run while a window or tab snapshot is being applied.
+  // Send only the completed geometry, without delaying it to another frame.
+  private applyViewportState(update: () => void): void {
+    const outer = this.updatingViewport;
+    this.updatingViewport = true;
+    try {
+      update();
+    } finally {
+      this.updatingViewport = outer;
+    }
+    if (!outer) { this.syncToolbarInset(); }
+  }
+
   private syncToolbarInset(): void {
+    if (this.updatingViewport) { return; }
     if (this.activeId < 0 || !this.widget || (this.privateMode && !this.privateWidget)) { return; }
     // Match Chrome's two renderer sizes. Keep the previous layout while
     // scrolling or animating, even when unrelated window insets change.
@@ -5812,26 +5834,26 @@ struct PhoneBrowser {
   private presentNativePrivate(state: BrowserState): void {
     const tab = state.tabs[state.active];
     if (!this.privateMode || !tab) { return; }
-    if (this.activeId !== tab.id) {
-      this.dismissSiteDialogs();
-      this.updateWebPull();
-      this.resetControls();
-    }
-    this.tabs = state.tabs;
-    this.activeId = tab.id;
-    this.showStartPage = state.showStartPage ?? this.isStart(tab.url);
-    this.currentUrl = this.showStartPage ? '' : tab.url;
-    if (!this.editing) { this.address = this.currentUrl; }
-    this.pageColor = state.pageColor ?? -1;
-    this.back = state.back;
-    this.forward = state.forward;
-    this.desktopSite = !!state.desktopSite;
-    this.loading = !!state.loading;
-    this.loadProgress = state.loadProgress ?? -1;
-    this.updateNativeTabs();
-    this.syncToolbarInset();
+    this.applyViewportState(() => {
+      if (this.activeId !== tab.id) {
+        this.dismissSiteDialogs();
+        this.updateWebPull();
+      }
+      this.tabs = state.tabs;
+      this.activeId = tab.id;
+      this.showStartPage = state.showStartPage ?? this.isStart(tab.url);
+      this.currentUrl = this.showStartPage ? '' : tab.url;
+      if (!this.editing) { this.address = this.currentUrl; }
+      this.pageColor = state.pageColor ?? -1;
+      this.back = state.back;
+      this.forward = state.forward;
+      this.desktopSite = !!state.desktopSite;
+      this.loading = !!state.loading;
+      this.loadProgress = state.loadProgress ?? -1;
+      this.updateNativeTabs();
+      if (state.pageFullscreen !== undefined) { this.setPageFullscreen(state.pageFullscreen, state.fullscreenOrigin); }
+    });
     if (this.groupId && !this.hubTabs().some((t: PhoneTab) => t.group === this.groupId)) { this.groupId = ''; }
-    if (state.pageFullscreen !== undefined) { this.setPageFullscreen(state.pageFullscreen, state.fullscreenOrigin); }
   }
 
   private privateTabList(): PhoneTab[] {

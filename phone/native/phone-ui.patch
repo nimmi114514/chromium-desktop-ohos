@@ -11890,7 +11890,29 @@
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
  #include "third_party/blink/public/mojom/frame/frame_replication_state.mojom-blink.h"
  #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
-@@ -1386,6 +1387,13 @@
+@@ -1358,8 +1359,19 @@
+     // apparent position unchanged.
+     ResizeViewportAnchor::ResizeScope resize_scope(*resize_viewport_anchor_);
+
+-    visual_viewport.SetBrowserControlsAdjustment(
+-        GetBrowserControls().UnreportedSizeAdjustment());
++    auto& controls = GetBrowserControls();
++    float adjustment = controls.UnreportedSizeAdjustment();
++#if BUILDFLAG(IS_OHOS)
++    // A compositor show delta can arrive after the initial shown ratio.
++    // Keep the full ratio for the matching delta, but never subtract a
++    // fixed toolbar twice from a viewport that already excludes it.
++    if (adjustment < 0 && controls.ShrinkViewport() &&
++        !controls.Params().animate_browser_controls_height_changes &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      adjustment = 0;
++    }
++#endif
++    visual_viewport.SetBrowserControlsAdjustment(adjustment);
+   }
+ }
+
+@@ -1386,6 +1398,13 @@
    const bool old_viewport_shrink = GetBrowserControls().ShrinkViewport();
    const float old_controls_height = GetBrowserControls().TotalHeight();
 

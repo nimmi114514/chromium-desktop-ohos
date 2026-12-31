@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>首屏视口与文档加载</title>
+<style>
+  body { font: 14px system-ui; margin: 12px }
+  iframe { width: 95%; height: 60px }
+  pre { font: 12px monospace; white-space: pre-wrap }
+</style>
+<script>
+  // Serve on loopback HTTP. Use different hosts for the main and child frames.
+  const child = location.search === '?child';
+  const start = performance.now();
+  const events = [];
+  function record(name) {
+    const time = Math.round(performance.now() - start);
+    const size = innerWidth + '×' + innerHeight;
+    const visual = visualViewport.width.toFixed(1) + '×' + visualViewport.height.toFixed(1);
+    events.push(time + ' ' + name + ' ' + size + ' ' + visual);
+    const output = document.querySelector('pre');
+    if (output) output.textContent = events.join('\n');
+  }
+  if (!child) {
+    record('start');
+    for (const name of ['DOMContentLoaded', 'load', 'pageshow', 'resize']) {
+      addEventListener(name, () => record(name));
+    }
+    visualViewport.addEventListener('resize', () => record('visualResize'));
+  }
+</script>
+<body>
+<script>
+  if (child) {
+    document.body.textContent = '子文档已加载';
+  } else {
+    const frame = document.createElement('iframe');
+    const url = new URL('?child', location.href);
+    if (url.hostname === '127.0.0.1') url.hostname = 'localhost';
+    else if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
+    frame.src = url.href;
+    frame.onload = () => record('iframe.load');
+    document.body.append('毫秒　事件　布局视口　可视视口', document.createElement('pre'), frame);
+  }
+</script>
+</body>
+</html>
