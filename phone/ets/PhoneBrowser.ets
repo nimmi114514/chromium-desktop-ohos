@@ -821,7 +821,6 @@ struct PhoneBrowser {
   @State homeInvalid: boolean = false;
   @State private addressLeft: number = 0;
   @State private addressWidth: number = 0;
-  @State private addressMenuVisible: boolean = false;
   @State private addressHero: boolean = false;
   private fromHomeSearch: boolean = false;
   private languageScroller: Scroller = new Scroller();
@@ -2554,7 +2553,6 @@ struct PhoneBrowser {
       this.hubSearchOpen = width >= 600 && (this.hubSearchFocused || !!this.tabQuery);
     }
     this.toolbarPopup = undefined;
-    this.addressMenuVisible = false;
     this.windowWidth = width;
     this.windowHeight = height;
     if (this.pendingStartupPaint) { this.attachStartupPaint(); }
@@ -4537,8 +4535,8 @@ struct PhoneBrowser {
 
   @Builder
   addressText() {
-    // Android's url_bar.xml has no pressed background. Anchor the long-press
-    // menu to the URL text, leaving the adjacent icon buttons independent.
+    // Keep URL entry and toolbar buttons independent; long press uses the same
+    // pure-text MD3 menu as the shortcut button.
     Button({ type: ButtonType.Normal, stateEffect: false }) {
       Text() {
         if (!this.largeScreen) {
@@ -4551,24 +4549,15 @@ struct PhoneBrowser {
         }
       }.width('100%').fontSize(16).maxLines(1).textAlign(TextAlign.Start)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        // Anchor to the line box, not the 40/48 vp hit target. Compensate
-        // for the menu's content inset to align its labels with the URL.
-        .bindContextMenu(this.addressMenuVisible, this.addressMenu(), {
-          hapticFeedbackMode: HapticFeedbackMode.ENABLED,
-          placement: this.toolbarAtBottom() ? Placement.TopLeft : Placement.BottomLeft,
-          offset: { x: -16, y: 0 },
-          onDisappear: () => { this.addressMenuVisible = false; }
-        })
-    }.height(this.largeScreen ? 48 : 40).layoutWeight(1)
+    }.id('phoneAddressText').height(this.largeScreen ? 48 : 40).layoutWeight(1)
       .padding({ left: 0, right: this.largeScreen ? (this.tabletButtons().bookmark ? 0 : 16) : 12 })
       .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.None).draggable(false)
       .accessibilityText('地址栏').onClick(() => this.editAddress())
       .priorityGesture(LongPressGesture({ duration: 500 }).onAction(() => {
         if (!this.editing && (!this.largeScreen || (!this.showStartPage && !!this.currentUrl))) {
-          this.addressMenuVisible = true;
+          this.openToolbarMenu('address', 'phoneAddressText');
         }
       }))
-      .onDisAppear(() => { this.addressMenuVisible = false; })
   }
 
   @Builder
@@ -4710,19 +4699,6 @@ struct PhoneBrowser {
     else if (this.shortcutAction === '添加到书签') { this.action('bookmark'); }
     else if (this.shortcutAction === '翻译') { this.action('translate'); }
     else { this.sharePage(); }
-  }
-
-  @Builder
-  addressMenu() {
-    Menu() {
-      if (!this.largeScreen) {
-        MenuItem({ content: this.bottomToolbar ? '将地址栏移到顶部' : '将地址栏移到底部' })
-          .onClick(() => { this.bottomToolbar = !this.bottomToolbar; })
-      }
-      if (this.currentUrl) {
-        MenuItem({ content: '复制链接' }).onClick(() => this.copyAddressLink())
-      }
-    }
   }
 
   private async copyAddressLink(address: string = this.currentUrl): Promise<void> {
@@ -9148,7 +9124,7 @@ struct PhoneBrowser {
   }
 
   private openToolbarMenu(kind: string, id: string): void {
-    if (!this.tabCanReturnToTop() || this.finding || this.addressMenuVisible || this.groupPicker ||
+    if (!this.tabCanReturnToTop() || this.finding || this.groupPicker ||
         this.groupPrompt || this.sitePromptId || (!this.privateMode && this.awaitingRestore)) { return; }
     const tab = this.groupModel(this.privateMode).find((item: PhoneTab) => item.id === this.activeId);
     if (!tab) { return; }
@@ -9161,10 +9137,12 @@ struct PhoneBrowser {
       const centerY = ui.px2vp(rect.windowOffset.y + rect.size.height / 2);
       const bottom = this.toolbarAtBottom();
       const edge = (bottom ? this.windowHeight - centerY : centerY) + 12;
-      const width = Math.min(this.windowWidth - 16, kind === 'tabs' ? 240 : 164);
+      const width = Math.min(this.windowWidth - 16, kind === 'tabs' ? 240 : kind === 'address' ? 184 : 164);
       if (width <= 0 || edge < 0 || edge >= this.windowHeight) { return; }
-      const x = Math.max(8, Math.min(this.windowWidth - width - 8, kind === 'home' ? left : right - width));
-      const pivot = Math.max(0, Math.min(100, ((left + right) / 2 - x) * 100 / width)) + '%';
+      const anchor = kind === 'address' ? left : (left + right) / 2;
+      const x = Math.max(8, Math.min(this.windowWidth - width - 8,
+        kind === 'address' ? left - 16 : kind === 'home' ? left : right - width));
+      const pivot = Math.max(0, Math.min(100, (anchor - x) * 100 / width)) + '%';
       this.toolbarPopup = { kind, id: tab.id, priv: this.privateMode, group: tab.group, x, edge, width, bottom, pivot };
       phoneHaptic();
     } catch (_) { /* The button was detached during a toolbar layout change. */ }
@@ -9236,6 +9214,22 @@ struct PhoneBrowser {
     }
   }
 
+  private addressMenuAction(action: string): void {
+    if (!this.toolbarPopup || this.toolbarPopup.kind !== 'address' ||
+        this.toolbarPopup.id !== this.activeId || this.toolbarPopup.priv !== this.privateMode) { return; }
+    this.dismissToolbarPopup();
+    if (action === 'position') { this.bottomToolbar = !this.bottomToolbar; }
+    else if (action === 'copy') { this.copyAddressLink(); }
+  }
+
+  @Builder
+  menuText(label: string, click: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(16).fontColor(this.colors.ink)
+    }.height(48).width('100%').borderRadius(0).backgroundColor(Color.Transparent)
+      .padding({ left: 16, right: 16 }).align(Alignment.Start).onClick(click)
+  }
+
   @Builder
   toolbarPopupMenu(popup: ToolbarPopup) {
     Stack({ alignContent: popup.bottom ? Alignment.BottomStart : Alignment.TopStart }) {
@@ -9245,10 +9239,15 @@ struct PhoneBrowser {
           if (popup.kind === 'home') {
             this.menuItem($r('app.media.phone_omnibox_edit'), '修改主页', () => this.toolbarAction(popup, 'home'))
           } else if (popup.kind === 'shortcut') {
-            Button({ type: ButtonType.Normal }) {
-              Text('修改快捷方式').fontSize(16).fontColor(this.colors.ink)
-            }.height(48).width('100%').borderRadius(0).backgroundColor(Color.Transparent)
-              .padding({ left: 16, right: 16 }).align(Alignment.Start).onClick(() => this.toolbarAction(popup, 'shortcut'))
+            this.menuText('修改快捷方式', () => this.toolbarAction(popup, 'shortcut'))
+          } else if (popup.kind === 'address') {
+            if (!this.largeScreen) {
+              this.menuText(this.bottomToolbar ? '将地址栏移到顶部' : '将地址栏移到底部',
+                () => this.addressMenuAction('position'))
+            }
+            if (this.currentUrl) {
+              this.menuText('复制链接', () => this.addressMenuAction('copy'))
+            }
           } else {
             this.menuItem($r('app.media.phone_close'), '关闭标签页', () => this.toolbarAction(popup, 'close'))
             this.menuDivider()
