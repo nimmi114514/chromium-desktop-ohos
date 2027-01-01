@@ -9,6 +9,7 @@ import { internalAddressLabel, OmniboxBounds, omniboxBounds, omniboxPage, omnibo
 import { settingsPageSpring } from './PhoneMotion';
 import { PhoneActionButton } from './PhonePreference';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
+import { ColorMetrics } from '@kit.ArkUI';
 
 export interface SearchSuggestion {
   title: string;
@@ -34,7 +35,8 @@ export struct PhoneOmnibox {
   @Prop @Watch('refreshClipboard') clipboardTab: number = -1;
   @State private clipboard: ClipboardSuggestion | undefined = undefined;
   @State private completion: string = '';
-  @State private completionSelecting: boolean = false;
+  @State private completionX: number = -1;
+  private completionTarget: string = '';
   private composing: boolean = false;
   private composeBase: string = '';
   private composeFull: boolean = false;
@@ -42,9 +44,6 @@ export struct PhoneOmnibox {
   private advancingCompletion: boolean = false;
   private pastePending: boolean = false;
   private pasteTimer: number = -1;
-  private applyingSelection: boolean = false;
-  private expectedStart: number = -1;
-  private expectedEnd: number = -1;
   private clipboardEpoch: number = 0;
   private clipboardExpiry: number = -1;
   private readingClipboard: boolean = false;
@@ -231,10 +230,8 @@ export struct PhoneOmnibox {
 
   private clearCompletion(): void {
     if (this.completion) { this.completion = ''; }
-    this.completionSelecting = false;
-    this.applyingSelection = false;
-    this.expectedStart = -1;
-    this.expectedEnd = -1;
+    this.completionTarget = '';
+    if (this.completionX !== -1) { this.completionX = -1; }
   }
 
   private completionAllowed(): boolean {
@@ -242,25 +239,28 @@ export struct PhoneOmnibox {
       !!this.query && this.armedForQuery === this.query;
   }
 
+  private completionSuffix(source: string, typed: string, prefix: string): string {
+    if (source.length <= typed.length || source.slice(0, typed.length).toLowerCase() !== prefix) { return ''; }
+    return source.slice(typed.length);
+  }
+
   // Complete only from history/bookmark rows, and only when the last input was
   // a single character the user typed at the end.
   private completionFor(rows: SearchSuggestion[]): string {
     const typed = this.query;
-    if (!typed || this.tablet || this.privateMode || this.preview || this.composing) { return ''; }
-    if (/\s$/.test(typed)) { return ''; }
+    if (!typed || /\s$/.test(typed)) { return ''; }
     const prefix = typed.toLowerCase();
     for (let i = 0; i < rows.length; i++) {
       if (rows[i].search) { continue; }
       const fill = rows[i].fill || '';
-      if (fill.length > typed.length && fill.slice(0, typed.length).toLowerCase() === prefix) {
-        return fill.slice(typed.length);
-      }
+      const direct = this.completionSuffix(fill, typed, prefix);
+      if (direct) { return direct; }
       // Chromium's formatted fill keeps http(s):// while the user normally
       // types a bare hostname. Complete the display form in that case.
       const plain = fill.replace(/^https?:\/\//i, '');
-      if (plain !== fill && plain.length > typed.length &&
-        plain.slice(0, typed.length).toLowerCase() === prefix) {
-        return plain.slice(typed.length);
+      if (plain !== fill) {
+        const bare = this.completionSuffix(plain, typed, prefix);
+        if (bare) { return bare; }
       }
     }
     return '';
@@ -268,122 +268,111 @@ export struct PhoneOmnibox {
 
   private refreshCompletion(): void {
     if (!this.completionAllowed()) {
-      if (this.completion) { this.clearCompletion(); }
+      if (this.completion || this.completionTarget) { this.clearCompletion(); }
       return;
+    }
+    const typed = this.query;
+    if (this.completionTarget) {
+      if (this.completionTarget.length > typed.length &&
+        this.completionTarget.slice(0, typed.length).toLowerCase() === typed.toLowerCase()) {
+        return;
+      }
+      this.clearCompletion();
     }
     const next = this.completionFor(this.rows());
-    if (next === this.completion) { return; }
-    if (!next) {
-      this.clearCompletion();
-      return;
-    }
+    if (!next) { return; }
+    this.completionTarget = typed + next;
     this.completion = next;
-    this.completionSelecting = true;
-    this.applyingSelection = true;
-    this.expectedStart = this.query.length;
-    this.expectedEnd = this.query.length + next.length;
-    setTimeout(() => this.showCompletionSelection(next, 0), 0);
+    this.completionX = -1;
+    this.queueCompletionOverlay();
   }
 
-  // The input shows typed text plus the completion suffix. Select the suffix so
-  // typing replaces it and Backspace removes it, without changing the query
-  // that Chromium classifies and suggests for.
-  private revealTypedInput(): void {
+  // The TextInput contains only the typed query. Paint the completion suffix
+  // as a separate, non-editable highlight anchored at the caret, so the
+  // native selection/scroll machinery never has to scroll to a long suffix.
+  private syncCompletionOffset(): void {
+    if (!this.mounted || !this.completion) { return; }
     try {
-      const controller = this.input;
-      if (!controller || !this.query) { return; }
-      controller.scrollToVisible({ start: 0, end: this.query.length });
+      const caret = this.input?.getCaretOffset();
+      if (!caret || caret.index !== this.query.length) { return; }
+      if (caret.x !== this.completionX) { this.completionX = caret.x; }
     } catch (_) {}
   }
 
-  private showCompletionSelection(suffix: string, attempt: number): void {
-    if (!this.mounted || this.completion !== suffix || !this.completionSelecting) {
-      this.applyingSelection = false;
-      return;
-    }
-    const full = this.query + suffix;
-    const start = this.query.length;
+  private queueCompletionOverlay(attempt: number = 0): void {
+    setTimeout(() => {
+      if (!this.mounted || !this.completion) { return; }
+      let ready = false;
+      try {
+        const caret = this.input?.getCaretOffset();
+        if (caret) {
+          ready = caret.index === this.query.length;
+          if (ready && caret.x !== this.completionX) { this.completionX = caret.x; }
+        }
+      } catch (_) {}
+      if (!ready && attempt < 2) { this.queueCompletionOverlay(attempt + 1); }
+    }, attempt === 0 ? 0 : 16);
+  }
+
+  private completionBackground(): string {
     try {
-      const controller = this.input;
-      if (!controller) {
-        this.clearCompletion();
-        return;
-      }
-      controller.setTextSelection(start, full.length, { menuPolicy: MenuPolicy.HIDE });
-      if (suffix) { this.revealTypedInput(); }
-      // The text state can reach the component after this callback; confirm the
-      // selection was not clamped and retry briefly when it was.
-      setTimeout(() => {
-        if (!this.mounted || this.completion !== suffix || !this.completionSelecting) {
-          this.applyingSelection = false;
-          return;
-        }
-        try {
-          const range = controller.getSelection();
-          if (range && range.start === start && range.end === full.length) {
-            if (suffix) { this.revealTypedInput(); }
-            this.applyingSelection = false;
-            if (!suffix) { this.completionSelecting = false; }
-            return;
-          }
-        } catch (_) {}
-        if (attempt >= 3) {
-          this.clearCompletion();
-          return;
-        }
-        this.showCompletionSelection(suffix, attempt + 1);
-      }, 16);
+      const color = ColorMetrics.resourceColor(this.colors.selected);
+      return ColorMetrics.rgba(color.red, color.green, color.blue, 0.25).color;
     } catch (_) {
-      this.clearCompletion();
+      return 'rgba(73, 93, 146, 0.25)';
     }
+  }
+
+  private codePointWidth(text: string, index: number): number {
+    if (index >= text.length) { return 0; }
+    const high = text.charCodeAt(index);
+    if (high >= 0xD800 && high <= 0xDBFF && index + 1 < text.length) {
+      const low = text.charCodeAt(index + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) { return 2; }
+    }
+    return 1;
   }
 
   private oneCodePoint(text: string): boolean {
-    if (!text) { return false; }
-    let count = 0;
-    for (let i = 0; i < text.length; i++) {
-      const high = text.charCodeAt(i);
-      if (high >= 0xD800 && high <= 0xDBFF && i + 1 < text.length) {
-        const low = text.charCodeAt(i + 1);
-        if (low >= 0xDC00 && low <= 0xDFFF) { i += 1; }
-      }
-      count += 1;
-      if (count > 1) { return false; }
-    }
-    return count === 1;
+    return !!text && this.codePointWidth(text, 0) === text.length;
   }
 
   private firstCodePoint(text: string): string {
-    if (!text) { return ''; }
-    let end = 1;
-    const high = text.charCodeAt(0);
-    if (high >= 0xD800 && high <= 0xDBFF && text.length > 1) {
-      const low = text.charCodeAt(1);
-      if (low >= 0xDC00 && low <= 0xDFFF) { end = 2; }
-    }
-    return text.slice(0, end);
+    return text ? text.slice(0, this.codePointWidth(text, 0)) : '';
   }
 
-  // Cancel the native replacement when the user types the first character of
-  // the selected completion. Keep the displayed text intact and move the
-  // query/completion boundary forward by that character instead.
+  private singleAppend(base: string, value: string): boolean {
+    return value.length > base.length && value.slice(0, base.length) === base &&
+      this.oneCodePoint(value.slice(base.length));
+  }
+
+  private qualifyingAppend(base: string, value: string, options?: TextChangeOptions): boolean {
+    if (!options) { return this.singleAppend(base, value); }
+    if (options.oldContent !== base) { return false; }
+    const beforeStart = options.rangeBefore && options.rangeBefore.start !== undefined ?
+      options.rangeBefore.start : -1;
+    const beforeEnd = options.rangeBefore && options.rangeBefore.end !== undefined ?
+      options.rangeBefore.end : -1;
+    const afterStart = options.rangeAfter && options.rangeAfter.start !== undefined ?
+      options.rangeAfter.start : -1;
+    const afterEnd = options.rangeAfter && options.rangeAfter.end !== undefined ?
+      options.rangeAfter.end : -1;
+    if (afterStart < 0 || afterEnd !== value.length) { return false; }
+    const whole = beforeStart === 0 && beforeEnd === base.length && base.length > 0 &&
+      this.oneCodePoint(value);
+    return whole || (beforeStart === base.length && beforeEnd === base.length &&
+      this.singleAppend(base, value));
+  }
+
+  // Backspace dismisses the inline completion before touching the typed query.
   private willChange(info: EditableTextChangeValue): boolean {
-    if (!this.mounted || this.tablet || this.privateMode || this.preview || this.composing) { return true; }
-    if (!this.completion || !this.completionSelecting || this.pastePending) { return true; }
+    if (!this.mounted || !this.completion || this.composing || this.pastePending) { return true; }
     if (info.previewText && info.previewText.value) { return true; }
     const options = info.options;
-    if (!options || !options.oldContent || !options.rangeBefore) { return true; }
-    const base = this.query;
-    const suffix = this.completion;
-    const display = base + suffix;
-    const start = options.rangeBefore.start !== undefined ? options.rangeBefore.start : -1;
-    const end = options.rangeBefore.end !== undefined ? options.rangeBefore.end : -1;
-    if (options.oldContent !== display || start !== base.length || end !== display.length) { return true; }
-    const first = this.firstCodePoint(suffix);
-    const inserted = info.content.slice(base.length);
-    if (!first || info.content.slice(0, base.length) !== base || inserted !== first) { return true; }
-    if (!this.oneCodePoint(inserted)) { return true; }
-    this.advanceCompletion(first);
+    if (!options || !options.oldContent || options.oldContent !== this.query) { return true; }
+    if (info.content.length >= options.oldContent.length) { return true; }
+    this.clearCompletion();
+    this.armedForQuery = '';
     return false;
   }
 
@@ -391,20 +380,17 @@ export struct PhoneOmnibox {
     const base = this.query;
     const suffix = this.completion;
     if (!suffix || !character) { return; }
+    const target = this.completionTarget || base + suffix;
     const nextQuery = base + character;
-    const rest = suffix.slice(character.length);
-    const full = nextQuery + rest;
+    const rest = target.slice(nextQuery.length);
     this.advancingCompletion = true;
     this.query = nextQuery;
     this.advancingCompletion = false;
     this.armedForQuery = rest ? nextQuery : '';
+    this.completionTarget = rest ? target : '';
     this.completion = rest;
-    this.completionSelecting = true;
-    this.applyingSelection = true;
-    this.expectedStart = nextQuery.length;
-    this.expectedEnd = full.length;
     this.suggest(nextQuery);
-    setTimeout(() => this.showCompletionSelection(rest, 0), 0);
+    if (rest) { this.queueCompletionOverlay(); }
   }
 
   private replacesWholeText(options?: TextChangeOptions): boolean {
@@ -436,83 +422,51 @@ export struct PhoneOmnibox {
       this.composing = false;
       this.composeBase = '';
       this.composeFull = false;
-      let qualifying = this.oneCodePoint(value) && whole;
-      if (!qualifying && value.length > base.length && value.slice(0, base.length) === base) {
-        qualifying = this.oneCodePoint(value.slice(base.length));
-      }
+      const qualifying = (whole && this.oneCodePoint(value)) || this.singleAppend(base, value);
       this.change(value, false);
       if (!pasted && qualifying) { this.armedForQuery = value; }
       return;
     }
+    if (value === this.query) { return; }
     const base = this.query;
-    const suffix = this.completion;
-    const display = base + suffix;
-    if (value === display) {
-      // Ignore the echo of our own programmatic completion text.
-      return;
-    }
-    if (suffix && value === base) {
-      // Backspace removed the selected suffix; keep the typed query.
-      this.clearCompletion();
-      this.armedForQuery = '';
-      return;
-    }
-    const oldContent = options ? options.oldContent : display;
-    const beforeStart = options && options.rangeBefore && options.rangeBefore.start !== undefined ?
-      options.rangeBefore.start : -1;
-    const beforeEnd = options && options.rangeBefore && options.rangeBefore.end !== undefined ?
-      options.rangeBefore.end : -1;
-    const afterStart = options && options.rangeAfter && options.rangeAfter.start !== undefined ?
-      options.rangeAfter.start : -1;
-    const afterEnd = options && options.rangeAfter && options.rangeAfter.end !== undefined ?
-      options.rangeAfter.end : -1;
-    let qualifying = false;
-    if (!pasted && oldContent === display) {
-      if (options) {
-        // ArkUI reports the inserted text range in rangeAfter, not the
-        // collapsed caret. Typing at the end gives [oldLength, newLength].
-        const atEnd = afterStart >= 0 && afterEnd === value.length;
-        const fullSelect = beforeStart === 0 && beforeEnd === oldContent.length && oldContent.length > 0;
-        const replaceSuffix = suffix !== '' && beforeStart === base.length && beforeEnd === display.length;
-        const appendSuffix = suffix !== '' && beforeStart === display.length && beforeEnd === display.length;
-        const appendBase = suffix === '' && beforeStart === base.length && beforeEnd === base.length;
-        if (atEnd && fullSelect && this.oneCodePoint(value)) {
-          qualifying = true;
-        } else if (atEnd && replaceSuffix && value.length > base.length &&
-          value.slice(0, base.length) === base && this.oneCodePoint(value.slice(base.length))) {
-          qualifying = true;
-        } else if (atEnd && appendSuffix && value.length > display.length &&
-          value.slice(0, display.length) === display && this.oneCodePoint(value.slice(display.length))) {
-          qualifying = true;
-        } else if (atEnd && appendBase && value.length > base.length &&
-          value.slice(0, base.length) === base && this.oneCodePoint(value.slice(base.length))) {
-          qualifying = true;
-        }
-      } else {
-        const appendedBase = value.length > base.length && value.slice(0, base.length) === base &&
-          this.oneCodePoint(value.slice(base.length));
-        const appendedDisplay = value.length > display.length && value.slice(0, display.length) === display &&
-          this.oneCodePoint(value.slice(display.length));
-        qualifying = suffix !== '' ? appendedBase || appendedDisplay : appendedBase;
+    if (!pasted) {
+      const first = this.firstCodePoint(this.completion);
+      if (first && this.singleAppend(base, value) && value.slice(base.length) === first) {
+        this.advanceCompletion(first);
+        return;
       }
     }
+    const qualifying = !pasted && this.qualifyingAppend(base, value, options);
     this.change(value, false);
     if (qualifying) { this.armedForQuery = value; }
   }
 
   private selectionChanged(start: number, end: number): void {
-    if (!this.completion) { return; }
-    if (this.applyingSelection) { return; }
-    if (start === this.expectedStart && end === this.expectedEnd) { return; }
-    this.commitCompletionForUser();
+    if (!this.completion) {
+      if (start !== this.query.length || end !== this.query.length) { this.armedForQuery = ''; }
+      return;
+    }
+    if (start !== end) {
+      this.commitCompletionForUser();
+      return;
+    }
+    if (start === this.query.length) {
+      this.syncCompletionOffset();
+      return;
+    }
+    setTimeout(() => {
+      if (!this.mounted || !this.completion) { return; }
+      try {
+        const range = this.input?.getSelection();
+        if (range && range.start === range.end && range.start !== this.query.length) {
+          this.commitCompletionForUser();
+        }
+      } catch (_) {}
+    }, 0);
   }
 
   private touched(): void {
-    if (this.completion) {
-      this.commitCompletionForUser();
-    } else {
-      this.completionSelecting = false;
-    }
+    if (this.completion) { this.commitCompletionForUser(); }
   }
 
   private blurred(): void {
@@ -533,6 +487,40 @@ export struct PhoneOmnibox {
   private commitCompletionForUser(): void {
     if (!this.completion) { return; }
     this.change(this.query + this.completion, false);
+  }
+
+  private selectCompletion(): void {
+    if (!this.completion) { return; }
+    const start = this.query.length;
+    const full = this.query + this.completion;
+    this.change(full, false);
+    this.applyCompletionSelection(start, full.length, full, 0);
+  }
+
+  private applyCompletionSelection(start: number, end: number, full: string, attempt: number): void {
+    setTimeout(() => {
+      if (!this.mounted || this.query !== full) { return; }
+      this.focusInput();
+      const controller = this.input;
+      if (!controller) { return; }
+      try {
+        controller.setTextSelection(start, end, { menuPolicy: MenuPolicy.SHOW });
+      } catch (_) {
+        if (attempt < 3) { this.applyCompletionSelection(start, end, full, attempt + 1); }
+        return;
+      }
+      setTimeout(() => {
+        if (!this.mounted || this.query !== full) { return; }
+        let applied = false;
+        try {
+          const range = controller.getSelection();
+          applied = !!range && range.start === start && range.end === end;
+        } catch (_) {}
+        if (!applied && attempt < 3) {
+          this.applyCompletionSelection(start, end, full, attempt + 1);
+        }
+      }, 16);
+    }, attempt === 0 ? 0 : 16);
   }
 
   private submitCurrent(): void {
@@ -657,23 +645,36 @@ export struct PhoneOmnibox {
             .backgroundColor(this.colors.page).borderRadius(8)
         }.margin({right:8}).accessibilityText('移除图片').onClick(() => { this.dropImage(); this.focusInput(); })
       }
-      TextInput({ text: this.query + this.completion, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
-        .id('phoneOmnibox').layoutWeight(1).height(48).padding({left:4}).borderRadius(0)
-        .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
-        .placeholderColor(this.colors.subtle)
-        .caretColor(this.completionSelecting ? Color.Transparent : this.colors.accent)
-        .selectionMenuHidden(this.completionSelecting)
-        .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
-        .enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
-        .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
-        .onWillChange((info: EditableTextChangeValue) => this.willChange(info))
-        .onChange((value: string, previewText?: PreviewText, options?: TextChangeOptions) =>
-          this.inputChanged(value, previewText, options))
-        .onPaste((content: string) => this.pasteStarted())
-        .onTextSelectionChange((start: number, end: number) => this.selectionChanged(start, end))
-        .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.touched(); } })
-        .onBlur(() => this.blurred())
-        .onSubmit(() => this.submitCurrent())
+      Stack({alignContent: Alignment.TopStart}) {
+        TextInput({ text: this.query, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
+          .id('phoneOmnibox').width('100%').height(48).padding({left:4}).borderRadius(0)
+          .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
+          .placeholderColor(this.colors.subtle)
+          .caretColor(this.completion ? Color.Transparent : this.colors.accent)
+          .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
+          .enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
+          .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
+          .onWillChange((info: EditableTextChangeValue) => this.willChange(info))
+          .onChange((value: string, previewText?: PreviewText, options?: TextChangeOptions) =>
+            this.inputChanged(value, previewText, options))
+          .onPaste((content: string) => this.pasteStarted())
+          .onTextSelectionChange((start: number, end: number) => this.selectionChanged(start, end))
+          .onContentScroll((_x: number, _y: number) => this.syncCompletionOffset())
+          .onAreaChange((_old: Area, _area: Area) => this.syncCompletionOffset())
+          .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.touched(); } })
+          .onBlur(() => this.blurred())
+          .onSubmit(() => this.submitCurrent())
+        if (this.completion && this.completionX >= 0) {
+          Row() {
+            Text(this.completion)
+              .fontSize(16).fontColor(this.colors.ink)
+              .backgroundColor(this.completionBackground()).maxLines(1)
+          }
+          .height(48).alignItems(VerticalAlign.Center)
+          .position({ x: `${this.completionX}px`, y: 0 })
+          .onClick(() => this.selectCompletion())
+        }
+      }.layoutWeight(1).height(48).clip(true)
       if (this.query) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_clear'), label:'清除文字',
           activate: () => this.change('', true)})
