@@ -39,6 +39,7 @@ export struct PhoneOmnibox {
   private composeBase: string = '';
   private composeFull: boolean = false;
   private armedForQuery: string = '';
+  private advancingCompletion: boolean = false;
   private pastePending: boolean = false;
   private pasteTimer: number = -1;
   private applyingSelection: boolean = false;
@@ -94,6 +95,7 @@ export struct PhoneOmnibox {
     this.composeBase = '';
     this.composeFull = false;
     this.armedForQuery = '';
+    this.advancingCompletion = false;
     this.pastePending = false;
     clearTimeout(this.pasteTimer);
     this.pasteTimer = -1;
@@ -107,6 +109,7 @@ export struct PhoneOmnibox {
     this.composeBase = '';
     this.composeFull = false;
     this.armedForQuery = '';
+    this.advancingCompletion = false;
     this.pastePending = false;
     clearTimeout(this.pasteTimer);
     this.pasteTimer = -1;
@@ -218,7 +221,7 @@ export struct PhoneOmnibox {
   }
 
   private queryChanged(): void {
-    this.clearCompletion();
+    if (!this.advancingCompletion) { this.clearCompletion(); }
     this.refreshClipboard();
   }
 
@@ -285,6 +288,14 @@ export struct PhoneOmnibox {
   // The input shows typed text plus the completion suffix. Select the suffix so
   // typing replaces it and Backspace removes it, without changing the query
   // that Chromium classifies and suggests for.
+  private revealTypedInput(): void {
+    try {
+      const controller = this.input;
+      if (!controller || !this.query) { return; }
+      controller.scrollToVisible({ start: 0, end: this.query.length });
+    } catch (_) {}
+  }
+
   private showCompletionSelection(suffix: string, attempt: number): void {
     if (!this.mounted || this.completion !== suffix || !this.completionSelecting) {
       this.applyingSelection = false;
@@ -299,6 +310,7 @@ export struct PhoneOmnibox {
         return;
       }
       controller.setTextSelection(start, full.length, { menuPolicy: MenuPolicy.HIDE });
+      if (suffix) { this.revealTypedInput(); }
       // The text state can reach the component after this callback; confirm the
       // selection was not clamped and retry briefly when it was.
       setTimeout(() => {
@@ -309,7 +321,9 @@ export struct PhoneOmnibox {
         try {
           const range = controller.getSelection();
           if (range && range.start === start && range.end === full.length) {
+            if (suffix) { this.revealTypedInput(); }
             this.applyingSelection = false;
+            if (!suffix) { this.completionSelecting = false; }
             return;
           }
         } catch (_) {}
@@ -337,6 +351,60 @@ export struct PhoneOmnibox {
       if (count > 1) { return false; }
     }
     return count === 1;
+  }
+
+  private firstCodePoint(text: string): string {
+    if (!text) { return ''; }
+    let end = 1;
+    const high = text.charCodeAt(0);
+    if (high >= 0xD800 && high <= 0xDBFF && text.length > 1) {
+      const low = text.charCodeAt(1);
+      if (low >= 0xDC00 && low <= 0xDFFF) { end = 2; }
+    }
+    return text.slice(0, end);
+  }
+
+  // Cancel the native replacement when the user types the first character of
+  // the selected completion. Keep the displayed text intact and move the
+  // query/completion boundary forward by that character instead.
+  private willChange(info: EditableTextChangeValue): boolean {
+    if (!this.mounted || this.tablet || this.privateMode || this.preview || this.composing) { return true; }
+    if (!this.completion || !this.completionSelecting || this.pastePending) { return true; }
+    if (info.previewText && info.previewText.value) { return true; }
+    const options = info.options;
+    if (!options || !options.oldContent || !options.rangeBefore) { return true; }
+    const base = this.query;
+    const suffix = this.completion;
+    const display = base + suffix;
+    const start = options.rangeBefore.start !== undefined ? options.rangeBefore.start : -1;
+    const end = options.rangeBefore.end !== undefined ? options.rangeBefore.end : -1;
+    if (options.oldContent !== display || start !== base.length || end !== display.length) { return true; }
+    const first = this.firstCodePoint(suffix);
+    const inserted = info.content.slice(base.length);
+    if (!first || info.content.slice(0, base.length) !== base || inserted !== first) { return true; }
+    if (!this.oneCodePoint(inserted)) { return true; }
+    this.advanceCompletion(first);
+    return false;
+  }
+
+  private advanceCompletion(character: string): void {
+    const base = this.query;
+    const suffix = this.completion;
+    if (!suffix || !character) { return; }
+    const nextQuery = base + character;
+    const rest = suffix.slice(character.length);
+    const full = nextQuery + rest;
+    this.advancingCompletion = true;
+    this.query = nextQuery;
+    this.advancingCompletion = false;
+    this.armedForQuery = rest ? nextQuery : '';
+    this.completion = rest;
+    this.completionSelecting = true;
+    this.applyingSelection = true;
+    this.expectedStart = nextQuery.length;
+    this.expectedEnd = full.length;
+    this.suggest(nextQuery);
+    setTimeout(() => this.showCompletionSelection(rest, 0), 0);
   }
 
   private replacesWholeText(options?: TextChangeOptions): boolean {
@@ -594,9 +662,11 @@ export struct PhoneOmnibox {
         .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
         .placeholderColor(this.colors.subtle)
         .caretColor(this.completionSelecting ? Color.Transparent : this.colors.accent)
+        .selectionMenuHidden(this.completionSelecting)
         .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
         .enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
         .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
+        .onWillChange((info: EditableTextChangeValue) => this.willChange(info))
         .onChange((value: string, previewText?: PreviewText, options?: TextChangeOptions) =>
           this.inputChanged(value, previewText, options))
         .onPaste((content: string) => this.pasteStarted())

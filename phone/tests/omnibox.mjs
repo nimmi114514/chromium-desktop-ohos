@@ -22,13 +22,14 @@ const Browser = component('PhoneBrowser', ['editAddress', 'navigationReady', 're
 const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 'clipboardEligible',
   'rows', 'change', 'showAttachments', 'iconWidth', 'suggestionHeight', 'clearCompletion', 'completionAllowed',
   'completionFor', 'refreshCompletion', 'showCompletionSelection', 'oneCodePoint', 'replacesWholeText',
-  'inputChanged', 'selectionChanged', 'touched', 'blurred', 'pasteStarted', 'commitCompletionForUser',
+  'firstCodePoint', 'willChange', 'advanceCompletion', 'revealTypedInput', 'inputChanged',
+  'selectionChanged', 'touched', 'blurred', 'pasteStarted', 'commitCompletionForUser',
   'submitCurrent'],
   { setTimeout: fn => fn(), clearTimeout: () => {}, MenuPolicy: { DEFAULT: 0, HIDE: 1, SHOW: 2 } });
 const version = 'chrome://version/';
 
 function focus(overrides = {}) {
-  const sent = [], shares = [], actions = [];
+  const sent = [], shares = [], actions = [], visible = [];
   const page = Object.assign(new Browser(), {
     regularTabs:[{id:7}], activeId:7, currentUrl:version, privateMode:false, showStartPage:false,
     library:'', pageVisible:true, suggestions:[{url:'https://stale.test/'}],
@@ -42,16 +43,18 @@ function focus(overrides = {}) {
     currentUrl:page.currentUrl, home:page.showStartPage, preview:page.searchImage?.jpeg || '',
     suggestions:page.suggestions, sites:[], provider:{google:true, images:true},
     completionSelecting:false, composing:false, composeBase:'', composeFull:false, armedForQuery:'',
+    advancingCompletion:false,
     pastePending:false, pasteTimer:-1, applyingSelection:false, expectedStart:-1, expectedEnd:-1,
     results:{scrollTo() {}}, focusInput(caret) { this.caret = caret; },
     input:{
       range: undefined,
       setTextSelection(start, end, options) { this.range = {start, end, menuPolicy: options.menuPolicy}; },
-      getSelection() { return this.range; }
+      getSelection() { return this.range; },
+      scrollToVisible(range) { visible.push(range); }
     },
     suggest(text) { page.address = text; page.requestSuggestions(text); }
   });
-  return {page, box, sent, shares, actions};
+  return {page, box, sent, shares, actions, visible};
 }
 
 test('touching the address bar on a restored WebUI tab starts empty and fetches local tiles', () => {
@@ -412,9 +415,98 @@ test('touching or manually selecting commits completion text and reveals handles
   assert.equal(box.completionSelecting, true);
 });
 
+test('typing the first completion character advances the selection without replacing it', () => {
+  const {box, sent, visible} = focus();
+  box.mounted = true;
+  box.query = 'g';
+  box.completion = 'ithub.com';
+  box.completionSelecting = true;
+  box.armedForQuery = 'g';
+  const allowed = box.willChange({
+    content: 'gi', options: changeOptions('github.com', 1, 10, 1, 2)
+  });
+  assert.equal(allowed, false);
+  assert.equal(box.query, 'gi');
+  assert.equal(box.completion, 'thub.com');
+  assert.equal(box.completionSelecting, true);
+  assert.deepEqual(box.input.range, {start: 2, end: 10, menuPolicy: 1});
+  assert.equal(visible.at(-1).start, 0);
+  assert.equal(visible.at(-1).end, 2);
+  assert.deepEqual(sent.at(-1), ['suggest', 'gi']);
+});
+
+test('completion hijack ignores mismatch, preedit, paste, multi-character and inactive selection', () => {
+  const cases = [
+    ['mismatch', {content: 'gx', options: changeOptions('github.com', 1, 10, 1, 2)}, {}],
+    ['preedit', {content: 'gi', previewText: {offset: 0, value: 'i'},
+      options: changeOptions('github.com', 1, 10, 1, 2)}, {}],
+    ['multi-character', {content: 'git', options: changeOptions('github.com', 1, 10, 1, 3)}, {}],
+    ['paste', {content: 'gi', options: changeOptions('github.com', 1, 10, 1, 2)}, {pastePending: true}],
+    ['composing', {content: 'gi', options: changeOptions('github.com', 1, 10, 1, 2)}, {composing: true}],
+    ['not the suffix selection', {content: 'gi',
+      options: changeOptions('github.com', 0, 10, 0, 2)}, {}]
+  ];
+  for (const [name, info, state] of cases) {
+    const {box} = focus();
+    box.query = 'g';
+    box.completion = 'ithub.com';
+    box.completionSelecting = true;
+    box.armedForQuery = 'g';
+    Object.assign(box, state);
+    assert.equal(box.willChange(info), true, name);
+    assert.equal(box.query, 'g', name);
+    assert.equal(box.completion, 'ithub.com', name);
+  }
+});
+
+test('completion hijack advances by one code point and settles a fully accepted suffix', () => {
+  const {box} = focus();
+  box.query = 'a';
+  box.completion = '😀x';
+  box.completionSelecting = true;
+  box.armedForQuery = 'a';
+  assert.equal(box.willChange({content: 'a😀',
+    options: changeOptions('a😀x', 1, 4, 1, 3)}), false);
+  assert.equal(box.query, 'a😀');
+  assert.equal(box.completion, 'x');
+  assert.deepEqual(box.input.range, {start: 3, end: 4, menuPolicy: 1});
+  const final = focus();
+  final.box.query = 'g';
+  final.box.completion = 'i';
+  final.box.completionSelecting = true;
+  final.box.armedForQuery = 'g';
+  assert.equal(final.box.willChange({content: 'gi',
+    options: changeOptions('gi', 1, 2, 1, 2)}), false);
+  assert.equal(final.box.query, 'gi');
+  assert.equal(final.box.completion, '');
+  assert.equal(final.box.completionSelecting, false);
+  assert.deepEqual(final.box.input.range, {start: 2, end: 2, menuPolicy: 1});
+});
+
+test('completion keeps the typed prefix in view without changing normal typing', () => {
+  const completed = focus();
+  completed.box.query = 'g';
+  completed.box.completion = 'ithub.com';
+  completed.box.completionSelecting = true;
+  completed.box.armedForQuery = 'g';
+  completed.box.showCompletionSelection('ithub.com', 0);
+  assert.equal(completed.visible.at(-1).start, 0);
+  assert.equal(completed.visible.at(-1).end, 1);
+  assert.deepEqual(completed.box.input.range, {start: 1, end: 10, menuPolicy: 1});
+  const typed = focus();
+  typed.box.query = '';
+  typed.box.armedForQuery = '';
+  typed.box.inputChanged('g', undefined, changeOptions('', 0, 0, 0, 1));
+  assert.equal(typed.box.query, 'g');
+  assert.equal(typed.visible.length, 0);
+});
+
 test('the omnibox wires caret color, paste, selection and touch handlers', () => {
   const source = read('PhoneOmnibox');
   assert.match(source, /\.caretColor\(this\.completionSelecting \? Color\.Transparent : this\.colors\.accent\)/);
+  assert.match(source, /\.selectionMenuHidden\(this\.completionSelecting\)/);
+  assert.match(source, /\.onWillChange\(/);
+  assert.match(source, /\.scrollToVisible\(/);
   assert.match(source, /\.onPaste\(/);
   assert.match(source, /\.onTextSelectionChange\(/);
   assert.match(source, /\.onTouch\(/);
