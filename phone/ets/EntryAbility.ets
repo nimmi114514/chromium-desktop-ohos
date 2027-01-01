@@ -6,11 +6,19 @@ import Want from '@ohos.app.ability.Want';
 import { ContinuationAbility } from './ContinuationAbility';
 import { expireFiles as expirePhoneFiles, openFile as openPhoneFile } from 'web_engine/src/main/ets/utils/FileOpen';
 import { CommandType, ConfigData } from 'web_engine/src/main/ets/common/Constants';
+import application from '@ohos.app.ability.application';
+import window from '@ohos.window';
+import hilog from '@ohos.hilog';
 
 export default class EntryAbility extends ContinuationAbility {
   private files: Promise<void> = Promise.resolve();
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    const preloadType = application.getAppPreloadType();
+    // windowStageCreated preload starts the UIAbility with launchReason CALL.
+    const preloadStart = launchParam.launchReason === AbilityConstant.LaunchReason.CALL;
+    hilog.info(0x0000, 'PhonePreload', '%{public}s', 'onCreate launchReason=' + launchParam.launchReason +
+      ' preloadType=' + preloadType + ' preloadStart=' + preloadStart);
     const token = want.parameters?.phoneVaultNonce;
     const request = consumeVaultRequest(this.context.cacheDir, typeof token === 'string' ? token : '');
     AppStorage.setOrCreate('phoneVaultRequest', request);
@@ -34,6 +42,12 @@ export default class EntryAbility extends ContinuationAbility {
     }
     // Reset a mission label retained from a previous version after an upgrade.
     super.setWindowTitle('Chromium');
+  }
+
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    hilog.info(0x0000, 'PhonePreload', '%{public}s',
+      'onWindowStageCreate preloadType=' + application.getAppPreloadType());
+    super.onWindowStageCreate(windowStage);
   }
 
   // One phone mission hosts all tabs. Keep document titles inside the browser.
@@ -68,12 +82,14 @@ export default class EntryAbility extends ContinuationAbility {
   }
 
   onBackground(): void {
+    hilog.info(0x0000, 'PhonePreload', '%{public}s', 'onBackground');
     previewMemory.setForeground(false);
     this.notifyCacheVisibility('background');
     super.onBackground();
   }
 
   onForeground(): void {
+    hilog.info(0x0000, 'PhonePreload', '%{public}s', 'onForeground');
     super.onForeground();
     this.notifyCacheVisibility('foreground');
     previewMemory.setForeground(true);
