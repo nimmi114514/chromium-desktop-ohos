@@ -12020,6 +12020,8 @@ struct PhoneBrowser {
           }
           Column() { this.browserToolbar() }.width('100%')
             .backgroundColor(this.toolbarSurface())
+            .border({ width: { top: this.toolbarAtBottom() ? 1 : 0, bottom: this.toolbarAtBottom() ? 0 : 1 },
+              color: this.colors.field })
             .position(this.toolbarAtBottom() ? { left: 0, bottom: this.bottomInset } : { left: 0, top: this.toolbarTop() })
             .translate({ y: this.toolbarAtBottom() ? this.bottomControlsTranslation() :
               this.visibleTop() - this.topControlsHeight() })
