@@ -34,7 +34,16 @@ export struct PhoneOmnibox {
   @Prop @Watch('refreshClipboard') clipboardTab: number = -1;
   @State private clipboard: ClipboardSuggestion | undefined = undefined;
   @State private completion: string = '';
+  @State private completionSelecting: boolean = false;
   private composing: boolean = false;
+  private composeBase: string = '';
+  private composeFull: boolean = false;
+  private armedForQuery: string = '';
+  private pastePending: boolean = false;
+  private pasteTimer: number = -1;
+  private applyingSelection: boolean = false;
+  private expectedStart: number = -1;
+  private expectedEnd: number = -1;
   private clipboardEpoch: number = 0;
   private clipboardExpiry: number = -1;
   private readingClipboard: boolean = false;
@@ -82,13 +91,26 @@ export struct PhoneOmnibox {
   aboutToAppear(): void {
     this.mounted = true;
     this.composing = false;
+    this.composeBase = '';
+    this.composeFull = false;
+    this.armedForQuery = '';
+    this.pastePending = false;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = -1;
+    this.clearCompletion();
     this.refreshClipboard();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
     this.composing = false;
-    this.completion = '';
+    this.composeBase = '';
+    this.composeFull = false;
+    this.armedForQuery = '';
+    this.pastePending = false;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = -1;
+    this.clearCompletion();
     this.refreshClipboard();
   }
 
@@ -177,7 +199,8 @@ export struct PhoneOmnibox {
 
   private change(text: string, placeCursor: boolean): void {
     if (!text || !this.query) { this.results.scrollTo({ xOffset: 0, yOffset: 0 }); }
-    this.completion = '';
+    this.clearCompletion();
+    this.armedForQuery = '';
     this.query = text;
     this.suggest(text);
     if (placeCursor) {
@@ -186,13 +209,16 @@ export struct PhoneOmnibox {
   }
 
   private contextChanged(): void {
-    if (this.completion) { this.completion = ''; }
+    this.clearCompletion();
+    this.armedForQuery = '';
     this.composing = false;
+    this.composeBase = '';
+    this.composeFull = false;
     this.refreshClipboard();
   }
 
   private queryChanged(): void {
-    if (this.completion) { this.completion = ''; }
+    this.clearCompletion();
     this.refreshClipboard();
   }
 
@@ -200,13 +226,28 @@ export struct PhoneOmnibox {
     this.refreshCompletion();
   }
 
-  // Complete only when the recommended fill extends what the user typed.
+  private clearCompletion(): void {
+    if (this.completion) { this.completion = ''; }
+    this.completionSelecting = false;
+    this.applyingSelection = false;
+    this.expectedStart = -1;
+    this.expectedEnd = -1;
+  }
+
+  private completionAllowed(): boolean {
+    return this.mounted && !this.tablet && !this.privateMode && !this.preview && !this.composing &&
+      !!this.query && this.armedForQuery === this.query;
+  }
+
+  // Complete only from history/bookmark rows, and only when the last input was
+  // a single character the user typed at the end.
   private completionFor(rows: SearchSuggestion[]): string {
     const typed = this.query;
     if (!typed || this.tablet || this.privateMode || this.preview || this.composing) { return ''; }
     if (/\s$/.test(typed)) { return ''; }
     const prefix = typed.toLowerCase();
     for (let i = 0; i < rows.length; i++) {
+      if (rows[i].search) { continue; }
       const fill = rows[i].fill || '';
       if (fill.length > typed.length && fill.slice(0, typed.length).toLowerCase() === prefix) {
         return fill.slice(typed.length);
@@ -216,54 +257,205 @@ export struct PhoneOmnibox {
   }
 
   private refreshCompletion(): void {
+    if (!this.completionAllowed()) {
+      if (this.completion) { this.clearCompletion(); }
+      return;
+    }
     const next = this.completionFor(this.rows());
     if (next === this.completion) { return; }
+    if (!next) {
+      this.clearCompletion();
+      return;
+    }
     this.completion = next;
-    if (next) { setTimeout(() => this.showCompletionSelection(next, 0), 0); }
+    this.completionSelecting = true;
+    this.applyingSelection = true;
+    this.expectedStart = this.query.length;
+    this.expectedEnd = this.query.length + next.length;
+    setTimeout(() => this.showCompletionSelection(next, 0), 0);
   }
 
   // The input shows typed text plus the completion suffix. Select the suffix so
   // typing replaces it and Backspace removes it, without changing the query
   // that Chromium classifies and suggests for.
   private showCompletionSelection(suffix: string, attempt: number): void {
-    if (!this.mounted || this.completion !== suffix) { return; }
+    if (!this.mounted || this.completion !== suffix || !this.completionSelecting) {
+      this.applyingSelection = false;
+      return;
+    }
     const full = this.query + suffix;
     const start = this.query.length;
     try {
       const controller = this.input;
-      if (!controller) { return; }
+      if (!controller) {
+        this.clearCompletion();
+        return;
+      }
       controller.setTextSelection(start, full.length, { menuPolicy: MenuPolicy.HIDE });
-      if (attempt >= 3) { return; }
       // The text state can reach the component after this callback; confirm the
       // selection was not clamped and retry briefly when it was.
       setTimeout(() => {
-        if (!this.mounted || this.completion !== suffix) { return; }
+        if (!this.mounted || this.completion !== suffix || !this.completionSelecting) {
+          this.applyingSelection = false;
+          return;
+        }
         try {
           const range = controller.getSelection();
-          if (!range || range.start !== start || range.end !== full.length) {
-            this.showCompletionSelection(suffix, attempt + 1);
+          if (range && range.start === start && range.end === full.length) {
+            this.applyingSelection = false;
+            return;
           }
         } catch (_) {}
+        if (attempt >= 3) {
+          this.clearCompletion();
+          return;
+        }
+        this.showCompletionSelection(suffix, attempt + 1);
       }, 16);
-    } catch (_) {}
+    } catch (_) {
+      this.clearCompletion();
+    }
   }
 
-  private inputChanged(value: string, previewText?: PreviewText): void {
+  private oneCodePoint(text: string): boolean {
+    if (!text) { return false; }
+    let count = 0;
+    for (let i = 0; i < text.length; i++) {
+      const high = text.charCodeAt(i);
+      if (high >= 0xD800 && high <= 0xDBFF && i + 1 < text.length) {
+        const low = text.charCodeAt(i + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) { i += 1; }
+      }
+      count += 1;
+      if (count > 1) { return false; }
+    }
+    return count === 1;
+  }
+
+  private replacesWholeText(options?: TextChangeOptions): boolean {
+    if (!options || !options.oldContent) { return false; }
+    const start = options.rangeBefore && options.rangeBefore.start !== undefined ? options.rangeBefore.start : -1;
+    const end = options.rangeBefore && options.rangeBefore.end !== undefined ? options.rangeBefore.end : -1;
+    return start === 0 && end === options.oldContent.length;
+  }
+
+  private inputChanged(value: string, previewText?: PreviewText, options?: TextChangeOptions): void {
+    const pasted = this.pastePending;
+    this.pastePending = false;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = -1;
     if (previewText && previewText.value) {
-      this.composing = true;
-      if (this.completion) { this.completion = ''; }
+      if (!this.composing) {
+        this.composing = true;
+        this.composeBase = this.query;
+        this.composeFull = this.replacesWholeText(options);
+      }
+      this.clearCompletion();
+      this.armedForQuery = '';
       this.change(value, false);
       return;
     }
-    this.composing = false;
-    // Ignore the echo of our own programmatic completion text.
-    if (this.completion && value === this.query + this.completion) { return; }
-    if (value === this.query) {
-      // Backspace deleted the selected suffix; keep the typed query.
-      if (this.completion) { this.completion = ''; }
+    if (this.composing) {
+      const base = this.composeBase;
+      const whole = this.composeFull;
+      this.composing = false;
+      this.composeBase = '';
+      this.composeFull = false;
+      let qualifying = this.oneCodePoint(value) && whole;
+      if (!qualifying && value.length > base.length && value.slice(0, base.length) === base) {
+        qualifying = this.oneCodePoint(value.slice(base.length));
+      }
+      this.change(value, false);
+      if (!pasted && qualifying) { this.armedForQuery = value; }
       return;
     }
+    const base = this.query;
+    const suffix = this.completion;
+    const display = base + suffix;
+    if (value === display) {
+      // Ignore the echo of our own programmatic completion text.
+      return;
+    }
+    if (suffix && value === base) {
+      // Backspace removed the selected suffix; keep the typed query.
+      this.clearCompletion();
+      this.armedForQuery = '';
+      return;
+    }
+    const oldContent = options ? options.oldContent : display;
+    const beforeStart = options && options.rangeBefore && options.rangeBefore.start !== undefined ?
+      options.rangeBefore.start : -1;
+    const beforeEnd = options && options.rangeBefore && options.rangeBefore.end !== undefined ?
+      options.rangeBefore.end : -1;
+    const afterStart = options && options.rangeAfter && options.rangeAfter.start !== undefined ?
+      options.rangeAfter.start : -1;
+    const afterEnd = options && options.rangeAfter && options.rangeAfter.end !== undefined ?
+      options.rangeAfter.end : -1;
+    let qualifying = false;
+    if (!pasted && oldContent === display) {
+      if (options) {
+        const atEnd = afterStart === value.length && afterEnd === value.length;
+        const fullSelect = beforeStart === 0 && beforeEnd === oldContent.length && oldContent.length > 0;
+        const replaceSuffix = suffix !== '' && beforeStart === base.length && beforeEnd === display.length;
+        const appendSuffix = suffix !== '' && beforeStart === display.length && beforeEnd === display.length;
+        const appendBase = suffix === '' && beforeStart === base.length && beforeEnd === base.length;
+        if (atEnd && fullSelect && this.oneCodePoint(value)) {
+          qualifying = true;
+        } else if (atEnd && replaceSuffix && value.length > base.length &&
+          value.slice(0, base.length) === base && this.oneCodePoint(value.slice(base.length))) {
+          qualifying = true;
+        } else if (atEnd && appendSuffix && value.length > display.length &&
+          value.slice(0, display.length) === display && this.oneCodePoint(value.slice(display.length))) {
+          qualifying = true;
+        } else if (atEnd && appendBase && value.length > base.length &&
+          value.slice(0, base.length) === base && this.oneCodePoint(value.slice(base.length))) {
+          qualifying = true;
+        }
+      } else {
+        const appendedBase = value.length > base.length && value.slice(0, base.length) === base &&
+          this.oneCodePoint(value.slice(base.length));
+        const appendedDisplay = value.length > display.length && value.slice(0, display.length) === display &&
+          this.oneCodePoint(value.slice(display.length));
+        qualifying = suffix !== '' ? appendedBase || appendedDisplay : appendedBase;
+      }
+    }
     this.change(value, false);
+    if (qualifying) { this.armedForQuery = value; }
+  }
+
+  private selectionChanged(start: number, end: number): void {
+    if (!this.completion) { return; }
+    if (this.applyingSelection) { return; }
+    if (start === this.expectedStart && end === this.expectedEnd) { return; }
+    this.commitCompletionForUser();
+  }
+
+  private touched(): void {
+    if (this.completion) {
+      this.commitCompletionForUser();
+    } else {
+      this.completionSelecting = false;
+    }
+  }
+
+  private blurred(): void {
+    if (!this.mounted) { return; }
+    if (this.completion) { this.commitCompletionForUser(); }
+    this.armedForQuery = '';
+  }
+
+  private pasteStarted(): void {
+    this.pastePending = true;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = setTimeout(() => {
+      this.pastePending = false;
+      this.pasteTimer = -1;
+    }, 200);
+  }
+
+  private commitCompletionForUser(): void {
+    if (!this.completion) { return; }
+    this.change(this.query + this.completion, false);
   }
 
   private submitCurrent(): void {
@@ -391,11 +583,17 @@ export struct PhoneOmnibox {
       TextInput({ text: this.query + this.completion, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
         .id('phoneOmnibox').layoutWeight(1).height(48).padding({left:4}).borderRadius(0)
         .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
-        .placeholderColor(this.colors.subtle).caretColor(this.colors.accent)
+        .placeholderColor(this.colors.subtle)
+        .caretColor(this.completionSelecting ? Color.Transparent : this.colors.accent)
         .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
         .enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
         .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
-        .onChange((value: string, previewText?: PreviewText) => this.inputChanged(value, previewText))
+        .onChange((value: string, previewText?: PreviewText, options?: TextChangeOptions) =>
+          this.inputChanged(value, previewText, options))
+        .onPaste((content: string) => this.pasteStarted())
+        .onTextSelectionChange((start: number, end: number) => this.selectionChanged(start, end))
+        .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.touched(); } })
+        .onBlur(() => this.blurred())
         .onSubmit(() => this.submitCurrent())
       if (this.query) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_clear'), label:'清除文字',

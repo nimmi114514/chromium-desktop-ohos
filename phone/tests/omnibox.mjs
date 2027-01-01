@@ -20,9 +20,11 @@ function component(file, names, context = {}) {
 const Browser = component('PhoneBrowser', ['editAddress', 'navigationReady', 'requestSuggestions',
   'shareOmniboxPage', 'stopEditing', 'openBrowserLink']);
 const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 'clipboardEligible',
-  'rows', 'change', 'showAttachments', 'iconWidth', 'suggestionHeight', 'completionFor',
-  'refreshCompletion', 'showCompletionSelection', 'inputChanged', 'submitCurrent'],
-  { setTimeout: fn => fn(), MenuPolicy: { DEFAULT: 0, HIDE: 1, SHOW: 2 } });
+  'rows', 'change', 'showAttachments', 'iconWidth', 'suggestionHeight', 'clearCompletion', 'completionAllowed',
+  'completionFor', 'refreshCompletion', 'showCompletionSelection', 'oneCodePoint', 'replacesWholeText',
+  'inputChanged', 'selectionChanged', 'touched', 'blurred', 'pasteStarted', 'commitCompletionForUser',
+  'submitCurrent'],
+  { setTimeout: fn => fn(), clearTimeout: () => {}, MenuPolicy: { DEFAULT: 0, HIDE: 1, SHOW: 2 } });
 const version = 'chrome://version/';
 
 function focus(overrides = {}) {
@@ -39,7 +41,14 @@ function focus(overrides = {}) {
     mounted:true, clipboardTab:7, privateMode:page.privateMode, query:page.address,
     currentUrl:page.currentUrl, home:page.showStartPage, preview:page.searchImage?.jpeg || '',
     suggestions:page.suggestions, sites:[], provider:{google:true, images:true},
+    completionSelecting:false, composing:false, composeBase:'', composeFull:false, armedForQuery:'',
+    pastePending:false, pasteTimer:-1, applyingSelection:false, expectedStart:-1, expectedEnd:-1,
     results:{scrollTo() {}}, focusInput(caret) { this.caret = caret; },
+    input:{
+      range: undefined,
+      setTextSelection(start, end, options) { this.range = {start, end, menuPolicy: options.menuPolicy}; },
+      getSelection() { return this.range; }
+    },
     suggest(text) { page.address = text; page.requestSuggestions(text); }
   });
   return {page, box, sent, shares, actions};
@@ -175,6 +184,10 @@ test('the keyboard constrains suggestions without shrinking the full-height phon
 
 const completionRow = fill => ({ title: fill, detail: '', url: 'https://' + fill.replace(/\/$/, ''), search: false,
   history: false, fill, deletable: false });
+const changeOptions = (oldContent, beforeStart, beforeEnd, afterStart, afterEnd) => ({
+  oldContent, rangeBefore: {start: beforeStart, end: beforeEnd},
+  rangeAfter: {start: afterStart, end: afterEnd}, oldPreviewText: {offset: 0, value: ''}
+});
 
 test('inline completion extends the typed prefix and selects only the suffix', () => {
   const {box} = focus();
@@ -182,7 +195,8 @@ test('inline completion extends the typed prefix and selects only the suffix', (
   box.mounted = true;
   box.query = 'bai';
   box.completion = '';
-  box.suggestions = [completionRow('bai'), completionRow('baidu.com/')];
+  box.armedForQuery = 'bai';
+  box.suggestions = [{...completionRow('baidu-search.com'), search:true}, completionRow('bai'), completionRow('baidu.com/')];
   box.input = {
     setTextSelection(start, end, options) { selections.push([start, end, options.menuPolicy]); },
     getSelection() {
@@ -203,6 +217,9 @@ test('inline completion extends the typed prefix and selects only the suffix', (
   box.query = 'bai ';
   assert.equal(box.completionFor(box.rows()), '');
   box.query = 'x';
+  assert.equal(box.completionFor(box.rows()), '');
+  box.query = 'bai';
+  box.suggestions = [{...completionRow('baidu-search.com'), search:true}];
   assert.equal(box.completionFor(box.rows()), '');
   box.query = 'bai';
   box.composing = true;
@@ -252,4 +269,138 @@ test('completion text is display only and submit accepts it', () => {
   assert.equal(box.completionFor(box.rows()), '');
   box.inputChanged('bai');
   assert.equal(box.composing, false);
+});
+
+test('inline completion requires one appended character at the end', () => {
+  const {box} = focus();
+  box.mounted = true;
+  box.query = '';
+  box.completion = '';
+  box.armedForQuery = '';
+  box.inputChanged('b', undefined, changeOptions('', 0, 0, 1, 1));
+  assert.equal(box.query, 'b');
+  assert.equal(box.armedForQuery, 'b');
+  box.suggestions = [{...completionRow('baidu-search.com'), search:true}, completionRow('baidu.com/')];
+  box.refreshCompletion();
+  assert.equal(box.completion, 'aidu.com/');
+  assert.equal(box.completionSelecting, true);
+  box.inputChanged('ba', undefined, changeOptions('baidu.com/', 1, 10, 2, 2));
+  assert.equal(box.query, 'ba');
+  assert.equal(box.completion, '');
+  assert.equal(box.armedForQuery, 'ba');
+  box.query = '';
+  box.completion = '';
+  box.armedForQuery = '';
+  box.inputChanged('ba', undefined, changeOptions('', 0, 0, 2, 2));
+  assert.equal(box.query, 'ba');
+  assert.equal(box.armedForQuery, '');
+  box.suggestions = [completionRow('baidu.com/')];
+  box.refreshCompletion();
+  assert.equal(box.completion, '');
+  box.query = 'ba';
+  box.completion = '';
+  box.armedForQuery = '';
+  box.inputChanged('b', undefined, changeOptions('ba', 2, 2, 1, 1));
+  assert.equal(box.query, 'b');
+  assert.equal(box.armedForQuery, '');
+  box.query = 'bai';
+  box.completion = '';
+  box.armedForQuery = '';
+  box.inputChanged('bXai', undefined, changeOptions('bai', 1, 1, 2, 2));
+  assert.equal(box.query, 'bXai');
+  assert.equal(box.armedForQuery, '');
+  box.query = '';
+  box.completion = '';
+  box.armedForQuery = '';
+  box.pastePending = true;
+  box.inputChanged('b', undefined, changeOptions('', 0, 0, 1, 1));
+  assert.equal(box.query, 'b');
+  assert.equal(box.armedForQuery, '');
+  box.pastePending = false;
+  box.query = 'https://example.test/';
+  box.completion = '';
+  box.armedForQuery = '';
+  const whole = box.query;
+  box.inputChanged('b', undefined, changeOptions(whole, 0, whole.length, 1, 1));
+  assert.equal(box.query, 'b');
+  assert.equal(box.armedForQuery, 'b');
+});
+
+test('IME preview text suppresses completion until a single-character commit', () => {
+  const {box} = focus();
+  box.mounted = true;
+  box.query = '';
+  box.completion = '';
+  box.armedForQuery = '';
+  box.inputChanged('n', {offset: 0, value: 'n'}, changeOptions('', 0, 0, 1, 1));
+  assert.equal(box.composing, true);
+  assert.equal(box.completion, '');
+  assert.equal(box.armedForQuery, '');
+  box.inputChanged('ni', {offset: 0, value: 'ni'}, changeOptions('n', 1, 1, 2, 2));
+  assert.equal(box.composing, true);
+  assert.equal(box.armedForQuery, '');
+  box.inputChanged('你', undefined, changeOptions('ni', 2, 2, 1, 1));
+  assert.equal(box.composing, false);
+  assert.equal(box.query, '你');
+  assert.equal(box.armedForQuery, '你');
+  box.suggestions = [completionRow('你好')];
+  box.refreshCompletion();
+  assert.equal(box.completion, '好');
+  box.query = '';
+  box.completion = '';
+  box.armedForQuery = '';
+  box.inputChanged('ni', {offset: 0, value: 'ni'}, changeOptions('', 0, 0, 2, 2));
+  box.inputChanged('你好', undefined, changeOptions('ni', 2, 2, 2, 2));
+  assert.equal(box.composing, false);
+  assert.equal(box.query, '你好');
+  assert.equal(box.armedForQuery, '');
+});
+
+test('touching or manually selecting commits completion text and reveals handles', () => {
+  for (const action of ['touch', 'selection']) {
+    const {box, sent} = focus();
+    box.mounted = true;
+    box.query = 'bai';
+    box.completion = 'du.com/';
+    box.completionSelecting = true;
+    box.armedForQuery = 'bai';
+    box.applyingSelection = false;
+    box.expectedStart = 3;
+    box.expectedEnd = 10;
+    if (action === 'touch') {
+      box.touched();
+    } else {
+      box.selectionChanged(0, 2);
+    }
+    assert.equal(box.query, 'baidu.com/');
+    assert.equal(box.completion, '');
+    assert.equal(box.completionSelecting, false);
+    assert.equal(box.armedForQuery, '');
+    assert.deepEqual(sent.at(-1), ['suggest', 'baidu.com/']);
+  }
+  const {box} = focus();
+  box.mounted = true;
+  box.query = 'bai';
+  box.completion = 'du.com/';
+  box.completionSelecting = true;
+  box.applyingSelection = true;
+  box.expectedStart = 3;
+  box.expectedEnd = 10;
+  box.selectionChanged(0, 2);
+  assert.equal(box.query, 'bai');
+  assert.equal(box.completion, 'du.com/');
+  box.applyingSelection = false;
+  box.selectionChanged(3, 10);
+  assert.equal(box.query, 'bai');
+  assert.equal(box.completion, 'du.com/');
+  assert.equal(box.completionSelecting, true);
+});
+
+test('the omnibox wires caret color, paste, selection and touch handlers', () => {
+  const source = read('PhoneOmnibox');
+  assert.match(source, /\.caretColor\(this\.completionSelecting \? Color\.Transparent : this\.colors\.accent\)/);
+  assert.match(source, /\.onPaste\(/);
+  assert.match(source, /\.onTextSelectionChange\(/);
+  assert.match(source, /\.onTouch\(/);
+  assert.match(source, /\.onBlur\(/);
 });
