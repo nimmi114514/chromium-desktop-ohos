@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const browser = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
-const methods = ['shownTabs', 'dragTiles', 'tileSceneMatches', 'liftTile', 'cancelTileTouch', 'trackTileMovement',
+const methods = ['shownTabs', 'dragTiles', 'tileSceneMatches', 'inactiveVisible', 'inactiveOffset', 'liftTile', 'cancelTileTouch', 'trackTileMovement',
   'tileTouch', 'startTileDrag', 'dropTile', 'tileShift', 'hoverTile', 'hubThumbnailRatio',
   'groupTileSelected'].map(name => {
   const start = browser.indexOf('  private ' + name + '(');
@@ -44,6 +44,7 @@ function hub(tabs = [{id: 1}, {id: 2}, {id: 3}], columns = 2) {
       }})
     }),
     hubPrivate:false, groupId:'', tabQuery:'', tabSheet:true, heldTileId:-1, hoveredTileId:-1,
+    inactiveTabs:[], choosingTabs:false, groupsPane:false,
     hubTabs: () => tabs, hubActive: () => 2,
     hubScroller:scroller, groupTabsScroller:scroller, tileDragPreview(tab, w, x, y) {this.liftOffset = [x, y];},
     mergeHubTabs: (from, to) => events.push(['merge', from.id, to.id]),

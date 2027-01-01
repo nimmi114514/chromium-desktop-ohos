@@ -7682,6 +7682,15 @@ struct PhoneBrowser {
     }.width('100%').height('100%')
   }
 
+  private inactiveVisible(): boolean {
+    return this.inactiveTabs.length > 0 && !this.hubPrivate && !this.choosingTabs &&
+      !this.groupsPane && !this.tabQuery.trim();
+  }
+
+  private inactiveOffset(): number {
+    return !this.groupId && this.inactiveVisible() ? 1 : 0;
+  }
+
   @Builder
   inactiveEntry() {
     Row({ space: 12 }) {
@@ -7691,8 +7700,8 @@ struct PhoneBrowser {
         Text('未使用或重复的标签页和标签页分组').width('100%').fontSize(12).fontColor(this.colors.subtle)
       }.layoutWeight(1)
       Image($r('app.media.phone_theme_chevron')).width(24).height(24).fillColor(this.colors.ink)
-    }.padding({ top: 12, bottom: 12, left: 16, right: 12 }).borderRadius(16).backgroundColor(this.colors.hubSwitch)
-      .margin({ left: 16, right: 16, bottom: 8 }).onClick(() => { this.inactiveScene = 'list'; })
+    }.width('100%').padding({ top: 12, bottom: 12, left: 16, right: 12 }).borderRadius(16)
+      .backgroundColor(this.colors.hubSwitch).onClick(() => { this.inactiveScene = 'list'; })
   }
 
   @State private draggedTileId: number = -1;
@@ -7818,7 +7827,7 @@ struct PhoneBrowser {
     let offsetX = 0;
     let offsetY = 0;
     try {
-      const rect = (this.groupId ? this.groupTabsScroller : this.hubScroller).getItemRect(index);
+      const rect = (this.groupId ? this.groupTabsScroller : this.hubScroller).getItemRect(index + this.inactiveOffset());
       width = rect.width;
       if (!this.groupId && rect.height > 0) {
         const ui = this.getUIContext();
@@ -8540,9 +8549,6 @@ struct PhoneBrowser {
           top: this.hubSearchOpen ? this.topInset + 4 : 8, bottom: this.hubSearchOpen ? 4 : 8 })
           .backgroundColor(this.colors.toolbar)
       }
-      if (this.inactiveTabs.length && !this.hubPrivate && !this.choosingTabs && !this.groupsPane && !this.tabQuery.trim()) {
-        this.inactiveEntry()
-      }
       Stack({alignContent:Alignment.TopStart}) {
         if (this.groupsPane && !this.tabQuery.trim()) {
           Column() { this.hubGroupList() }
@@ -8558,7 +8564,7 @@ struct PhoneBrowser {
           }.width('100%').height('100%').transition(TransitionEffect.translate({x:'-20%'}))
         }
       }.layoutWeight(1).width('100%').clip(true).backgroundColor(this.colors.toolbar)
-    }.height('100%').width('100%')
+    }.height('100%').width('100%').backgroundColor(this.colors.toolbar)
       .hitTestBehavior(this.tabSheet ? HitTestMode.Default : HitTestMode.Block)
       .accessibilityLevel(this.tabSheet ? 'auto' : 'no-hide-descendants')
       .opacity(this.largeScreen || this.hubFlying && this.flightTab ? 1 : this.hubOpacity)
@@ -8698,6 +8704,11 @@ struct PhoneBrowser {
           .width('100%').textAlign(TextAlign.Center).margin({top:32})
       } else if (!this.hubPrivate && !this.tabQuery.trim() && this.hubTabs().length === 0) {
         PhoneEdgeStretch({}) {
+          if (this.inactiveVisible()) {
+            Column() {
+              this.inactiveEntry()
+            }.width('100%').padding({ left: 16, right: 16, top: 8 })
+          }
           Column() {
             Image($r('app.media.phone_empty_tabs')).width(130).height(130).accessibilityLevel('no')
             Text($r('app.string.phone_hub_empty_title')).fontSize(20).textAlign(TextAlign.Center)
@@ -8710,6 +8721,13 @@ struct PhoneBrowser {
       } else {
       PhoneEdgeStretch({ scroller: this.hubScroller, blocked: () => this.draggedTileId >= 0 }) {
         Grid(this.hubScroller) {
+          if (this.inactiveVisible()) {
+            GridItem() {
+              this.inactiveEntry()
+            }.columnStart(0)
+              .columnEnd(tabColumns(this.largeScreen, this.windowWidth).split(' ').length - 1)
+              .selectable(false).draggable(false)
+          }
           ForEach(this.shownTabs(), (tab: PhoneTab) => {
             GridItem() {
               Stack() {
@@ -8733,15 +8751,16 @@ struct PhoneBrowser {
             const active = this.hubTabs().find((tab: PhoneTab) => tab.id === this.hubActive());
             const index = this.shownTabs().findIndex((tab: PhoneTab) => tab.id === active?.id ||
               (!!active?.group && active.group === tab.group));
-            if (index > 0) { this.hubScroller.scrollToIndex(index, false, ScrollAlign.AUTO); }
+            if (index > 0) { this.hubScroller.scrollToIndex(index + this.inactiveOffset(), false, ScrollAlign.AUTO); }
           })
           // GridEventHub moves the target BEFORE onItemDragMove when enabled.
           // Keep its slot fixed until dropTile decides between merge and reorder.
           .editMode(!this.tabQuery && !this.choosingTabs && !this.selectingMembers).supportAnimation(false)
-          .onItemDragStart((e: ItemDragInfo, index: number) => this.startTileDrag(index, e))
+          .onItemDragStart((e: ItemDragInfo, index: number) => this.startTileDrag(index - this.inactiveOffset(), e))
           .onItemDragMove((e: ItemDragInfo) => this.hoverTile(e))
           .onItemDragLeave(() => this.hoverTile())
-          .onItemDrop((e: ItemDragInfo, index: number, at: number, ok: boolean) => this.dropTile(index, at, ok, e))
+          .onItemDrop((e: ItemDragInfo, index: number, at: number, ok: boolean) =>
+            this.dropTile(index - this.inactiveOffset(), at, ok, e))
           .onDisAppear(() => this.cancelTileTouch())
           .contentEndOffset(this.bottomInset)
           .padding({ left: 16, right: 16, top: 8, bottom: 16 })
