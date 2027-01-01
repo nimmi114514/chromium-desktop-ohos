@@ -45,6 +45,25 @@ export interface TabletLocation {
   rest: string;
 }
 
+// A bare hostname or an explicit http(s) URL opens as a URL; other text searches.
+export function addressDestination(text: string): string {
+  const input = text.trim();
+  if (!input) { return ''; }
+  if (/^https?:\/\//i.test(input)) { return input; }
+  if (/^(localhost|(?:[\w-]+\.)+[\w-]+|\[[\da-f:]+\])(?::\d+)?(?:[/?#][^\s]*)?$/i.test(input)) {
+    return 'https://' + input;
+  }
+  return '';
+}
+
+// Compare site icons by their normalized authority, not by path or query.
+export function siteHost(value: string): string {
+  const match = /^https?:\/\/([^/?#]+)/i.exec(value.trim());
+  if (!match) { return ''; }
+  const authority = match[1].slice(match[1].lastIndexOf('@') + 1);
+  return authority.replace(/^www\.(?=[^.]+\.)/i, '').toLowerCase();
+}
+
 // Only shorten the display string. Editing, sharing and bookmarking use the
 // original URL, including the scheme, query and fragment.
 export function tabletLocation(value: string): TabletLocation {

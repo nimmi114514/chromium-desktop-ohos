@@ -5,7 +5,8 @@ import { ClipboardSuggestion, detectClipboard, readClipboard, requestClipboardRe
   clipboardLifetime } from 'web_engine/src/main/ets/utils/PhoneClipboard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HomeProvider, ImageSourceKind } from './PhoneHomeSearch';
-import { internalAddressLabel, OmniboxBounds, omniboxBounds, omniboxPage, omniboxTileGap } from './PhoneLayout';
+import { addressDestination, internalAddressLabel, OmniboxBounds, omniboxBounds, omniboxPage, siteHost,
+  omniboxTileGap } from './PhoneLayout';
 import { settingsPageSpring } from './PhoneMotion';
 import { PhoneActionButton } from './PhonePreference';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
@@ -24,6 +25,13 @@ export interface SearchSuggestion {
 export interface FrequentSite {
   title: string;
   url: string;
+}
+
+interface PhoneLeadingIcon {
+  key: string;
+  kind: string;
+  url: string;
+  image: string;
 }
 
 // Keep one editor mounted while the device rotates or its display folds.
@@ -613,17 +621,63 @@ export struct PhoneOmnibox {
     }.width(250)
   }
 
+  private imageTag(image: string): string {
+    let hash = 0;
+    for (let i = 0; i < image.length; i++) {
+      hash = (hash * 31 + image.charCodeAt(i)) | 0;
+    }
+    return image.length + ':' + hash;
+  }
+
+  private knownSiteIcon(url: string): PhoneLeadingIcon | undefined {
+    const image = this.icons.cached(url);
+    if (!image) { return undefined; }
+    return { key: 'cached:' + siteHost(url) + ':' + this.imageTag(image),
+      kind: 'cached', url: url, image: image };
+  }
+
+  private leadingIconModel(): PhoneLeadingIcon {
+    if (this.privateMode) {
+      return { key: 'private', kind: 'private', url: '', image: '' };
+    }
+    if (this.completion) {
+      const target = this.completionTarget || this.query + this.completion;
+      const url = addressDestination(target) || target;
+      return this.knownSiteIcon(url) || { key: 'site:' + url, kind: 'site', url: url, image: '' };
+    }
+    const address = addressDestination(this.query);
+    if (address) {
+      return this.knownSiteIcon(address) || { key: 'globe', kind: 'globe', url: address, image: '' };
+    }
+    if (this.provider.google) {
+      return { key: 'google', kind: 'google', url: '', image: '' };
+    }
+    return { key: 'search:' + (this.provider.site || ''), kind: 'search',
+      url: this.provider.site || '', image: '' };
+  }
+
   @Builder
   leadingIcon() {
     Stack() {
-      if (this.privateMode) {
-        Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.ink)
-      } else if (this.provider.google) {
-        Image($r('app.media.phone_google_g')).width(24).height(24)
-      } else {
-        PhoneSiteIcon({ url: this.provider.site, diameter: 24, searchEngine: true, icons: this.icons,
-          fetch: this.fetchIcon })
-      }
+      ForEach([this.leadingIconModel()], (icon: PhoneLeadingIcon) => {
+        Stack() {
+          if (icon.kind === 'private') {
+            Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.ink)
+          } else if (icon.kind === 'google') {
+            Image($r('app.media.phone_google_g')).width(24).height(24)
+          } else if (icon.kind === 'search') {
+            PhoneSiteIcon({ url: icon.url, diameter: 24, searchEngine: true, icons: this.icons,
+              fetch: this.fetchIcon })
+          } else if (icon.kind === 'site') {
+            PhoneSiteIcon({ url: icon.url, diameter: 24, icons: this.icons, fetch: this.fetchIcon })
+          } else if (icon.kind === 'cached') {
+            Image(icon.image).width(24).height(24).objectFit(ImageFit.Contain)
+          } else {
+            Image($r('app.media.phone_image_preview_globe')).width(24).height(24).fillColor(this.colors.subtle)
+          }
+        }.width(48).height(48)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 120, curve: Curve.EaseInOut }))
+      }, (icon: PhoneLeadingIcon) => icon.key)
     }.width(48).height(48).accessibilityLevel('no').onClick(() => this.focusInput())
   }
 

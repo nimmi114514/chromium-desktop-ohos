@@ -24,7 +24,8 @@ const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 
   'completionSuffix', 'completionFor', 'refreshCompletion', 'syncCompletionOffset', 'queueCompletionOverlay',
   'codePointWidth', 'oneCodePoint', 'firstCodePoint', 'singleAppend', 'qualifyingAppend', 'replacesWholeText',
   'willChange', 'advanceCompletion', 'inputChanged', 'selectionChanged', 'touched', 'blurred', 'pasteStarted',
-  'commitCompletionForUser', 'selectCompletion', 'applyCompletionSelection', 'submitCurrent'],
+  'commitCompletionForUser', 'selectCompletion', 'applyCompletionSelection', 'submitCurrent',
+  'knownSiteIcon', 'leadingIconModel', 'imageTag'],
   { setTimeout: fn => fn(), clearTimeout: () => {}, MenuPolicy: { DEFAULT: 0, HIDE: 1, SHOW: 2 } });
 const version = 'chrome://version/';
 
@@ -42,6 +43,7 @@ function focus(overrides = {}) {
     mounted:true, clipboardTab:7, privateMode:page.privateMode, query:page.address,
     currentUrl:page.currentUrl, home:page.showStartPage, preview:page.searchImage?.jpeg || '',
     suggestions:page.suggestions, sites:[], provider:{google:true, images:true},
+    icons:{cached(url) { return ''; }},
     completionX:-1, completionTarget:'', composing:false, composeBase:'', composeFull:false, armedForQuery:'',
     advancingCompletion:false,
     pastePending:false, pasteTimer:-1,
@@ -529,6 +531,93 @@ test('a mismatching character clears the pinned completion and allows a new one'
   box.refreshCompletion();
   assert.equal(box.completion, 'y.yyy.yyy/');
   assert.equal(box.completionTarget, 'hyy.yyy.yyy/');
+});
+
+test('leading icon prefers completion, then cached URL icons, globe, and search', () => {
+  const {box} = focus();
+  box.icons = { cached(url) { return url.includes('example.com') ? 'data:image/png;base64,EXAMPLE' : ''; } };
+  box.query = 'exa';
+  box.armedForQuery = 'exa';
+  box.suggestions = [completionRow('https://example.com/a')];
+  box.refreshCompletion();
+  assert.equal(box.completion, 'mple.com/a');
+  let icon = box.leadingIconModel();
+  assert.equal(icon.kind, 'cached');
+  assert.equal(icon.url, 'https://example.com/a');
+  assert.equal(icon.image, 'data:image/png;base64,EXAMPLE');
+  assert.match(icon.key, /^cached:example\.com:/);
+  const completionKey = icon.key;
+  box.query = 'example.com';
+  box.armedForQuery = '';
+  box.completion = '';
+  box.completionTarget = '';
+  icon = box.leadingIconModel();
+  assert.equal(icon.kind, 'cached');
+  assert.equal(icon.key, completionKey);
+  const cachedKey = icon.key;
+  box.query = 'example.com/other';
+  assert.equal(box.leadingIconModel().key, cachedKey);
+  box.icons.cached = () => '';
+  box.query = 'exa';
+  box.completion = 'mple.com/a';
+  box.completionTarget = 'example.com/a';
+  icon = box.leadingIconModel();
+  assert.equal(icon.kind, 'site');
+  assert.equal(icon.url, 'https://example.com/a');
+  assert.equal(icon.key, 'site:https://example.com/a');
+  box.query = 'example.com';
+  box.completion = '';
+  box.completionTarget = '';
+  assert.equal(box.leadingIconModel().kind, 'globe');
+  assert.equal(box.leadingIconModel().key, 'globe');
+  box.query = 'other.test';
+  assert.equal(box.leadingIconModel().key, 'globe');
+  box.query = 'typed query';
+  icon = box.leadingIconModel();
+  assert.equal(icon.kind, 'google');
+  assert.equal(icon.key, 'google');
+  box.provider = { google:false, images:true, site:'https://search.example/' };
+  assert.equal(box.leadingIconModel().kind, 'search');
+  assert.equal(box.leadingIconModel().url, 'https://search.example/');
+  box.query = 'example.com';
+  box.completion = 'x';
+  box.completionTarget = 'https://www.example.com/path';
+  assert.equal(box.leadingIconModel().kind, 'site');
+  assert.equal(box.leadingIconModel().key, 'site:https://www.example.com/path');
+  box.privateMode = true;
+  assert.equal(box.leadingIconModel().kind, 'private');
+});
+
+test('leading icon transition only runs when the icon identity changes', () => {
+  const {box} = focus();
+  box.query = 'a';
+  assert.equal(box.leadingIconModel().key, 'google');
+  box.query = 'ab';
+  assert.equal(box.leadingIconModel().key, 'google');
+  box.completion = 'c';
+  box.completionTarget = 'abc';
+  assert.equal(box.leadingIconModel().key, 'site:abc');
+  const source = read('PhoneOmnibox');
+  assert.ok(source.includes('ForEach([this.leadingIconModel()]'));
+  assert.ok(source.includes('(icon: PhoneLeadingIcon) => icon.key'));
+  assert.ok(source.includes('.transition(TransitionEffect.OPACITY.animation({ duration: 120, curve: Curve.EaseInOut }))'));
+  assert.ok(source.includes('this.icons.cached(url)'));
+  assert.ok(source.includes('addressDestination(target)'));
+});
+
+test('site icon cache can read a matching site icon without fetching', () => {
+  const source = read('PhoneSiteIcon');
+  const start = source.indexOf('export class SiteIcons');
+  const end = source.indexOf('\n@Component', start);
+  const code = stripTypeScriptTypes(source.slice(start, end).replace(/^export /, '')) + '\nreturn SiteIcons;';
+  const SiteIcons = new Function('siteHost', code)(layout.siteHost);
+  const icons = new SiteIcons();
+  icons.accept('https://www.example.com/path', 'AAAA');
+  assert.equal(icons.cached('https://www.example.com/path'), 'data:image/png;base64,AAAA');
+  assert.equal(icons.cached('https://example.com/other'), 'data:image/png;base64,AAAA');
+  assert.equal(icons.cached('example.com'), 'data:image/png;base64,AAAA');
+  assert.equal(icons.cached('https://example.com:8443/'), '');
+  assert.equal(icons.cached('https://other.test/'), '');
 });
 
 test('the omnibox renders completion as a caret overlay and wires its handlers', () => {

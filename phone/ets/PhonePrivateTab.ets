@@ -1,6 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import deviceInfo from '@ohos.deviceInfo';
 import { phoneRelease, PrivateUserAgents } from 'web_engine/src/main/ets/utils/PhoneUserAgent';
+import { addressDestination } from './PhoneLayout';
 
 export const PRIVATE_START = 'about:blank#newtab';
 
@@ -115,11 +116,7 @@ export class PhonePrivateTab {
 export function privateDestination(text: string, template: string): string {
   const input = text.trim();
   if (!input) { return ''; }
-  if (/^https?:\/\//i.test(input)) { return input; }
-  if (/^(localhost|(?:[\w-]+\.)+[\w-]+|\[[\da-f:]+\])(?::\d+)?(?:[/?#][^\s]*)?$/i.test(input)) {
-    return 'https://' + input;
-  }
-  return privateSearchDestination(input, template);
+  return addressDestination(input) || privateSearchDestination(input, template);
 }
 
 export function privateSearchDestination(input: string, template: string): string {
