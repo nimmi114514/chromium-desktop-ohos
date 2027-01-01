@@ -106,7 +106,23 @@ test('settings have destinations and the UI and native site permission lists agr
     if (key === 'darkWeb') {
       assert.ok(!categories.includes("'darkWeb'"));
       assert.match(ui, /\['主题', '工具栏中的快捷方式'\]/);
-      assert.match(ui, /name === DEVELOPER_OPTIONS && this\.developerEnabled\) \{\s*PreferenceGroup\(\) \{\s*this\.siteCategory\(\['darkWeb'\]\)/);
+      const developer = ui.slice(ui.indexOf('} else if (name === DEVELOPER_OPTIONS && this.developerEnabled) {'),
+        ui.indexOf("} else if (name === '工具栏中的快捷方式')"));
+      assert.ok(developer.length > 0);
+      assert.doesNotMatch(developer, /darkWeb/);
+      const theme = ui.slice(ui.indexOf("} else if (name === '主题') {"),
+        ui.indexOf("} else if (name === '无障碍') {"));
+      assert.match(theme, /if \(this\.browserColorScheme === 'system'\) \{[\s\S]*?PreferenceGroup\(\{ card: true \}\) \{\s*PreferenceRadio\(\{ label: '系统默认设置'/);
+      assert.match(theme, /if \(this\.siteSettings\.some\(\(item: SiteSetting\) => item\.key === 'darkWeb'\)\) \{\s*PreferenceCheckbox\(\{ label: DARK_WEB_SITES_LABEL,/);
+      assert.match(theme, /checked: this\.darkWebEnabled\(\), available: this\.darkWebEditable\(\)/);
+      assert.match(theme, /PreferenceCheckbox\([\s\S]*?PreferenceGroup\(\{ card: true \}\) \{\s*PreferenceRadio\(\{ label: '浅色'/);
+      assert.match(ui, /private darkWebEnabled\(\): boolean \{\s*return !!this\.siteSettings\.find\(\(item: SiteSetting\) => item\.key === 'darkWeb'\)\?\.enabled;/);
+      assert.match(theme, /choose: \(\) => this\.chooseTheme\('system'\)/);
+      assert.match(theme, /choose: \(\) => this\.chooseTheme\('light'\)/);
+      assert.match(theme, /choose: \(\) => this\.chooseTheme\('dark'\)/);
+      const preferences = read('../ets/PhonePreference.ets');
+      assert.match(preferences, /export struct PreferenceCheckbox \{[\s\S]*?Checkbox\(\)\.select\(this\.checked\)/);
+      assert.match(preferences, /export struct PreferenceGroup \{[\s\S]*?\.backgroundColor\(this\.card \? this\.colors\.module : Color\.Transparent\)/);
     } else { assert.ok(categories.includes("'" + key + "'"), key); }
   }
   assert.equal(model.privacyPages.length, new Set(model.privacyPages).size);

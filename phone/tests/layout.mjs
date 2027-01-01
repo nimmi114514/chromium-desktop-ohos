@@ -382,7 +382,7 @@ test('settings deep links use mobile panes and distinguish unknown paths from th
     ['/content/requestDesktopSite', 'site/desktop'], ['/content/desktopSite', 'site/desktop'],
     ['/content/javaScriptOptimizer', 'site/optimizer'], ['/content/zoomlevels', '缩放'],
     ['/content/sitedata', 'site/siteData'], ['/content/storage', '已存储的数据'],
-    ['/content/autoDarkWebContent', 'site/darkWeb'], ['/content/storageAccess', 'site/storageAccess'],
+    ['/content/autoDarkWebContent', '主题'], ['/content/storageAccess', 'site/storageAccess'],
     ['/clearBrowserData', '删除浏览数据'], ['/help', '关于 Chromium']]) {
     assert.equal(layout.settingsAddressPage(layout.nativeAddress('chrome://settings' + path)), expected);
   }

@@ -276,7 +276,7 @@ export function settingsAddressPage(url: string): string {
     case '/content/midi': return 'site/midi';
     case '/content/bluetoothscanning': return 'site/scanning';
     case '/content/handtracking': return 'site/hands';
-    case '/content/autodarkwebcontent': return 'site/darkWeb';
+    case '/content/autodarkwebcontent': return '主题';
     case '/content/all': return '所有网站';
     case '/content/cookies': return '第三方 Cookie';
     case '/content/sitedata': return 'site/siteData';

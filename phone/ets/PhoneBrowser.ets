@@ -69,9 +69,9 @@ import lazy { ClearPreview, PhoneDeletion } from './PhoneDeletion';
 import lazy { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { PhoneSiteSearch, SiteSearchEngine as SearchEngine } from './PhoneSiteSearch';
-import { advancedSettings, basicSettings, DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE, MULTIPROCESS_TOGGLE,
+import { advancedSettings, basicSettings, DARK_WEB_SITES_LABEL, DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE, MULTIPROCESS_TOGGLE,
   toolbarActions, searchSettings, rememberSetting, SettingsGroup } from './PhoneSettingsSearch';
-import { AboutPreference, KernelVersion, PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
+import { AboutPreference, KernelVersion, PreferenceCheckbox, PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import lazy { PhoneHelp } from './PhoneHelp';
 import lazy { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
 import lazy { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
@@ -600,6 +600,7 @@ PersistentStorage.persistProp('phoneToolbarShortcutEnabled', false);
 PersistentStorage.persistProp('phoneToolbarShortcutAction', '分享此页');
 PersistentStorage.persistProp('phoneUseCustomHome', false);
 PersistentStorage.persistProp('phoneToolbarBottom', false);
+PersistentStorage.persistProp('phoneDarkWebWanted', false);
 // Read the previous ArkUI-only preference once when upgrading the phone profile.
 PersistentStorage.persistProp('phoneUiTheme', '');
 PersistentStorage.persistProp('phoneVisibleShortcuts', true);
@@ -828,6 +829,7 @@ struct PhoneBrowser {
   private settingsScroller: Scroller = new Scroller();
   private settingsRailScroller: Scroller = new Scroller();
   @StorageLink('phoneToolbarBottom') @Watch('syncBarColors') bottomToolbar: boolean = false;
+  @StorageLink('phoneDarkWebWanted') darkWebWanted: boolean = false;
   @State @Watch('syncBarColors') browserColorScheme: string = '';
   @StorageProp('phoneEffectiveColorMode') @Watch('syncBarColors') effectiveColorMode: number = -1;
   @State @Watch('syncBarColors') signinSheet: boolean = false;
@@ -1512,6 +1514,7 @@ struct PhoneBrowser {
       }
       if (state.browserColorScheme !== undefined) {
         this.browserColorScheme = state.browserColorScheme;
+        this.syncDarkWebMode();
         if (AppStorage.get<string>('phoneUiTheme')) { AppStorage.set('phoneUiTheme', ''); }
         return;
       }
@@ -1648,6 +1651,7 @@ struct PhoneBrowser {
         } else {
           this.siteSettings = state.siteSettings;
           if (state.siteZooms) { this.siteZooms = state.siteZooms; }
+          this.syncDarkWebMode();
           if (state.rulesFor && state.rulesFor === this.rulesFor) {
             this.siteRules = state.siteRules || [];
             if (this.currentSettingsPage() === '网站访问权限' && !this.groupRules().length) {
@@ -10451,6 +10455,7 @@ struct PhoneBrowser {
     if (name === '删除浏览数据') { this.advancedDeletion(6); return; }
     if (name === '通知') { this.openNotificationSettings(); return; }
     if (name === '网站设置' || name === DEVELOPER_OPTIONS) { this.send('siteSettings'); }
+    if (name === '主题') { this.send('siteSettings'); }
     if (name === '缩放') {
       this.siteZooms = [];
       this.send('siteSettings', JSON.stringify({rulesFor:'zoom'}));
@@ -10496,7 +10501,8 @@ struct PhoneBrowser {
       protectionLevel: this.protectionLevel, privacy: this.privacy, preferences: this.preferences,
       systemPasskeyDetail: this.passkeySystemDetail(), googlePasskeyDetail: this.passkeyGoogleDetail(),
       biometrics: this.googleBiometricAvailable,
-      sites: this.siteSettings, summary: (page: string) => this.prefSummary(page)
+      sites: this.siteSettings, colorScheme: this.browserColorScheme,
+      summary: (page: string) => this.prefSummary(page)
     }, saved);
   }
 
@@ -10573,6 +10579,47 @@ struct PhoneBrowser {
 
   private preferenceEnabled(key: string): boolean {
     return !!this.preferences.find((pref: SiteSetting) => pref.key === key)?.enabled;
+  }
+
+  private darkWebEditable(): boolean {
+    return !!this.siteSettings.find((item: SiteSetting) => item.key === 'darkWeb')?.editable;
+  }
+
+  private darkWebEnabled(): boolean {
+    return !!this.siteSettings.find((item: SiteSetting) => item.key === 'darkWeb')?.enabled;
+  }
+
+  private chooseTheme(value: string): void {
+    if (!this.browserColorScheme || this.browserColorScheme === value) { return; }
+    this.send('themeSetColorScheme', value);
+    const item = this.siteSettings.find((pref: SiteSetting) => pref.key === 'darkWeb');
+    if (!item?.editable) { return; }
+    if (value === 'system') {
+      if (item.enabled !== this.darkWebWanted) {
+        this.send('siteSettings', JSON.stringify({ rulesFor: 'darkWeb', darkWeb: this.darkWebWanted }));
+      }
+    } else {
+      if (item.enabled && !this.darkWebWanted) { this.darkWebWanted = true; }
+      this.send('siteSettings', JSON.stringify({ rulesFor: 'darkWeb', darkWeb: false }));
+    }
+  }
+
+  private changeDarkWeb(on: boolean): void {
+    const item = this.siteSettings.find((pref: SiteSetting) => pref.key === 'darkWeb');
+    if (!item?.editable || item.enabled === on) { return; }
+    this.darkWebWanted = on;
+    this.send('siteSettings', JSON.stringify({ rulesFor: 'darkWeb', darkWeb: on }));
+  }
+
+  // The engine applies the stored web-content setting whenever Chromium is
+  // dark. Keep it cleared outside the System default theme so the preference
+  // only takes effect there, and restore the remembered choice on return.
+  private syncDarkWebMode(): void {
+    if (!this.browserColorScheme || this.browserColorScheme === 'system') { return; }
+    const item = this.siteSettings.find((pref: SiteSetting) => pref.key === 'darkWeb');
+    if (!item?.editable || !item.enabled) { return; }
+    if (!this.darkWebWanted) { this.darkWebWanted = true; }
+    this.send('siteSettings', JSON.stringify({ rulesFor: 'darkWeb', darkWeb: false }));
   }
 
   private writePhoneSwitch(key: string, on: boolean): void {
@@ -11097,7 +11144,6 @@ struct PhoneBrowser {
           this.preferencesList(() => ['主题', '工具栏中的快捷方式'])
         } else if (name === DEVELOPER_OPTIONS && this.developerEnabled) {
           PreferenceGroup() {
-            this.siteCategory(['darkWeb'])
             PreferenceSwitch({ label: SITE_SEARCH_TOGGLE, isOn: this.siteSearchConfigured,
               available: this.siteSearchWritable,
               detail: this.siteSearchConfigured === this.siteSearchEnabled ?
@@ -11126,16 +11172,42 @@ struct PhoneBrowser {
               choose: () => { this.shortcutAction = action; } })
           })
         } else if (name === '主题') {
-          PreferenceRadio({ label: '系统默认设置', value: 'system', group: 'theme',
-            isSelected: this.browserColorScheme === 'system', available: !!this.browserColorScheme,
-            detail: '在设备开启深色主题时启用深色主题',
-            choose: () => this.send('themeSetColorScheme', 'system') })
-          PreferenceRadio({ label: '浅色', value: 'light', group: 'theme',
-            isSelected: this.browserColorScheme === 'light', available: !!this.browserColorScheme,
-            choose: () => this.send('themeSetColorScheme', 'light') })
-          PreferenceRadio({ label: '深色', value: 'dark', group: 'theme',
-            isSelected: this.browserColorScheme === 'dark', available: !!this.browserColorScheme,
-            choose: () => this.send('themeSetColorScheme', 'dark') })
+          if (this.browserColorScheme === 'system') {
+            // Selected System default splits the three-row card and reveals
+            // the web dark-theme checkbox on the page background.
+            PreferenceGroup({ card: true }) {
+              PreferenceRadio({ label: '系统默认设置', value: 'system', group: 'theme',
+                isSelected: true, available: true,
+                detail: '在设备开启深色主题时启用深色主题',
+                choose: () => this.chooseTheme('system') })
+            }
+            if (this.siteSettings.some((item: SiteSetting) => item.key === 'darkWeb')) {
+              PreferenceCheckbox({ label: DARK_WEB_SITES_LABEL,
+                checked: this.darkWebEnabled(), available: this.darkWebEditable(),
+                change: (on: boolean) => this.changeDarkWeb(on) })
+            }
+            PreferenceGroup({ card: true }) {
+              PreferenceRadio({ label: '浅色', value: 'light', group: 'theme',
+                isSelected: false, available: !!this.browserColorScheme,
+                choose: () => this.chooseTheme('light') })
+              PreferenceRadio({ label: '深色', value: 'dark', group: 'theme',
+                isSelected: false, available: !!this.browserColorScheme,
+                choose: () => this.chooseTheme('dark') })
+            }
+          } else {
+            PreferenceGroup({ card: true }) {
+              PreferenceRadio({ label: '系统默认设置', value: 'system', group: 'theme',
+                isSelected: false, available: !!this.browserColorScheme,
+                detail: '在设备开启深色主题时启用深色主题',
+                choose: () => this.chooseTheme('system') })
+              PreferenceRadio({ label: '浅色', value: 'light', group: 'theme',
+                isSelected: this.browserColorScheme === 'light', available: !!this.browserColorScheme,
+                choose: () => this.chooseTheme('light') })
+              PreferenceRadio({ label: '深色', value: 'dark', group: 'theme',
+                isSelected: this.browserColorScheme === 'dark', available: !!this.browserColorScheme,
+                choose: () => this.chooseTheme('dark') })
+            }
+          }
         } else if (name === '无障碍') {
           this.zoomSettings()
           PreferenceHeading({ label: '网页内容' })

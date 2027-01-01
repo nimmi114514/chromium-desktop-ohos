@@ -8,6 +8,7 @@ export const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与�
 export const DEVELOPER_OPTIONS = 'Developer options';
 export const MULTIPROCESS_TOGGLE = '多进程模式';
 export const SITE_SEARCH_TOGGLE = '手动添加搜索引擎';
+export const DARK_WEB_SITES_LABEL = '尽可能对网站应用深色主题';
 
 export function advancedSettings(developerEnabled: boolean): string[] {
   const pages = ['标签页和标签页分组', '首页', '通知', '外观', '无障碍', '网站设置', '语言', '下载内容'];
@@ -34,6 +35,7 @@ export interface SettingsSearchState {
   showMultiprocess?: boolean;
   siteSearchEnabled?: boolean;
   hasRecentEngines?: boolean;
+  colorScheme?: string;
   largeScreen: boolean;
   showHome: boolean;
   signedIn: boolean;
@@ -234,14 +236,13 @@ function siteSettings(index: SettingsIndex, state: SettingsSearchState): void {
   index.link(parent, '缩放');
   index.link(parent, '已存储的数据');
   state.sites.forEach((site: SiteSetting) => {
-    if (site.key === 'darkWeb' && !state.developerEnabled) { return; }
-    const parent = site.key === 'darkWeb' ? DEVELOPER_OPTIONS : '网站设置';
+    if (site.key === 'darkWeb') { return; }
+    const parent = '网站设置';
     const title = siteLabels.get(site.key);
     if (!title) { return; }
     const page = 'site/' + site.key;
     const choices = siteDescriptions.get(site.key);
-    index.add(parent, title, siteSummary(site), page,
-      site.key === 'darkWeb' ? ['自动调暗网站', '强制深色模式'] : []);
+    index.add(parent, title, siteSummary(site), page);
     if (choices) {
       index.add(parent, choices.allow, choices.detail, page);
       if (choices.block) { index.add(parent, choices.block, '', page); }
@@ -272,8 +273,9 @@ function recentKeys(saved: string): string[] {
       keys.every((key: string) => typeof key === 'string' && key.includes('\n'))) {
       // Saved results use the displayed title as part of their key.
       const renamed = keys.map((key: string) => {
-        if (key === settingsKey('site/darkWeb', '自动调暗网站')) {
-          return settingsKey('site/darkWeb', siteLabels.get('darkWeb')!);
+        if (key === settingsKey('site/darkWeb', '自动调暗网站') ||
+            key === settingsKey('site/darkWeb', siteLabels.get('darkWeb')!)) {
+          return settingsKey('主题', DARK_WEB_SITES_LABEL);
         }
         return key;
       });
@@ -327,6 +329,10 @@ export function searchSettings(query: string, state: SettingsSearchState, saved:
   index.link('外观', '工具栏中的快捷方式', state.summary('工具栏中的快捷方式'));
   index.rows('工具栏中的快捷方式', toolbarActions);
   index.add('主题', '系统默认设置', '在设备开启深色主题时启用深色主题');
+  if (state.colorScheme === 'system') {
+    index.add('主题', DARK_WEB_SITES_LABEL, '', '主题',
+      ['强制深色模式', '自动调暗网站', '强制网页深色模式', '强制对网页使用深色主题']);
+  }
   index.rows('主题', ['浅色', '深色']);
   index.add('无障碍', '默认缩放设置', '在您访问的所有网站上放大或缩小文字和图片');
   index.add('无障碍', '显示缩放选项', '在主菜单中显示缩放选项');

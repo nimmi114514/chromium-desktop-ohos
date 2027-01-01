@@ -70,7 +70,9 @@ function EmptyPreferences(): void {}
 // mixed switch/link lists can change the first or last row at any time.
 @Component
 export struct PreferenceGroup {
+  @Consume('phoneColors') colors: PhoneColors;
   @Prop searchResult: boolean = false;
+  @Prop card: boolean = false;
   @BuilderParam content: () => void = EmptyPreferences;
 
   build() {
@@ -78,6 +80,7 @@ export struct PreferenceGroup {
       this.content()
     }.width('calc(100% - 32vp)').margin({ top: 1, bottom: this.searchResult ? 9 : 1 })
       .borderRadius(16).clip(true)
+      .backgroundColor(this.card ? this.colors.module : Color.Transparent)
   }
 }
 
@@ -184,6 +187,28 @@ export struct PreferenceSwitch {
       .accessibilityText(this.detail ? this.label + '，' + this.detail : this.label)
       .accessibilityChecked(this.isOn).onTouch((event: TouchEvent) => this.press(event.type))
       .onClick(() => { if (this.available) { this.change(!this.isOn); } })
+  }
+}
+
+@Component
+export struct PreferenceCheckbox {
+  @Consume('phoneColors') colors: PhoneColors;
+  @Prop label: string;
+  @Prop checked: boolean = false;
+  @Prop available: boolean = true;
+  change: (checked: boolean) => void = () => {};
+
+  build() {
+    Row({ space: 16 }) {
+      Checkbox().select(this.checked).selectedColor(this.colors.accent).width(20).height(20)
+        .shape(CheckBoxShape.ROUNDED_SQUARE)
+        .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
+      Text(this.label).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 56, right: 20, top: 10, bottom: 10 })
+      .enabled(this.available).focusable(true).accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.CHECKBOX).accessibilityText(this.label)
+      .accessibilityChecked(this.checked)
+      .onClick(() => { if (this.available) { this.change(!this.checked); } })
   }
 }
 
