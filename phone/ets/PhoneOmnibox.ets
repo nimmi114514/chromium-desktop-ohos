@@ -27,6 +27,11 @@ export interface FrequentSite {
   url: string;
 }
 
+export interface PhoneOpenTab {
+  id: number;
+  url: string;
+}
+
 interface PhoneLeadingIcon {
   key: string;
   kind: string;
@@ -52,6 +57,8 @@ export struct PhoneOmnibox {
   private advancingCompletion: boolean = false;
   private pastePending: boolean = false;
   private pasteTimer: number = -1;
+  private tabSource: PhoneOpenTab[] | undefined = undefined;
+  private tabIds: Map<string, number> = new Map<string, number>();
   private clipboardEpoch: number = 0;
   private clipboardExpiry: number = -1;
   private readingClipboard: boolean = false;
@@ -70,6 +77,7 @@ export struct PhoneOmnibox {
   @Prop startWidth: number;
   @Prop home: boolean;
   @Prop currentTab: number;
+  @Prop openTabs: PhoneOpenTab[];
   @Prop currentUrl: string;
   @Prop currentTitle: string;
   @Prop hint: string;
@@ -88,6 +96,7 @@ export struct PhoneOmnibox {
   submit: () => void = () => {};
   accept: (text: string) => void = () => {};
   open: (url: string) => void = () => {};
+  activateTab: (id: number) => void = () => {};
   dismiss: () => void = () => {};
   share: (tab: number, address: string) => void = () => {};
   remove: (url: string) => void = () => {};
@@ -550,6 +559,43 @@ export struct PhoneOmnibox {
       !(this.showingPage() && row.url === this.currentUrl));
   }
 
+  // Compare links without query/fragment and ignore harmless trailing slashes.
+  private tabKey(url: string): string {
+    let value = url.trim();
+    const cut = value.search(/[?#]/);
+    if (cut >= 0) { value = value.slice(0, cut); }
+    const parts = /^([a-z][a-z\d+.-]*:\/\/)([^/]*)(.*)$/i.exec(value);
+    if (!parts) { return value.replace(/\/+$/, ''); }
+    return (parts[1] + parts[2]).toLowerCase() + parts[3].replace(/\/+$/, '');
+  }
+
+  private openTabId(url: string): number {
+    if (!/^https?:\/\//i.test(url)) { return -1; }
+    if (this.tabSource !== this.openTabs) {
+      this.tabSource = this.openTabs;
+      const ids = new Map<string, number>();
+      for (let i = 0; i < this.openTabs.length; i++) {
+        const tab: PhoneOpenTab = this.openTabs[i];
+        const key = this.tabKey(tab.url);
+        if (key && !ids.has(key)) { ids.set(key, tab.id); }
+      }
+      this.tabIds = ids;
+    }
+    const key = this.tabKey(url);
+    if (!key) { return -1; }
+    const id = this.tabIds.get(key);
+    return id === undefined ? -1 : id;
+  }
+
+  private openSuggestionTab(item: SearchSuggestion): number {
+    return item.search ? -1 : this.openTabId(item.url);
+  }
+
+  private switchToOpenTab(url: string): void {
+    const id = this.openTabId(url);
+    if (id >= 0) { this.activateTab(id); }
+  }
+
   // Android's sw600dp resources narrow the icon column only when the
   // large display is hosting a window too narrow for the tablet toolbar.
   private iconWidth(): number {
@@ -845,7 +891,10 @@ export struct PhoneOmnibox {
       }.layoutWeight(1).height(56)
         .onClick(() => this.open(item.url))
         .gesture(LongPressGesture().onAction(() => this.confirmRemoval(item)))
-      if (item.fill && item.fill !== this.query) {
+      if (this.openSuggestionTab(item) >= 0) {
+        PhoneActionButton({source:$r('app.media.phone_omnibox_enter_tab'), label:'前往已打开的标签页',
+          activate:() => this.switchToOpenTab(item.url)})
+      } else if (item.fill && item.fill !== this.query) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_refine'), label:'填入 ' + item.fill,
           activate:() => this.change(item.fill, true)})
       } else { Blank().width(12) }

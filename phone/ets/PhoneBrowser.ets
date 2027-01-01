@@ -31,7 +31,7 @@ import { SETTINGS_HEADER_WIDTH, STRIP_HEIGHT, WIDE_CONTENT_WIDTH, homeHeaderAlph
   TabBounds, tabColumns, tabletDisplay, TabPageBounds, tabPageBounds, tabTargetVisible,
   TabletToolbar, tabletToolbar, tabletLocation, twoColumnFeed } from './PhoneLayout';
 import { CLIPBOARD_BLOCKED_EVENT, requestClipboardRead, ClipboardSuggestion } from 'web_engine/src/main/ets/utils/PhoneClipboard';
-import lazy { PhoneOmnibox, SearchSuggestion, FrequentSite } from './PhoneOmnibox';
+import lazy { PhoneOmnibox, SearchSuggestion, FrequentSite, PhoneOpenTab } from './PhoneOmnibox';
 import { PhoneGridThumbnail, PhoneInactiveSettings, PhoneInactiveTabs } from './PhoneInactiveTabs';
 import { PhoneGroupBar, PHONE_GROUP_BAR_HEIGHT } from './PhoneGroupBar';
 import { defaultInactiveSettings, expiredInactive, inactiveCandidates, shouldSkipStartupArchive } from './PhoneInactivePolicy';
@@ -706,6 +706,11 @@ struct PhoneBrowser {
   @State privateRefreshId: number = -1;
   @State toolbarDragX: number = 0;
   @State toolbarDragY: number = 0;
+  @State private tabEntryX: number = 0;
+  private pendingEntryTab: number = -1;
+  private pendingEntryFromLeft: boolean = false;
+  private tabEntryRun: number = 0;
+  private tabEntryTimer: number = -1;
   @State private toolbarSwipePreview?: TabPreview = undefined;
   @State private toolbarSwipeFrame: TabBounds = { x: 0, y: 0, width: 1, height: 1 };
   @State private toolbarSwipeX: number = 0;
@@ -1967,6 +1972,7 @@ struct PhoneBrowser {
       this.currentUrl = this.isStart(tab.url) ? '' : tab.url;
       this.updateNavigation(state);
     });
+    if (this.pendingEntryTab === tab.id) { this.startTabEntrySlide(); }
     this.pageColor = state.pageColor ?? -1;
     this.back = state.back;
     this.forward = state.forward;
@@ -3769,6 +3775,52 @@ struct PhoneBrowser {
     this.flightTab = undefined;
   }
 
+  // The omnibox can jump to any open tab. Slide the whole page in from the
+  // side matching its relative position in the tab strip; the toolbar stays fixed.
+  private openOmniboxTab(id: number): void {
+    if (id === this.activeId) {
+      this.action('select', String(id));
+      return;
+    }
+    const from = this.tabs.findIndex((tab: PhoneTab) => tab.id === this.activeId);
+    const to = this.tabs.findIndex((tab: PhoneTab) => tab.id === id);
+    if (to < 0) {
+      this.action('select', String(id));
+      return;
+    }
+    // Invalidate an in-flight slide and wait for the selected tab state.
+    ++this.tabEntryRun;
+    this.pendingEntryTab = id;
+    this.pendingEntryFromLeft = from > to;
+    if (this.tabEntryTimer >= 0) { clearTimeout(this.tabEntryTimer); }
+    this.tabEntryTimer = setTimeout(() => {
+      if (this.pendingEntryTab === id) {
+        this.pendingEntryTab = -1;
+        this.tabEntryTimer = -1;
+        this.tabEntryX = 0;
+      }
+    }, 800);
+    this.action('select', String(id));
+  }
+
+  private startTabEntrySlide(): void {
+    const fromLeft = this.pendingEntryFromLeft;
+    this.pendingEntryTab = -1;
+    if (this.tabEntryTimer >= 0) {
+      clearTimeout(this.tabEntryTimer);
+      this.tabEntryTimer = -1;
+    }
+    const run = ++this.tabEntryRun;
+    this.tabEntryX = fromLeft ? -this.windowWidth : this.windowWidth;
+    const ui = this.getUIContext();
+    ui.postFrameCallback(new PhoneMotionFrame(() => {
+      if (run !== this.tabEntryRun) { return; }
+      ui.animateTo({ curve: settingsPageSpring, onFinish: () => {
+        if (run === this.tabEntryRun) { this.tabEntryX = 0; }
+      } }, () => { this.tabEntryX = 0; });
+    }));
+  }
+
   private pageBounds(bottom: boolean = this.toolbarAtBottom()): TabPageBounds | undefined {
     const ui = this.getUIContext();
     try {
@@ -5524,6 +5576,8 @@ struct PhoneBrowser {
           selectClipboard: (item: ClipboardSuggestion) => this.useClipboard(item),
           query:$address, suggestions:$suggestions, tablet:this.fullToolbar(), viewport:this.windowWidth,
           largeScreen:this.largeScreen, landscape:this.landscape, currentTab:this.activeId,
+          openTabs: this.privateMode ? [] : this.tabs.map((tab: PhoneTab): PhoneOpenTab =>
+            ({ id: tab.id, url: tab.url })),
           availableHeight:this.windowHeight - this.toolbarTop() -
             Math.max(this.bottomInset, this.getUIContext().px2vp(this.keyboardHeight)),
           anchorLeft:this.addressLeft, anchorWidth:this.addressWidth, startY:this.searchOriginY(),
@@ -5536,6 +5590,7 @@ struct PhoneBrowser {
           suggest:(text: string) => this.requestSuggestions(text), submit:() => this.submitAddress(),
           accept:(text: string) => this.submitAddress(text),
           open:(url: string) => this.openBrowserLink(url), dismiss:() => this.stopEditing(),
+          activateTab:(id: number) => this.openOmniboxTab(id),
           share:(tab: number, address: string) => this.shareOmniboxPage(tab, address),
           remove:(url: string) => { if (!this.privateMode && this.editing) { this.send('deleteSuggestion', url); } },
           notice:(message: string) => this.showNotice(message),
@@ -11818,7 +11873,7 @@ struct PhoneBrowser {
           }).hitTestBehavior(this.paintFading ? HitTestMode.None : HitTestMode.Default)
         }
       }.id('phoneTabSurface').width('100%').height('100%')
-        .translate({ x: this.toolbarDragX, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
+        .translate({ x: this.toolbarDragX + this.tabEntryX, y: (this.toolbarAtBottom() ? -1 : 1) * this.toolbarDragY * 0.18 })
         .scale({ x: 1 - this.toolbarDragY / 1800, y: 1 - this.toolbarDragY / 1800 })
         .borderRadius(this.toolbarDragY * 0.16).clip(this.toolbarDragY > 0)
       this.toolbarSwipePlaceholder()

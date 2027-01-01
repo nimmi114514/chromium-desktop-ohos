@@ -25,7 +25,7 @@ const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 
   'codePointWidth', 'oneCodePoint', 'firstCodePoint', 'singleAppend', 'qualifyingAppend', 'replacesWholeText',
   'willChange', 'advanceCompletion', 'inputChanged', 'selectionChanged', 'touched', 'blurred', 'pasteStarted',
   'commitCompletionForUser', 'selectCompletion', 'applyCompletionSelection', 'submitCurrent',
-  'knownSiteIcon', 'leadingIconModel', 'imageTag'],
+  'knownSiteIcon', 'leadingIconModel', 'imageTag', 'tabKey', 'openTabId', 'openSuggestionTab', 'switchToOpenTab'],
   { setTimeout: fn => fn(), clearTimeout: () => {}, MenuPolicy: { DEFAULT: 0, HIDE: 1, SHOW: 2 } });
 const version = 'chrome://version/';
 
@@ -47,6 +47,8 @@ function focus(overrides = {}) {
     completionX:-1, completionTarget:'', composing:false, composeBase:'', composeFull:false, armedForQuery:'',
     advancingCompletion:false,
     pastePending:false, pasteTimer:-1,
+    openTabs:[],
+    activateTab(id) { this.activated = id; },
     results:{scrollTo() {}}, focusInput(caret) { this.caret = caret; },
     input:{
       range: undefined,
@@ -618,6 +620,57 @@ test('site icon cache can read a matching site icon without fetching', () => {
   assert.equal(icons.cached('example.com'), 'data:image/png;base64,AAAA');
   assert.equal(icons.cached('https://example.com:8443/'), '');
   assert.equal(icons.cached('https://other.test/'), '');
+});
+
+test('open tab matching ignores query and fragment and prefers the first tab', () => {
+  const {box} = focus();
+  box.openTabs = [
+    { id:11, url:'https://example.com/path?view=1#top' },
+    { id:12, url:'https://example.com/path?other=2' },
+    { id:13, url:'https://example.com/path/' },
+    { id:14, url:'http://example.com/path' },
+    { id:15, url:'https://example.com/' },
+    { id:16, url:'https://example.com/Path' },
+    { id:17, url:'chrome://settings/' }
+  ];
+  assert.equal(box.openTabId('https://example.com/path?x=1#y'), 11);
+  assert.equal(box.openTabId('https://example.com/path#frag'), 11);
+  assert.equal(box.openTabId('https://EXAMPLE.com/path/?q=1'), 11);
+  assert.equal(box.openTabId('HTTPS://example.com/path/'), 11);
+  assert.equal(box.openTabId('http://example.com/path?a'), 14);
+  assert.equal(box.openTabId('https://example.com'), 15);
+  assert.equal(box.openTabId('https://example.com/#top'), 15);
+  assert.equal(box.openTabId('https://example.com/Path?x'), 16);
+  assert.equal(box.openTabId('https://example.com/path/extra'), -1);
+  assert.equal(box.openTabId('https://example.com/missing'), -1);
+  assert.equal(box.openTabId('https://example.com:8443/path'), -1);
+  assert.equal(box.openTabId('chrome://settings'), -1);
+  assert.equal(box.openTabId('chrome://settings/'), -1);
+  assert.equal(box.openTabId('not a url'), -1);
+  assert.equal(box.openSuggestionTab({...completionRow('https://example.com/path'), search:true}), -1);
+  assert.equal(box.openSuggestionTab({ title:'Example', detail:'', url:'https://example.com/path?x',
+    search:false, history:true, fill:'example.com/path', deletable:true }), 11);
+  box.switchToOpenTab('https://example.com/path?z=9');
+  assert.equal(box.activated, 11);
+  box.switchToOpenTab('https://unknown.test/');
+  assert.equal(box.activated, 11);
+  box.openTabs = [{ id:21, url:'https://new.test/?a' }];
+  assert.equal(box.openTabId('https://example.com/path'), -1);
+  assert.equal(box.openTabId('https://new.test/#x'), 21);
+  box.switchToOpenTab('https://new.test/');
+  assert.equal(box.activated, 21);
+});
+
+test('open-tab suggestions replace the refine arrow with the enter-tab button', () => {
+  const source = read('PhoneOmnibox');
+  assert.ok(source.includes('if (this.openSuggestionTab(item) >= 0) {'));
+  assert.ok(source.includes("source:$r('app.media.phone_omnibox_enter_tab')"));
+  assert.ok(source.includes("label:'前往已打开的标签页'"));
+  assert.ok(source.includes('activate:() => this.switchToOpenTab(item.url)'));
+  assert.ok(source.includes('this.tabSource !== this.openTabs'));
+  const browser = read('PhoneBrowser');
+  assert.ok(browser.includes('openTabs: this.privateMode ? [] : this.tabs.map((tab: PhoneTab): PhoneOpenTab =>'));
+  assert.ok(browser.includes('activateTab:(id: number) => this.openOmniboxTab(id),'));
 });
 
 test('the omnibox renders completion as a caret overlay and wires its handlers', () => {
