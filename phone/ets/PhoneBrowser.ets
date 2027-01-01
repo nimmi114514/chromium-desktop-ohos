@@ -822,6 +822,7 @@ struct PhoneBrowser {
   @State private addressLeft: number = 0;
   @State private addressWidth: number = 0;
   @State private addressMenuVisible: boolean = false;
+  @State private addressHero: boolean = false;
   private fromHomeSearch: boolean = false;
   private languageScroller: Scroller = new Scroller();
   private translationScroller: Scroller = new Scroller();
@@ -2716,6 +2717,12 @@ struct PhoneBrowser {
     return !this.pageFullscreen && !this.largeScreen && !this.signinStage && this.bottomToolbar && !this.showStartPage && !this.editing && !this.finding;
   }
 
+  // A top-bar address pill can share its geometry with the focused input card.
+  private addressHeroId(): string {
+    return !this.editing && !this.toolbarAtBottom() && !this.pageFullscreen && !this.signinStage &&
+      (this.largeScreen || !this.showStartPage || this.privateMode) ? 'phoneAddressHero' : '';
+  }
+
   private pageGroup(): string {
     return this.tabs.find((tab: PhoneTab) => tab.id === this.activeId)?.group || '';
   }
@@ -3606,11 +3613,16 @@ struct PhoneBrowser {
     const recent = this.library === '最近打开的标签页';
     if (recent) { this.library = ''; }
     this.fromHomeSearch = fromHomeSearch || !!this.searchImage;
+    this.addressHero = !fromHomeSearch && !this.searchImage && !!this.addressHeroId();
     // On touch focus the active URL is context for EditUrlSuggestion, not
     // typed input. The recent-tabs overlay is not the tab underneath it.
     this.address = recent ? 'chrome://recent-tabs' :
       this.showStartPage || omniboxPage(this.currentUrl, this.privateMode) ? '' : this.currentUrl;
-    this.editing = true;
+    if (this.addressHero) {
+      this.getUIContext().animateTo({ curve: settingsPageSpring }, () => { this.editing = true; });
+    } else {
+      this.editing = true;
+    }
     this.requestSuggestions(this.address);
   }
 
@@ -3662,6 +3674,7 @@ struct PhoneBrowser {
   private stopEditing(): void {
     if (!this.editing) { return; }
     this.editing = false;
+    this.addressHero = false;
     this.searchImage = undefined;
     if (!this.privateMode && !this.awaitingRestore) { this.send('suggest', ''); }
     this.suggestions = [];
@@ -4578,7 +4591,8 @@ struct PhoneBrowser {
             .onClick(() => this.action('bookmark'))
         }
       }.width('100%').height(48)
-    }.layoutWeight(1).height(48).opacity(this.editing ? 0 : 1)
+    }.layoutWeight(1).height(48).borderRadius(24).clip(true)
+      .opacity(this.editing ? 0 : 1).geometryTransition(this.addressHeroId())
       .onAreaChange((_old: Area, area: Area) => {
         this.addressLeft = Number(area.position.x);
         this.addressWidth = Number(area.width);
@@ -4615,7 +4629,7 @@ struct PhoneBrowser {
           this.addressStatus()
           this.addressText()
         }.height(40).layoutWeight(1).borderRadius(20).clip(true)
-          .backgroundColor(this.colors.field)
+          .backgroundColor(this.colors.field).geometryTransition(this.addressHeroId())
       } else {
         Blank().layoutWeight(1)
         Button({ type: ButtonType.Circle }) { this.accountAvatar(28, true) }
@@ -5575,6 +5589,7 @@ struct PhoneBrowser {
             !this.tabSheet && !this.signinStage && !this.signinSheet && !this.voiceRequest ? this.activeId : -1,
           selectClipboard: (item: ClipboardSuggestion) => this.useClipboard(item),
           query:$address, suggestions:$suggestions, tablet:this.fullToolbar(), viewport:this.windowWidth,
+          addressHero:this.addressHero,
           largeScreen:this.largeScreen, landscape:this.landscape, currentTab:this.activeId,
           openTabs: this.privateMode ? [] : this.tabs.map((tab: PhoneTab): PhoneOpenTab =>
             ({ id: tab.id, url: tab.url })),

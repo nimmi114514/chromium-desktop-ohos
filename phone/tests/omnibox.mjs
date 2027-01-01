@@ -18,7 +18,8 @@ function component(file, names, context = {}) {
 }
 
 const Browser = component('PhoneBrowser', ['editAddress', 'navigationReady', 'requestSuggestions',
-  'shareOmniboxPage', 'stopEditing', 'openBrowserLink']);
+  'shareOmniboxPage', 'stopEditing', 'openBrowserLink', 'addressHeroId', 'toolbarAtBottom'],
+  { settingsPageSpring: { kind: 'page-spring' } });
 const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 'clipboardEligible',
   'rows', 'change', 'showAttachments', 'iconWidth', 'suggestionHeight', 'clearCompletion', 'completionAllowed',
   'completionSuffix', 'completionFor', 'refreshCompletion', 'syncCompletionOffset', 'queueCompletionOverlay',
@@ -30,13 +31,14 @@ const Box = component('PhoneOmnibox', ['showingPage', 'showSites', 'pageLabel', 
 const version = 'chrome://version/';
 
 function focus(overrides = {}) {
-  const sent = [], shares = [], actions = [];
+  const sent = [], shares = [], actions = [], animations = [];
   const page = Object.assign(new Browser(), {
     regularTabs:[{id:7}], activeId:7, currentUrl:version, privateMode:false, showStartPage:false,
     library:'', pageVisible:true, suggestions:[{url:'https://stale.test/'}],
     send(...args) { sent.push(args); }, action(...args) { actions.push(args); },
     shareSelection(text) { shares.push(text); }, sharePage() { shares.push('web'); },
-    getUIContext() { return { getFocusController: () => ({ clearFocus() {} }) }; }
+    getUIContext() { return { getFocusController: () => ({ clearFocus() {} }),
+      animateTo(options, apply) { animations.push(options); apply(); } }; }
   }, overrides);
   page.editAddress();
   const box = Object.assign(new Box(), {
@@ -59,7 +61,7 @@ function focus(overrides = {}) {
     },
     suggest(text) { page.address = text; page.requestSuggestions(text); }
   });
-  return {page, box, sent, shares, actions};
+  return {page, box, sent, shares, actions, animations};
 }
 
 test('touching the address bar on a restored WebUI tab starts empty and fetches local tiles', () => {
@@ -695,4 +697,35 @@ test('the omnibox renders completion as a caret overlay and wires its handlers',
     '.onContentScroll(', '.onAreaChange(', '.onTouch(', '.onBlur(', '.onSubmit(', '.onClick(']) {
     assert.ok(source.includes(handler), handler);
   }
+});
+
+test('top toolbar address focus uses a shared hero only for the address area', () => {
+  const {page, animations} = focus();
+  assert.equal(animations.length, 1);
+  assert.equal(page.addressHero, true);
+  assert.equal(page.editing, true);
+  page.stopEditing();
+  assert.equal(page.addressHero, false);
+  const browser = read('PhoneBrowser');
+  assert.ok(browser.includes('addressHero:this.addressHero,'));
+  assert.ok(browser.includes('.backgroundColor(this.colors.field).geometryTransition(this.addressHeroId())'));
+  assert.ok(browser.includes('.opacity(this.editing ? 0 : 1).geometryTransition(this.addressHeroId())'));
+  assert.ok(browser.includes('animateTo({ curve: settingsPageSpring }, () => { this.editing = true; })'));
+  const omnibox = read('PhoneOmnibox');
+  assert.ok(omnibox.includes('@Prop addressHero: boolean = false;'));
+  assert.ok(omnibox.includes(".geometryTransition(this.addressHero ? 'phoneAddressHero' : '')"));
+});
+
+test('address hero is skipped for the bottom toolbar and phone start page', () => {
+  const bottom = focus({bottomToolbar:true});
+  assert.equal(bottom.animations.length, 0);
+  assert.equal(bottom.page.addressHero, false);
+  assert.equal(bottom.page.editing, true);
+  const home = focus({showStartPage:true});
+  assert.equal(home.animations.length, 0);
+  assert.equal(home.page.addressHero, false);
+  assert.equal(home.page.editing, true);
+  const tablet = focus({largeScreen:true});
+  assert.equal(tablet.animations.length, 1);
+  assert.equal(tablet.page.addressHero, true);
 });

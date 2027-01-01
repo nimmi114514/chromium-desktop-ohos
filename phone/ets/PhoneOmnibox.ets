@@ -67,6 +67,7 @@ export struct PhoneOmnibox {
   selectClipboard: (item: ClipboardSuggestion) => void = () => {};
   @Link @Watch('suggestionsChanged') suggestions: SearchSuggestion[];
   @Prop tablet: boolean;
+  @Prop addressHero: boolean = false;
   @Prop largeScreen: boolean;
   @Prop landscape: boolean;
   @Prop viewport: number;
@@ -784,8 +785,10 @@ export struct PhoneOmnibox {
       } else if (!this.query && !this.privateMode && this.voice && !this.showAttachments()) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_mic'), label:'语音搜索', activate:this.startVoice})
       }
-    }.width('calc(100% - 16vp)').height(56).borderRadius(16).padding({left:4,right:4})
-      .backgroundColor(this.colors.module).transition(this.focusTransition())
+    }.width('calc(100% - 16vp)').height(56).borderRadius(16).padding({left:4,right:4}).clip(true)
+      .backgroundColor(this.colors.module)
+      .geometryTransition(this.addressHero ? 'phoneAddressHero' : '')
+      .transition(this.focusTransition())
   }
 
   @Builder
