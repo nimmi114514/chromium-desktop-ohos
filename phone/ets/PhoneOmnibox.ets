@@ -252,6 +252,13 @@ export struct PhoneOmnibox {
       if (fill.length > typed.length && fill.slice(0, typed.length).toLowerCase() === prefix) {
         return fill.slice(typed.length);
       }
+      // Chromium's formatted fill keeps http(s):// while the user normally
+      // types a bare hostname. Complete the display form in that case.
+      const plain = fill.replace(/^https?:\/\//i, '');
+      if (plain !== fill && plain.length > typed.length &&
+        plain.slice(0, typed.length).toLowerCase() === prefix) {
+        return plain.slice(typed.length);
+      }
     }
     return '';
   }
@@ -394,7 +401,9 @@ export struct PhoneOmnibox {
     let qualifying = false;
     if (!pasted && oldContent === display) {
       if (options) {
-        const atEnd = afterStart === value.length && afterEnd === value.length;
+        // ArkUI reports the inserted text range in rangeAfter, not the
+        // collapsed caret. Typing at the end gives [oldLength, newLength].
+        const atEnd = afterStart >= 0 && afterEnd === value.length;
         const fullSelect = beforeStart === 0 && beforeEnd === oldContent.length && oldContent.length > 0;
         const replaceSuffix = suffix !== '' && beforeStart === base.length && beforeEnd === display.length;
         const appendSuffix = suffix !== '' && beforeStart === display.length && beforeEnd === display.length;

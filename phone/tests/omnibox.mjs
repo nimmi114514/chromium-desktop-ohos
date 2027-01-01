@@ -229,6 +229,22 @@ test('inline completion extends the typed prefix and selects only the suffix', (
   assert.equal(box.completionFor(box.rows()), '');
 });
 
+test('scheme-prefixed history fills complete the bare hostname', () => {
+  const {box} = focus();
+  box.query = 'g';
+  box.suggestions = [
+    {...completionRow('https://github.com'), fill: 'https://github.com', search: true},
+    {...completionRow('https://github.com'), fill: 'https://github.com'}
+  ];
+  assert.equal(box.completionFor(box.rows()), 'ithub.com');
+  box.query = 'gi';
+  assert.equal(box.completionFor(box.rows()), 'thub.com');
+  box.query = 'h';
+  assert.equal(box.completionFor(box.rows()), 'ttps://github.com');
+  box.query = 'x';
+  assert.equal(box.completionFor(box.rows()), '');
+});
+
 test('completion text is display only and submit accepts it', () => {
   const {box, sent} = focus();
   const start = sent.length;
@@ -277,21 +293,21 @@ test('inline completion requires one appended character at the end', () => {
   box.query = '';
   box.completion = '';
   box.armedForQuery = '';
-  box.inputChanged('b', undefined, changeOptions('', 0, 0, 1, 1));
+  box.inputChanged('b', undefined, changeOptions('', 0, 0, 0, 1));
   assert.equal(box.query, 'b');
   assert.equal(box.armedForQuery, 'b');
   box.suggestions = [{...completionRow('baidu-search.com'), search:true}, completionRow('baidu.com/')];
   box.refreshCompletion();
   assert.equal(box.completion, 'aidu.com/');
   assert.equal(box.completionSelecting, true);
-  box.inputChanged('ba', undefined, changeOptions('baidu.com/', 1, 10, 2, 2));
+  box.inputChanged('ba', undefined, changeOptions('baidu.com/', 1, 10, 1, 2));
   assert.equal(box.query, 'ba');
   assert.equal(box.completion, '');
   assert.equal(box.armedForQuery, 'ba');
   box.query = '';
   box.completion = '';
   box.armedForQuery = '';
-  box.inputChanged('ba', undefined, changeOptions('', 0, 0, 2, 2));
+  box.inputChanged('ba', undefined, changeOptions('', 0, 0, 0, 2));
   assert.equal(box.query, 'ba');
   assert.equal(box.armedForQuery, '');
   box.suggestions = [completionRow('baidu.com/')];
@@ -300,20 +316,20 @@ test('inline completion requires one appended character at the end', () => {
   box.query = 'ba';
   box.completion = '';
   box.armedForQuery = '';
-  box.inputChanged('b', undefined, changeOptions('ba', 2, 2, 1, 1));
+  box.inputChanged('b', undefined, changeOptions('ba', 1, 2, 1, 1));
   assert.equal(box.query, 'b');
   assert.equal(box.armedForQuery, '');
   box.query = 'bai';
   box.completion = '';
   box.armedForQuery = '';
-  box.inputChanged('bXai', undefined, changeOptions('bai', 1, 1, 2, 2));
+  box.inputChanged('bXai', undefined, changeOptions('bai', 1, 1, 1, 2));
   assert.equal(box.query, 'bXai');
   assert.equal(box.armedForQuery, '');
   box.query = '';
   box.completion = '';
   box.armedForQuery = '';
   box.pastePending = true;
-  box.inputChanged('b', undefined, changeOptions('', 0, 0, 1, 1));
+  box.inputChanged('b', undefined, changeOptions('', 0, 0, 0, 1));
   assert.equal(box.query, 'b');
   assert.equal(box.armedForQuery, '');
   box.pastePending = false;
@@ -321,7 +337,7 @@ test('inline completion requires one appended character at the end', () => {
   box.completion = '';
   box.armedForQuery = '';
   const whole = box.query;
-  box.inputChanged('b', undefined, changeOptions(whole, 0, whole.length, 1, 1));
+  box.inputChanged('b', undefined, changeOptions(whole, 0, whole.length, 0, 1));
   assert.equal(box.query, 'b');
   assert.equal(box.armedForQuery, 'b');
 });
@@ -332,14 +348,14 @@ test('IME preview text suppresses completion until a single-character commit', (
   box.query = '';
   box.completion = '';
   box.armedForQuery = '';
-  box.inputChanged('n', {offset: 0, value: 'n'}, changeOptions('', 0, 0, 1, 1));
+  box.inputChanged('n', {offset: 0, value: 'n'}, changeOptions('', 0, 0, 0, 1));
   assert.equal(box.composing, true);
   assert.equal(box.completion, '');
   assert.equal(box.armedForQuery, '');
-  box.inputChanged('ni', {offset: 0, value: 'ni'}, changeOptions('n', 1, 1, 2, 2));
+  box.inputChanged('ni', {offset: 0, value: 'ni'}, changeOptions('n', 1, 1, 1, 2));
   assert.equal(box.composing, true);
   assert.equal(box.armedForQuery, '');
-  box.inputChanged('你', undefined, changeOptions('ni', 2, 2, 1, 1));
+  box.inputChanged('你', undefined, changeOptions('ni', 0, 2, 0, 1));
   assert.equal(box.composing, false);
   assert.equal(box.query, '你');
   assert.equal(box.armedForQuery, '你');
@@ -349,8 +365,8 @@ test('IME preview text suppresses completion until a single-character commit', (
   box.query = '';
   box.completion = '';
   box.armedForQuery = '';
-  box.inputChanged('ni', {offset: 0, value: 'ni'}, changeOptions('', 0, 0, 2, 2));
-  box.inputChanged('你好', undefined, changeOptions('ni', 2, 2, 2, 2));
+  box.inputChanged('ni', {offset: 0, value: 'ni'}, changeOptions('', 0, 0, 0, 2));
+  box.inputChanged('你好', undefined, changeOptions('ni', 0, 2, 0, 2));
   assert.equal(box.composing, false);
   assert.equal(box.query, '你好');
   assert.equal(box.armedForQuery, '');
