@@ -13,7 +13,7 @@ export struct PhoneNativeSelection {
   search: (text: string) => void = () => {};
   expanded: boolean = false;
   copyWithText: boolean = false;
-  expand: () => void = () => {};
+  expand?: () => void;
   onReset?: () => void;
   private resetTimer: number = -1;
   private controller: TextController = new TextController();
@@ -44,29 +44,70 @@ export struct PhoneNativeSelection {
     return this.custom(op);
   }
 
+  private operationOf(id: TextMenuItemId): string {
+    if (id.equals(TextMenuItemId.COPY)) { return 'copy'; }
+    if (id.equals(TextMenuItemId.CUT)) { return 'cut'; }
+    if (id.equals(TextMenuItemId.PASTE)) { return 'paste'; }
+    if (id.equals(TextMenuItemId.SELECT_ALL)) { return 'all'; }
+    return '';
+  }
+
+  // Follow the system Text menu's own order: standard editing commands first
+  // (copy, paste, cut, select all), then Chromium-only commands, then the
+  // system services in the order ArkUI supplied them. Return one flat list so
+  // ArkUI fits the toolbar and folds the overflow into its own "more" menu.
   private nativeItems(system: TextMenuItem[]): TextMenuItem[] {
+    const supplied = this.suppliedItems();
     const result: TextMenuItem[] = [];
-    const add = (id: TextMenuItemId, label: string): void => {
-      result.push(system.find(item => item.id.equals(id)) || {id, content: label});
-    };
-    if (this.expanded) {
-      if (this.suppliedItems().some(a => a.operation === 'copy')) { add(TextMenuItemId.COPY, '复制'); }
-      add(TextMenuItemId.SHARE, '分享');
-      add(TextMenuItemId.SEARCH, '搜索');
-    } else {
-      for (const action of this.suppliedItems()) { add(this.itemId(action.operation || 'select'), action.label); }
-      if (this.model.hasLoginForm) {
-        add(this.custom('vault'), '自动填充');
+    if (this.expand) {
+      // PhonePdf still uses its explicit two-step (more) menu.
+      const add = (id: TextMenuItemId, label: string): void => {
+        result.push(system.find(item => item.id.equals(id)) || {id, content: label});
+      };
+      if (this.expanded) {
+        if (supplied.some(a => a.operation === 'copy')) { add(TextMenuItemId.COPY, '复制'); }
+        add(TextMenuItemId.SHARE, '分享');
+        add(TextMenuItemId.SEARCH, '搜索');
+      } else {
+        for (const action of supplied) { add(this.itemId(action.operation || 'select'), action.label); }
+        if (this.model.hasLoginForm) {
+          add(this.custom('vault'), '自动填充');
+        }
       }
+      if (this.model.selectedText) {
+        for (const item of system) {
+          if ([TextMenuItemId.COPY, TextMenuItemId.CUT, TextMenuItemId.PASTE, TextMenuItemId.SELECT_ALL,
+               TextMenuItemId.SHARE, TextMenuItemId.SEARCH].some(id => id.equals(item.id))) { continue; }
+          const showOnFirstRow = item.id.equals(TextMenuItemId.TRANSLATE);
+          if (this.expanded ? !showOnFirstRow : showOnFirstRow) { result.push(item); }
+        }
+        if (!this.expanded) { add(this.custom('more'), '更多'); }
+      }
+      return result;
+    }
+    const itemFor = (op: string, label: string): TextMenuItem => {
+      const id = this.itemId(op);
+      return system.find(item => item.id.equals(id)) || {id, content: label};
+    };
+    const actionFor = (op: string): PhoneMenuAction | undefined =>
+      supplied.find(action => (action.operation || 'select') === op);
+    for (const op of ['copy', 'paste', 'cut', 'all']) {
+      const action = actionFor(op);
+      if (action) { result.push(itemFor(op, action.label)); }
+    }
+    for (const action of supplied) {
+      const op = action.operation || 'select';
+      if (op === 'copy' || op === 'paste' || op === 'cut' || op === 'all') { continue; }
+      result.push(itemFor(op, action.label));
+    }
+    if (this.model.hasLoginForm) {
+      result.push({id: this.custom('vault'), content: '自动填充'});
     }
     if (this.model.selectedText) {
       for (const item of system) {
-        if ([TextMenuItemId.COPY, TextMenuItemId.CUT, TextMenuItemId.PASTE, TextMenuItemId.SELECT_ALL,
-             TextMenuItemId.SHARE, TextMenuItemId.SEARCH].some(id => id.equals(item.id))) { continue; }
-        const showOnFirstRow = item.id.equals(TextMenuItemId.TRANSLATE);
-        if (this.expanded ? !showOnFirstRow : showOnFirstRow) { result.push(item); }
+        if (this.operationOf(item.id)) { continue; }
+        result.push(item);
       }
-      if (!this.expanded) { add(this.custom('more'), '更多'); }
     }
     return result;
   }
@@ -89,7 +130,7 @@ export struct PhoneNativeSelection {
           onMenuItemClick: (item: TextMenuItem, range: TextRange) => {
             clearTimeout(this.resetTimer);
             if (item.id.equals(this.custom('vault'))) { this.answer('vault'); return true; }
-            if (item.id.equals(this.custom('more'))) { this.expand(); return true; }
+            if (item.id.equals(this.custom('more'))) { if (this.expand) { this.expand(); } return true; }
             if (item.id.equals(TextMenuItemId.SHARE) || item.id.equals(TextMenuItemId.SEARCH)) {
               const selection = this.model.selectedText || '';
               const text = range.start !== undefined && range.end !== undefined && range.start >= 0 && range.end > range.start ?

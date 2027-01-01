@@ -12527,7 +12527,7 @@ struct PhoneBrowser {
       }
       if (this.privateMode && this.privateMore && this.activePrivate === this.privateMore.tab &&
           !this.menuOpen && !this.library && !this.editing && !this.tabSheet) {
-        PhoneNativeSelection({ model: this.privateMore, expanded: !this.privatePasswordMenu, copyWithText: true,
+        PhoneNativeSelection({ model: this.privateMore, copyWithText: true,
           answer: (key: string) => this.answerPrivateMenu(key),
           share: (text: string) => { this.clearPrivateSelection(); this.shareSelection(text); },
           search: (text: string) => this.searchPrivateSelection(this.activePrivate, text) })
@@ -12536,19 +12536,16 @@ struct PhoneBrowser {
       }
       if (this.selectionMenu && !this.menuOpen && !this.library && !this.editing && !this.tabSheet) {
         if (deviceInfo.sdkApiVersion >= 23 && this.surfaceBounds) {
-          ForEach([this.selectionMenu.id * 2 + (this.selectionExpanded ? 1 : 0)], (key: number) => {
-            PhoneNativeSelection({ model: this.selectionMenu!, expanded: key % 2 === 1,
-              expand: () => { this.selectionExpanded = true; },
+          ForEach([this.selectionMenu.id], (key: number) => {
+            PhoneNativeSelection({ model: this.selectionMenu!,
               onReset: () => {
-                const id = Math.floor(key / 2);
-                if (this.selectionMenu?.id === id && this.touchedSelectionId !== id &&
-                  this.selectionExpanded === (key % 2 === 1)) {
-                  this.finishSiteDialog(id, 'clearSelection');
+                if (this.selectionMenu?.id === key && this.touchedSelectionId !== key) {
+                  this.finishSiteDialog(key, 'clearSelection');
                 }
               },
-              answer: (choice: string) => this.finishSiteDialog(Math.floor(key / 2), choice),
-              share: (text: string) => this.runSelectionAction(Math.floor(key / 2), 'share', text),
-              search: (text: string) => this.runSelectionAction(Math.floor(key / 2), 'search', text) })
+              answer: (choice: string) => this.finishSiteDialog(key, choice),
+              share: (text: string) => this.runSelectionAction(key, 'share', text),
+              search: (text: string) => this.runSelectionAction(key, 'search', text) })
               .width(Math.max(8, this.getUIContext().px2vp(this.surfaceBounds!.width) * (this.selectionMenu!.anchorWidth || 0) / 100))
               .position({ x: Math.max(0, (this.selectionMenu!.anchorX || 0) - (this.selectionMenu!.anchorWidth || 0) / 2) + '%',
                 y: this.selectionPlacement(this.selectionMenu).center - selectionAnchorHeight / 2 })
