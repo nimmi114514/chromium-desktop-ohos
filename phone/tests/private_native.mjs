@@ -5,7 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 
 const source = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
-const functions = ['chromiumPrivate', 'newPrivatePage', 'createPrivateWindow', 'startIncognitoBrowser',
+const functions = ['armPrivateStartupTimer', 'chromiumPrivate', 'newPrivatePage', 'createPrivateWindow', 'startIncognitoBrowser',
   'privateCommand', 'sendPrivate', 'flushPrivateStart', 'receivePrivateState', 'endPrivateSession', 'dropPrivateWindow',
   'privateTabList', 'presentPrivate', 'closePrivatePage'].map(name => {
   const at = source.indexOf('  private ' + name + '(');
@@ -103,4 +103,41 @@ test('private dialog rejects inactive, background, save and lock requests on the
     assert.deepEqual(sent.at(-1), [id+'/otr:siteDialogReply', JSON.stringify({id:55,decision:'dismiss'})]);
   }
   assert.deepEqual(regular, []);
+});
+
+test('locking and backgrounding cancel focus instead of focusing a hidden regular surface', t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const surface = readFileSync(new URL('../ets/PhonePrivateSurface.ets', import.meta.url), 'utf8');
+  const start = surface.indexOf('  private updateFocus(');
+  assert.ok(start > 0);
+  const method = surface.slice(start, surface.indexOf('\n  }', start) + 4);
+  const panel = new Function('return ' + stripTypeScriptTypes('new class {\n' + method + '\n}'))();
+  const calls = [];
+  Object.assign(panel, {attached:true, useNodes:true, regularWindow:'normal', windowId:'otr',
+    getUIContext:() => ({getFocusController:() => ({requestFocus(id) {
+      calls.push(id);
+      if (id === 'otr') throw Object.assign(new Error('invisible'), {code:150003});
+    }})})});
+  const target = source.match(/focusTarget: ([^,]+),\s*onReady:/);
+  assert.ok(target);
+  const choose = new Function('return ' + target[1]);
+  const page = {privateMode:true,pageVisible:true,privateSuspended:false,lockCoversTabs:() => page.locked};
+  const update = () => {
+    panel.focusTarget = choose.call(page);
+    panel.updateFocus();
+  };
+  update();
+  for (const key of ['privateSuspended','locked','pageVisible']) {
+    page[key] = !page[key];
+    update();
+    t.mock.timers.tick(1);
+    assert.deepEqual(calls,[]);
+    page[key] = !page[key];
+    update();
+  }
+  t.mock.timers.tick(1);
+  page.privateMode = false;
+  update();
+  t.mock.timers.tick(1);
+  assert.deepEqual(calls,['otr','normal']);
 });

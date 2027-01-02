@@ -2453,6 +2453,7 @@ struct PhoneBrowser {
   private privacyReleaseTimer: number = -1;
   private privacyRequest: number = 0;
   private privacyTimer: number = -1;
+  @State private privateSuspended: boolean = false;
   @State private privacyProtected: boolean = false;
   @State private privacyFailed: boolean = false;
   @State @Watch('controlsLockChanged') private keyboardHeight: number = 0;
@@ -3278,10 +3279,25 @@ struct PhoneBrowser {
     }
   }
 
+  private pausePrivateStartup(): void {
+    this.privateSuspended = true;
+    clearTimeout(this.privateStartupTimer);
+  }
+
+  private resumePrivateStartup(): void {
+    if (!this.privateSuspended) { return; }
+    this.privateSuspended = false;
+    this.armPrivateStartupTimer();
+  }
+
   private onPaintStage = (event: window.WindowStageEventType): void => {
     if (event === window.WindowStageEventType.PAUSED) {
+      // Recents still shows the live window. Leave privacy presentation to
+      // the system and lock the session only on actual page hide.
+      this.pausePrivateStartup();
       this.pauseStartupPaint();
     } else if (event === window.WindowStageEventType.RESUMED && this.pageVisible) {
+      this.resumePrivateStartup();
       this.resumeStartupPaint();
     }
   };
@@ -3333,6 +3349,7 @@ struct PhoneBrowser {
 
   onPageShow(): void {
     this.pageVisible = true;
+    this.resumePrivateStartup();
     this.updateWindowPrivacy(true);
     if (this.privateMode && this.privateWidget && !this.privateLocked) {
       this.sendPrivate('phoneSurface', 'show');
@@ -3391,7 +3408,8 @@ struct PhoneBrowser {
     this.stripMenuId = -1;
     this.authEpoch++;
     this.authenticating = false;
-    if (this.privateLock && this.privateIds.length) {
+    this.pausePrivateStartup();
+    if (this.privateLock && (this.privateIds.length || this.privateWidget) && !this.privateLocked) {
       this.privateLocked = true;
       if (this.privateMode || this.hubPrivate) {
         this.menuOpen = false;
@@ -5760,8 +5778,18 @@ struct PhoneBrowser {
     this.forward = false;
     this.loading = false;
     this.loadProgress = -1;
+    this.armPrivateStartupTimer();
+  }
+
+  // A suspended ability can resume with both an expired timer and the
+  // first native tab update queued. Only count uninterrupted foreground time.
+  private armPrivateStartupTimer(): void {
+    clearTimeout(this.privateStartupTimer);
+    const id = this.privateWidget;
+    if (!id || this.privateState || this.privateClosing || !this.pageVisible || this.privateSuspended) { return; }
     this.privateStartupTimer = setTimeout(() => {
-      if (this.privateWidget !== id || this.privateState) { return; }
+      if (!this.pageVisible || this.privateSuspended || this.privateClosing ||
+          this.privateWidget !== id || this.privateState) { return; }
       this.sendPrivate('closePrivate');
       this.dropPrivateWindow(true);
     }, 15000);
@@ -7808,14 +7836,14 @@ struct PhoneBrowser {
     try {
       const rect = (this.groupId ? this.groupTabsScroller : this.hubScroller).getItemRect(gridIndex);
       width = rect.width;
-      if (!this.groupId && rect.height > 0) {
+      if (rect.height > 0) {
         const ui = this.getUIContext();
-        const grid = ui.getComponentUtils().getRectangleById('phoneTabGrid');
+        const grid = ui.getComponentUtils().getRectangleById(this.groupId ? 'phoneGroupGrid' : 'phoneTabGrid');
         const x = event?.x ?? this.tileStartX;
         const y = event?.y ?? this.tileStartY;
         offsetX = ui.px2vp(grid.windowOffset.x) + rect.x + width / 2 - x;
         offsetY = ui.px2vp(grid.windowOffset.y) + rect.y + rect.height / 2 - y;
-        this.dragScroll = this.hubScroller.currentOffset()?.yOffset ?? 0;
+        this.dragScroll = (this.groupId ? this.groupTabsScroller : this.hubScroller).currentOffset()?.yOffset ?? 0;
         this.dragColumns = tabColumns(this.largeScreen, this.windowWidth).split(' ').length;
         this.dragFrame = { x, y, width, height: rect.height };
         this.dragSnapshot = tiles;
@@ -7851,8 +7879,9 @@ struct PhoneBrowser {
     const i = this.dragSnapshot.findIndex((item: PhoneTab) => item.id === tab.id);
     const slot = i > from && i <= to ? i - 1 : i < from && i >= to ? i + 1 : i;
     const columns = tabColumns(this.largeScreen, this.windowWidth).split(' ').length;
-    return { x: (slot % columns - i % columns) * (frame.width + 16),
-      y: (Math.floor(slot / columns) - Math.floor(i / columns)) * (frame.height + 16) };
+    const gap = this.groupId ? 12 : 16;
+    return { x: (slot % columns - i % columns) * (frame.width + gap),
+      y: (Math.floor(slot / columns) - Math.floor(i / columns)) * (frame.height + gap) };
   }
 
   // ItemTouchHelper2.moveIfNecessary / chooseDropTarget and
@@ -7870,12 +7899,13 @@ struct PhoneBrowser {
       if (columns !== this.dragColumns) { this.cancelTileTouch(); return; }
       // Express every rectangle relative to the original grid slot. Account
       // for auto-scroll even if the source GridItem has scrolled off screen.
-      const stepX = frame.width + 16;
-      const stepY = frame.height + 16;
+      const gap = this.groupId ? 12 : 16;
+      const stepX = frame.width + gap;
+      const stepY = frame.height + gap;
       const col = from % columns;
       const row = Math.floor(from / columns);
       const x = e.x - frame.x;
-      const y = e.y - frame.y + (this.hubScroller.currentOffset()?.yOffset ?? 0) - this.dragScroll;
+      const y = e.y - frame.y + ((this.groupId ? this.groupTabsScroller : this.hubScroller).currentOffset()?.yOffset ?? 0) - this.dragScroll;
       const slotX = (current % columns - col) * stepX;
       const slotY = (Math.floor(current / columns) - row) * stepY;
       const dx = x - slotX;
@@ -7905,7 +7935,8 @@ struct PhoneBrowser {
           if (canMove) {
             const across = dx > 0 && tx > slotX ? x - tx : dx < 0 && tx < slotX ? tx - x : 0;
             const down = dy > 0 && ty > slotY ? y - ty : dy < 0 && ty < slotY ? ty - y : 0;
-            const score = Math.max(across, down);
+            const score = this.groupId ? Math.min(overlapX / frame.width, overlapY / frame.height) - 0.5 :
+              Math.max(across, down);
             const distance = (x - tx) * (x - tx) + (y - ty) * (y - ty);
             if (score > 0 && (score > best || (score === best && distance <= nearest))) {
               best = score;
@@ -7964,6 +7995,16 @@ struct PhoneBrowser {
       return;
     }
     if (!!from.pinned !== !!target.pinned) { return; }
+    // Keep the vacancy filled while Chromium acknowledges the move. Do
+    // not mutate the native snapshot or the ArkWeb session's privateIds.
+    if (this.groupId && (!this.hubPrivate || this.privateWidget)) {
+      const ordered = this.hubTabs().slice();
+      const source = ordered.findIndex((tab: PhoneTab) => tab.id === from.id);
+      const dest = ordered.findIndex((tab: PhoneTab) => tab.id === target.id);
+      ordered.splice(dest, 0, ...ordered.splice(source, 1));
+      if (this.hubPrivate) { this.privateNativeTabs = ordered; }
+      else { this.regularTabs = ordered; }
+    }
     this.moveTab(from, target, !!this.groupId, this.hubPrivate, index < insertAt);
   }
 
@@ -8215,7 +8256,7 @@ struct PhoneBrowser {
       this.hubCommand({command:'ungroup', ids:[tab.id]});
       return;
     }
-    this.dropTile(index, at, ok);
+    this.dropTile(index, at, ok, event);
   }
 
   @Builder
@@ -8262,18 +8303,23 @@ struct PhoneBrowser {
           }
           PhoneEdgeStretch({ scroller: this.groupTabsScroller, blocked: () => this.draggedTileId >= 0 }) {
             Grid(this.groupTabsScroller) {
-              ForEach(this.hubTabs().filter((tab: PhoneTab) => tab.group === this.groupId), (tab: PhoneTab) => {
-                GridItem() { this.card(tab, this.hubPrivate, false) }
+              ForEach(this.dragTiles(), (tab: PhoneTab) => {
+                GridItem() {
+                  Stack() { this.card(tab, this.hubPrivate, false) }
+                    .translate(this.tileShift(tab))
+                    .opacity(this.heldTileId === tab.id && this.reorderTileIndex !== this.dragOrigin ? 0 : 1)
+                }
                   .onTouch((e: TouchEvent) => this.tileTouch(tab, e))
                   .scale({x:this.heldTileId === tab.id ? 0.8 : 1, y:this.heldTileId === tab.id ? 0.8 : 1})
               }, (tab: PhoneTab) => tab.id + ':' + !!tab.pinned + ':' + tab.title + ':' + tab.url)
             }.id('phoneGroupGrid').edgeEffect(EdgeEffect.None).columnsTemplate(tabColumns(this.largeScreen, this.windowWidth))
             .rowsGap(12).columnsGap(12).width('100%').layoutWeight(1).padding(12)
-            .editMode(!this.tabQuery && !this.choosingTabs && !this.selectingMembers).supportAnimation(true)
-            .onItemDragStart((_e: ItemDragInfo, index: number) => this.startTileDrag(index))
+            .editMode(!this.tabQuery && !this.choosingTabs && !this.selectingMembers).supportAnimation(false)
+            .onItemDragStart((e: ItemDragInfo, index: number) => this.startTileDrag(index, e))
             .onItemDragMove((e: ItemDragInfo) => {
-              this.trackTileMovement(e.x, e.y);
               this.removingMember = this.memberDropTarget(e);
+              if (this.removingMember) { this.trackTileMovement(e.x, e.y); }
+              else { this.hoverTile(e); }
             })
             .onItemDragLeave(() => { this.removingMember = false; })
             .onItemDrop((e: ItemDragInfo, index: number, at: number, ok: boolean) => this.dropMember(e, index, at, ok))
@@ -11681,7 +11727,8 @@ struct PhoneBrowser {
     .visibility(this.privateMode ? Visibility.Hidden : Visibility.Visible)
     if (this.privateWidget) {
       PhonePrivateSurface({ widget: this.privateWidget, useNodes: this.useNodes,
-        active: this.privateMode && this.pageVisible && !this.privateLocked,
+        focusTarget: !this.pageVisible || this.privateSuspended || this.lockCoversTabs() ? '' :
+          (this.privateMode ? 'private' : 'regular'),
         onReady: (id: number) => this.startIncognitoBrowser(id) })
         .width('100%').height('100%')
         .visibility(this.privateMode && !this.privateLocked ? Visibility.Visible : Visibility.Hidden)
@@ -12163,7 +12210,7 @@ struct PhoneBrowser {
   }
 
   private lockCoversTabs(): boolean {
-    return this.privateLocked && this.privateIds.length > 0 && (this.tabSheet ? this.hubPrivate : this.privateMode);
+    return this.privateLocked && (this.privateIds.length > 0 || !!this.privateWidget) && (this.tabSheet ? this.hubPrivate : this.privateMode);
   }
 
   private authenticatePrivate(enable?: boolean): void {

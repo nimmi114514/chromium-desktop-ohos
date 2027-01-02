@@ -39,7 +39,7 @@ function hub(tabs = [{id: 1}, {id: 2}, {id: 3}], columns = 2) {
       animateTo: (options, run) => run(),
       px2vp: px => px / 3,
       getComponentUtils: () => ({getRectangleById(id) {
-        assert.equal(id, 'phoneTabGrid');
+        assert.equal(id, page.groupId ? 'phoneGroupGrid' : 'phoneTabGrid');
         return {windowOffset:{x:60,y:390}};
       }})
     }),
@@ -133,7 +133,7 @@ test('the overview keeps slots fixed while dragging, the group editor can still 
   const grid = browser.slice(browser.indexOf("}.id('phoneTabGrid')"));
   assert.match(grid.slice(0,grid.indexOf('.onItemDragStart')), /\.supportAnimation\(false\)/);
   const members = browser.slice(browser.indexOf('Grid(this.groupTabsScroller)'));
-  assert.match(members.slice(0,members.indexOf('.onItemDragStart')), /\.supportAnimation\(true\)/);
+  assert.match(members.slice(0,members.indexOf('.onItemDragStart')), /\.supportAnimation\(false\)/);
 });
 
 test('corner grips and a diagonal approach still settle on the group under the overlay', () => {
@@ -354,5 +354,22 @@ test('drag measures the real grid slot and merges by tab index below the archive
     page.hoverTile(point(176));
     page.dropTile(1 - header, 2 - header, true, point(176));
     assert.deepEqual(events, [['merge',1,2]]);
+  }
+});
+
+test('group vacancy survives drop until native tabs arrive without changing the snapshot', () => {
+  for (const incognito of [false, true]) {
+    const {page, events, start, point, tabs} = hub([1,2,3].map(id => ({id,group:'g'})));
+    Object.assign(page, {groupId:'g',hubPrivate:incognito,privateWidget:incognito ? 7 : 0});
+    start();
+    page.hoverTile(point(172));
+    assert.deepEqual({...page.tileShift(tabs[1])}, {x:-172,y:0});
+    page.groupTabsScroller.scroll = 60;
+    page.hoverTile(point(0,152));
+    assert.deepEqual({...page.tileShift(tabs[2])}, {x:172,y:-212});
+    page.dropTile(0,1,true,point(0,152));
+    assert.deepEqual(events,[['move',1,3]]);
+    assert.deepEqual((incognito ? page.privateNativeTabs : page.regularTabs).map(t => t.id),[2,3,1]);
+    assert.deepEqual(tabs.map(t => t.id),[1,2,3]);
   }
 });

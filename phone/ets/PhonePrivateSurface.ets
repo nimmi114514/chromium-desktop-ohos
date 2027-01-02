@@ -16,7 +16,7 @@ export struct PhonePrivateSurface {
   widget: number = 0;
   useNodes: boolean = false;
   onReady: (widget: number) => void = () => {};
-  @Prop @Watch('updateFocus') active: boolean = false;
+  @Prop @Watch('updateFocus') focusTarget: string = '';
   @LocalStorageLink('xcomponentId') regularWindow: string = '';
   @State private content: NodeContent = new NodeContent();
   private nodes = Inject.get(NodeHandleManager);
@@ -50,10 +50,19 @@ export struct PhonePrivateSurface {
   private updateFocus(): void {
     // Wait for the panel visibility change before asking ArkUI for focus.
     clearTimeout(this.focusTimer);
+    // Hiding or locking the private page does not reveal the regular one.
+    // In recents neither surface is eligible for focus.
+    if (!this.focusTarget) { return; }
     this.focusTimer = setTimeout(() => {
-      if (!this.attached) { return; }
+      if (!this.attached || !this.focusTarget) { return; }
       const regular = this.useNodes ? this.regularWindow : 'xcomponent';
-      this.getUIContext().getFocusController().requestFocus(this.active ? this.windowId : regular);
+      const target = this.focusTarget === 'private' ? this.windowId : regular;
+      if (!target) { return; }
+      try {
+        this.getUIContext().getFocusController().requestFocus(target);
+      } catch (_) {
+        // ArkUI can invalidate a focus target before the next lifecycle event.
+      }
     }, 0);
   }
 

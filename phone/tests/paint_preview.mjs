@@ -5,7 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 
 const source = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
-const methods = ['pauseStartupPaint', 'hideStartupPaint', 'resumeStartupPaint', 'makePaintTile', 'layoutPaint', 'paintTileFailed', 'updatePaintTiles', 'attachStartupPaint', 'receivePaint', 'paintDecoded', 'paintPoint', 'finishPaint', 'showWebProgress', 'clearPaint',
+const methods = ['armPrivateStartupTimer', 'pausePrivateStartup', 'resumePrivateStartup', 'pauseStartupPaint', 'hideStartupPaint', 'resumeStartupPaint', 'makePaintTile', 'layoutPaint', 'paintTileFailed', 'updatePaintTiles', 'attachStartupPaint', 'receivePaint', 'paintDecoded', 'paintPoint', 'finishPaint', 'showWebProgress', 'clearPaint',
   'updateRestorePreview', 'updateNavigation'].map(name => {
   const start = source.indexOf('  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
@@ -559,4 +559,54 @@ test('an active system warning suppresses new work but preserves the interrupted
   page.paintDecoded(page.paint);
   page.hideStartupPaint();
   assert.equal(sent.at(-1), 'paintCapture');
+});
+
+test('recents pauses private startup without locking the live window', t => {
+  const {page,sent} = stagePage(t);
+  Object.assign(page, {privateMode:true, privateLock:true, privateIds:[], privateWidget:42,
+    clearPrivateSelection() {}, getUIContext:() => ({getFocusController:() => ({clearFocus() {}})}),
+    sendPrivate:action => sent.push(action), dropPrivateWindow:() => sent.push('drop')});
+  page.armPrivateStartupTimer();
+  t.mock.timers.tick(14990);
+  page.onPaintStage(3);
+  assert.ok(!page.privateLocked);
+  page.onPaintStage(6);
+  assert.equal(page.privateSuspended,true);
+  assert.ok(!page.privateLocked);
+  t.mock.timers.tick(30000);
+  page.onPaintStage(5);
+  assert.equal(page.privateSuspended,false);
+  assert.ok(!page.privateLocked);
+  t.mock.timers.tick(14999);
+  assert.deepEqual(sent,[]);
+  page.privateState = {tabs:[{id:1}]};
+  t.mock.timers.tick(1);
+  assert.deepEqual(sent,[]);
+});
+
+test('private startup timeout remains effective after resuming', t => {
+  const {page,sent} = stagePage(t);
+  Object.assign(page, {privateMode:true,privateLock:false,privateWidget:42,
+    sendPrivate:action => sent.push(action), dropPrivateWindow:() => sent.push('drop')});
+  page.onPaintStage(6);
+  assert.equal(page.privateSuspended,true);
+  assert.ok(!page.privateLocked);
+  page.onPaintStage(5);
+  t.mock.timers.tick(15000);
+  assert.deepEqual(sent,['closePrivate','drop']);
+});
+
+test('recents leaves the protected window live without taking over navigation', t => {
+  const {page,sent} = stagePage(t);
+  Object.assign(page,{privateMode:true,privateLock:false,privacyProtected:true,
+    needsWindowPrivacy:() => true,
+    backgroundPhoneWindow() { assert.fail('must not interrupt the system gesture'); }});
+  page.onPaintStage(6);
+  page.onPaintStage(6);
+  t.mock.timers.tick(5000);
+  assert.equal(page.privateSuspended,true);
+  assert.equal(page.pageVisible,true);
+  assert.deepEqual(sent,[]);
+  page.onPaintStage(5);
+  assert.equal(page.privateSuspended,false);
 });
