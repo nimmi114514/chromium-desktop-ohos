@@ -44,7 +44,7 @@ python3 phone/build.py --without-native-passkeys
 
 不传 `--build-profile` 时，脚本只导出 `Chromium_phone_unsigned.hap`，并移除同一产物目录下旧的 `Chromium_phone_signed.hap`。本地签名配置会保留。
 
-HAP 仓库在 `dev` 分支时，[多进程实验](../experiments/phone_fork/README.md)的 `--experimental-phone-fork`、`--phone-fork-probe` 和[系统探针](../experiments/child_process/README.md)的 `--child-process-probe` 会给生成工程的 `versionName` 加上 `_dev`，例如 `1.1.4_dev`。包名和 `versionCode` 仍取自 `phone/app.json5`。同分支的默认包和兼容包保留原版本名。实验包与正式包共用应用数据，来回覆盖时沿用同一套手机签名。
+HAP 仓库在 `dev` 分支时，[多进程实验](../experiments/phone_fork/README.md)的 `--experimental-phone-fork`、`--phone-fork-probe` 和[系统探针](../experiments/child_process/README.md)的 `--child-process-probe` 会给生成工程的 `versionName` 加上 `_dev`，例如 `1.1.5_dev`。包名和 `versionCode` 仍取自 `phone/app.json5`。同分支的默认包和兼容包保留原版本名。实验包与正式包共用应用数据，来回覆盖时沿用同一套手机签名。
 
 ## 签名与安装
 
