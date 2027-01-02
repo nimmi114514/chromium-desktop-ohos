@@ -105,8 +105,9 @@ def stage_shared_sources(project):
             archive.extractall(project, filter='data')
         if process.wait():
             raise RuntimeError('Cannot stage shared sources for the phone build')
-    # Keep launch retries, command IDs and the status bar bridge shared.
-    for path in ('adapter/DisplayAdapter.ets', 'utils/CmdArgsHelper.ets',
+    # Share the current display, wake lock and startup bridges with the desktop shell.
+    for path in ('adapter/DisplayAdapter.ets', 'adapter/RunningLockAdapter.ets',
+                 'utils/CmdArgsHelper.ets',
                  'utils/BrowserStartupRequest.ts', 'utils/FileOpen.ets',
                  'common/Constants.ets', 'components/StatusBarBackToTop.ets'):
         source = Path('web_engine/src/main/ets') / path
