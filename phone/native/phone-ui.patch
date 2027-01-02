@@ -19611,3 +19611,220 @@
 
    // An entry replacement must happen if the current browsing context should
    // maintain a trivial session history.
+--- a/ui/ozone/platform/ohos/host/ohos_event_source.cc
++++ b/ui/ozone/platform/ohos/host/ohos_event_source.cc
+@@ -218,7 +218,7 @@
+                        : (pointer_flags_ & ~changed_button);
+   UpdateKeyFlags(key_flags);
+   EventFlags flags = pointer_flags_ | changed_button | key_flags_;
+-  MouseEvent event(type, pointer_location_, original_pointer_location,
++  MouseEvent event(type, pointer_location_, pointer_location_,
+                    EventTimeForNow(), flags, changed_button);
+   LOG(INFO) << "[multiinput] OnMouseEvent event: " << event.ToString()
+             << ", widget_id: " << widget_id
+--- a/ui/ozone/platform/ohos/host/ohos_event_source_node_handle.cc
++++ b/ui/ozone/platform/ohos/host/ohos_event_source_node_handle.cc
+@@ -243,19 +243,16 @@
+     LOG(WARNING) << "[multiinput]mouse move target window nullptr";
+     return;
+   }
+-  // At cursor locked state, the cursor position remains fixed,
+-  // IsWithinDistance can not be used in this case.
+-  if (ohos::adapter::common::SupportsGetRawDeltaFunc()) {
+-    // An offset of 0 is considered as no movement
+-    if (mouse_event_data.raw_delta_x == 0  &&
+-        mouse_event_data.raw_delta_y == 0) {
++  // Absolute pointing devices can report zero raw deltas even when the
++  // window coordinates change. Only pointer lock pins those coordinates.
++  const bool locked = ohos::adapter::Cursor::GetInstance().IsCursorLocked();
++  if (locked && ohos::adapter::common::SupportsGetRawDeltaFunc()) {
++    if (mouse_event_data.raw_delta_x == 0 && mouse_event_data.raw_delta_y == 0) {
+       return;
+     }
+-  } else {
+-    if (pointer_location_.IsWithinDistance(original_location,
+-                                           kMouseMoveLimitDistance)) {
+-      return;
+-    }
++  } else if (pointer_location_.IsWithinDistance(original_location,
++                                                kMouseMoveLimitDistance)) {
++    return;
+   }
+   if (mouse_event_data.screenX != 0 || mouse_event_data.screenY != 0) {
+     // xcomponent BUG may send error data: screenX and screenY both 0
+@@ -267,7 +264,7 @@
+                    EventTimeForNow(), flags, 0);
+   event.set_display_id(display_id);
+   // Need to set movement data when cursor is locked
+-  if (ohos::adapter::Cursor::GetInstance().IsCursorLocked()) {
++  if (locked) {
+     gfx::Vector2dF raw_delta(mouse_event_data.raw_delta_x,
+                              mouse_event_data.raw_delta_y);
+     ui::MouseEvent::DispatcherApi(&event).set_movement(raw_delta);
+@@ -325,7 +322,7 @@
+                        : (pointer_flags_ & ~changed_button);
+   UpdateKeyFlags(key_flags);
+   EventFlags flags = pointer_flags_ | changed_button | key_flags_;
+-  MouseEvent event(type, pointer_location_, original_pointer_location,
++  MouseEvent event(type, pointer_location_, pointer_location_,
+                    EventTimeForNow(), flags, changed_button);
+   LOG(INFO) << "[multiinput] NodeHandle OnMouseEvent event: "
+             << event.ToString() << ", widget_id: " << widget_id
+@@ -549,8 +546,69 @@
+       mouse_event_data.screenY - cursor_screen_point_.y();
+ }
+
++void OhosEventSourceNodeHandle::OnWheel(int32_t widget_id,
++                                        gfx::PointF location,
++                                        gfx::Vector2dF axis,
++                                        int32_t display_id,
++                                        bool mouse,
++                                        EventFlags modifiers) {
++  // Match ArkUI AxisEvent::ConvertToOffset. A mouse reports degrees,
++  // whereas shared pointers with no tool type report physical pixels.
++  // Chromium consumes wheel deltas in DIPs.
++  constexpr double kVpPerDegree = 21.0 / 15.0;
++  double scale = kVpPerDegree;
++  if (!mouse) {
++    auto* screen = display::Screen::Get();
++    if (!screen)
++      return;
++    display::Display display;
++    if (!screen->GetDisplayWithDisplayId(display_id, &display))
++      display = screen->GetPrimaryDisplay();
++    scale = 1.0 / display.device_scale_factor();
++  }
++  gfx::Vector2d delta(std::round(-axis.x() * scale),
++                      std::round(-axis.y() * scale));
++  if (delta.IsZero())
++    return;
++  MouseWheelEvent event(delta, location, location, EventTimeForNow(),
++                        pointer_flags_ | modifiers, 0);
++  event.set_display_id(display_id);
++  event.InitializeNative();
++  SetTargetAndDispatchEvent(widget_id, event);
++}
++
+ void NodeHandleMouseEventCallback(const int32_t widget_id,
+                                   const ArkUI_UIInputEvent* mouse_event) {
++  if (OH_ArkUI_UIInputEvent_GetType(mouse_event) == ARKUI_UIINPUTEVENT_TYPE_AXIS) {
++    const auto phase = OH_ArkUI_AxisEvent_GetAxisAction(mouse_event);
++    // BEGIN can repeat the first UPDATE, including its nonzero delta.
++    if (phase != UI_AXIS_EVENT_ACTION_UPDATE)
++      return;
++    const bool mouse = OH_ArkUI_UIInputEvent_GetToolType(mouse_event) ==
++                       UI_INPUT_EVENT_TOOL_TYPE_MOUSE;
++    gfx::Vector2dF axis(OH_ArkUI_AxisEvent_GetHorizontalAxisValue(mouse_event),
++                        OH_ArkUI_AxisEvent_GetVerticalAxisValue(mouse_event));
++    if (axis.IsZero())
++      return;
++    EventFlags modifiers = EF_NONE;
++    OhosEventSourceBase::UpdateKeyFlagsByOhKeyState(modifiers);
++    // Copy values on the ArkUI thread. An axis event may arrive before
++    // any move, so do not reuse a position from a previous window.
++    gfx::PointF location(OH_ArkUI_PointerEvent_GetX(mouse_event),
++                         OH_ArkUI_PointerEvent_GetY(mouse_event));
++    base::TaskRunnerOHOS::GetUIThreadTaskRunner()->PostTask(
++        FROM_HERE, base::BindOnce(
++            [](int32_t id, gfx::PointF point, gfx::Vector2dF axis,
++               int32_t display, bool mouse, EventFlags modifiers) {
++              auto* source = static_cast<OhosEventSourceNodeHandle*>(
++                  PlatformEventSource::GetInstance());
++              if (source)
++                source->OnWheel(id, point, axis, display, mouse, modifiers);
++            },
++            widget_id, location, axis,
++            OH_ArkUI_UIInputEvent_GetTargetDisplayId(mouse_event), mouse, modifiers));
++    return;
++  }
+   auto timestamp = OH_ArkUI_UIInputEvent_GetEventTime(mouse_event);
+   auto action = OH_ArkUI_UIInputEvent_GetAction(mouse_event);
+   if (OhosEventFilter::GetInstance().CheckFilterMouseEvent(widget_id, timestamp,
+@@ -637,6 +695,20 @@
+     return;
+   }
+
++  // Chromium handles focus traversal and caret movement asynchronously.
++  // Do not also let ArkUI navigate away from the focused web surface.
++  switch (key) {
++    case ARKUI_KEYCODE_TAB:
++    case ARKUI_KEYCODE_DPAD_LEFT:
++    case ARKUI_KEYCODE_DPAD_RIGHT:
++    case ARKUI_KEYCODE_DPAD_UP:
++    case ARKUI_KEYCODE_DPAD_DOWN:
++      OH_ArkUI_KeyEvent_SetConsumed(key_event, true);
++      break;
++    default:
++      break;
++  }
++
+   EventFlags key_flags = EF_NONE;
+   OhosEventSourceBase::UpdateKeyFlagsByOhKeyState(key_flags);
+   auto task = base::BindOnce(
+--- a/ui/ozone/platform/ohos/host/ohos_event_source_node_handle.h
++++ b/ui/ozone/platform/ohos/host/ohos_event_source_node_handle.h
+@@ -59,6 +59,8 @@
+                     const NodeHandleMouseEventData& mouse_event_data,
+                     const int32_t display_id,
+                     const EventFlags key_flags);
++  void OnWheel(int32_t widget_id, gfx::PointF location, gfx::Vector2dF axis,
++               int32_t display_id, bool mouse, EventFlags modifiers);
+   void SimulateTouchUp(const gfx::AcceleratedWidget widget_id) override;
+
+   EventType GetTouchAction(const int32_t touch_action);
+--- a/ohos/adapter/xcomponent/renderer/node_handle_xcomponent_impl.cc
++++ b/ohos/adapter/xcomponent/renderer/node_handle_xcomponent_impl.cc
+@@ -321,6 +321,19 @@
+     case NODE_TOUCH_EVENT:
+       OnTouchEvent(event, node_handle);
+       break;
++    case NODE_ON_AXIS: {
++      auto* axis = OH_ArkUI_NodeEvent_GetInputEvent(event);
++      if (!axis || OH_ArkUI_UIInputEvent_GetToolType(axis) ==
++                       UI_INPUT_EVENT_TOOL_TYPE_TOUCHPAD) {
++        break;
++      }
++      // Shared mice may have no pressed button or a missing tool type.
++      // Forward the original axis event without synthesizing a mouse drag.
++      if (auto impl = GetXComponent(GetRenderId(node_handle))) {
++        impl->OnMouseEvent(axis);
++      }
++      break;
++    }
+     case NODE_ON_MOUSE:
+       OnMouseEvent(event, node_handle);
+       break;
+@@ -400,14 +413,9 @@
+   const ArkUI_UIInputEvent* input_event =
+       OH_ArkUI_GestureEvent_GetRawInputEvent(event);
+   int32_t tool_type = OH_ArkUI_UIInputEvent_GetToolType(input_event);
+-  int32_t mouse_button = OH_ArkUI_MouseEvent_GetMouseButton(input_event);
+-  if (tool_type == UI_INPUT_EVENT_TOOL_TYPE_UNKNOWN ||
+-      tool_type == UI_INPUT_EVENT_TOOL_TYPE_FINGER ||
+-      (tool_type == UI_INPUT_EVENT_TOOL_TYPE_MOUSE &&
+-       mouse_button == UI_MOUSE_EVENT_BUTTON_NONE)) {
+-    // skip unknow source tool and touchscreen slide
+-    // The pan event will be triggered when the mouse is moved with a long
+-    // press, when the source tool is mouse and button is none
++  // Mouse wheels use NODE_ON_AXIS, including the first detent. Keep the
++  // touchpad recognizer for its accumulated displacement and fling velocity.
++  if (tool_type != UI_INPUT_EVENT_TOOL_TYPE_TOUCHPAD) {
+     return;
+   }
+
+@@ -492,6 +500,7 @@
+
+   ArkUI_NativeNodeAPI_1* node_api = GetNativeNodeAPI();
+   node_api->registerNodeEvent(node_handle_, NODE_TOUCH_EVENT, 0, nullptr);
++  node_api->registerNodeEvent(node_handle_, NODE_ON_AXIS, 0, nullptr);
+   node_api->registerNodeEvent(node_handle_, NODE_ON_MOUSE, 0, nullptr);
+   node_api->registerNodeEvent(node_handle_, NODE_ON_HOVER, 0, nullptr);
+   node_api->registerNodeEvent(node_handle_, NODE_ON_BLUR, 0, nullptr);
+@@ -515,6 +524,7 @@
+ void NodeHandleXComponentImpl::UnRegisterCallBack() {
+   ArkUI_NativeNodeAPI_1* node_api = GetNativeNodeAPI();
+   node_api->unregisterNodeEvent(node_handle_, NODE_TOUCH_EVENT);
++  node_api->unregisterNodeEvent(node_handle_, NODE_ON_AXIS);
+   node_api->unregisterNodeEvent(node_handle_, NODE_ON_MOUSE);
+   node_api->unregisterNodeEvent(node_handle_, NODE_ON_HOVER);
+   node_api->unregisterNodeEvent(node_handle_, NODE_ON_BLUR);
