@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const browser = readFileSync(new URL('../ets/PhoneBrowser.ets', import.meta.url), 'utf8');
-const methods = ['shownTabs', 'dragTiles', 'tileSceneMatches', 'liftTile', 'cancelTileTouch', 'trackTileMovement',
+const methods = ['hubHeaderCount', 'shownTabs', 'dragTiles', 'tileSceneMatches', 'liftTile', 'cancelTileTouch', 'trackTileMovement',
   'tileTouch', 'startTileDrag', 'dropTile', 'tileShift', 'hoverTile', 'hubThumbnailRatio',
   'groupTileSelected'].map(name => {
   const start = browser.indexOf('  private ' + name + '(');
@@ -312,5 +312,47 @@ test('choose the intersecting card with the greatest crossed edge, then the clos
     page.hoverTile(point(dx,dy));
     assert.equal(page.reorderTileIndex,index);
     assert.equal(page.hoveredTileId,-1);
+  }
+});
+
+test('inactive tabs occupy a full first row inside the scrolling hub', () => {
+  const grid = browser.slice(browser.indexOf('Grid(this.hubScroller)'), browser.indexOf("}.id('phoneTabGrid')"));
+  assert.match(grid, /GridItem\(\) \{ this\.inactiveEntry\(\) \}\s*\.columnStart\(0\)\.columnEnd\(tabColumns[\s\S]*ForEach\(this\.shownTabs/);
+  const outer = browser.slice(browser.indexOf('  tabGrid() {'), browser.indexOf('  hubList() {'));
+  assert.doesNotMatch(outer, /this\.inactiveEntry\(/);
+  const empty = browser.slice(browser.indexOf('  hubList() {'), browser.indexOf('Grid(this.hubScroller)'));
+  assert.match(empty, /this\.inactiveEntry\(\)[\s\S]*phone_hub_empty_title/);
+  assert.match(browser, /hubScroller\.scrollToIndex\(index \+ this\.hubHeaderCount\(\)/);
+  assert.match(browser, /this\.dropTile\(index - header, at - header, ok, e\)/);
+  const {page} = hub();
+  page.inactiveTabs = [];
+  assert.equal(page.hubHeaderCount(), 0);
+  page.inactiveTabs = [{id:10}, {id:11}];
+  assert.equal(page.hubHeaderCount(), 1);
+  for (const key of ['hubPrivate','groupsPane','choosingTabs','tabQuery']) {
+    page[key] = key === 'tabQuery' ? 'abc' : true;
+    assert.equal(page.hubHeaderCount(), 0);
+    page[key] = key === 'tabQuery' ? '' : false;
+  }
+});
+
+test('drag measures the real grid slot and merges by tab index below the archive row', () => {
+  for (const columns of [2,3,4]) {
+    const {page, tabs, point, events} = hub(undefined, columns);
+    page.inactiveTabs = [{id:10}];
+    const header = page.hubHeaderCount();
+    const getRect = page.hubScroller.getItemRect;
+    page.hubScroller.getItemRect = index => {
+      assert.equal(index, 1);
+      return getRect(index - header);
+    };
+    page.tileTouch(tabs[0], {type:'down', touches:[{windowX:116,windowY:238}]});
+    page.startTileDrag(0, point(0), header);
+    assert.equal(page.draggedTileId, -1);
+    page.startTileDrag(1, point(0), header);
+    assert.equal(page.dragOrigin, 0);
+    page.hoverTile(point(176));
+    page.dropTile(1 - header, 2 - header, true, point(176));
+    assert.deepEqual(events, [['merge',1,2]]);
   }
 });
