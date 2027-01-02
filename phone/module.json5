@@ -45,7 +45,7 @@
       "orientation": "auto_rotation_unspecified",
       "exported": true,
       "skills": [
-        { "entities": ["entity.system.home"], "actions": ["action.system.home"] },
+        { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home", "action.system.home"] },
         { "entities": ["entity.system.browsable"], "actions": ["ohos.want.action.viewData"],
           "uris": [{"scheme":"http"}, {"scheme":"https"}] },
         { "actions": ["ohos.want.action.viewData"], "uris": [

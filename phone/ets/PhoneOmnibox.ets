@@ -1,3 +1,4 @@
+// Adapted from HelloZeroNick’s phone omnibox changes in PR #23 (9a1ed8f).
 import { phoneHaptic } from './PhoneHaptics';
 import { menuBlurOptions, PhoneColors } from './PhoneThemeColors';
 import { common } from '@kit.AbilityKit';
@@ -5,10 +6,12 @@ import { ClipboardSuggestion, detectClipboard, readClipboard, requestClipboardRe
   clipboardLifetime } from 'web_engine/src/main/ets/utils/PhoneClipboard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HomeProvider, ImageSourceKind } from './PhoneHomeSearch';
-import { internalAddressLabel, OmniboxBounds, omniboxBounds, omniboxPage, omniboxTileGap } from './PhoneLayout';
+import { addressDestination, internalAddressLabel, OmniboxBounds, omniboxBounds, omniboxPage, siteHost,
+  omniboxTileGap } from './PhoneLayout';
 import { settingsPageSpring } from './PhoneMotion';
 import { PhoneActionButton } from './PhonePreference';
 import { PhoneSiteIcon, SiteIcons } from './PhoneSiteIcon';
+import { ColorMetrics } from '@kit.ArkUI';
 
 export interface SearchSuggestion {
   title: string;
@@ -18,6 +21,10 @@ export interface SearchSuggestion {
   history: boolean;
   fill: string;
   deletable: boolean;
+  query?: string;
+  defaultRow?: boolean;
+  inlineCompletion?: string;
+  tabId?: number;
 }
 
 export interface FrequentSite {
@@ -25,22 +32,38 @@ export interface FrequentSite {
   url: string;
 }
 
+interface PhoneLeadingIcon {
+  key: string;
+  kind: string;
+  url: string;
+  image: string;
+}
+
 // Keep one editor mounted while the device rotates or its display folds.
 // Only its frame and the size of the suggestion viewport should change.
 @Component
 export struct PhoneOmnibox {
   @Consume('phoneColors') colors: PhoneColors;
-  @Link @Watch('refreshClipboard') query: string;
+  @Link @Watch('queryChanged') query: string;
   @Prop @Watch('refreshClipboard') clipboardTab: number = -1;
   @State private clipboard: ClipboardSuggestion | undefined = undefined;
+  @State private completion: string = '';
+  @State private completionX: number = -1;
+  private composing: boolean = false;
+  private composeBase: string = '';
+  private composeFull: boolean = false;
+  private armedForQuery: string = '';
+  private pastePending: boolean = false;
+  private pasteTimer: number = -1;
   private clipboardEpoch: number = 0;
   private clipboardExpiry: number = -1;
   private readingClipboard: boolean = false;
   private board?: pasteboard.SystemPasteboard;
   private boardChanged = (): void => { this.refreshClipboard(); };
   selectClipboard: (item: ClipboardSuggestion) => void = () => {};
-  @Link suggestions: SearchSuggestion[];
+  @Link @Watch('suggestionsChanged') suggestions: SearchSuggestion[];
   @Prop tablet: boolean;
+  @Prop addressHero: string = '';
   @Prop largeScreen: boolean;
   @Prop landscape: boolean;
   @Prop viewport: number;
@@ -50,14 +73,14 @@ export struct PhoneOmnibox {
   @Prop startY: number;
   @Prop startWidth: number;
   @Prop home: boolean;
-  @Prop currentTab: number;
+  @Prop @Watch('contextChanged') currentTab: number;
   @Prop currentUrl: string;
   @Prop currentTitle: string;
   @Prop hint: string;
-  @Prop @Watch('refreshClipboard') privateMode: boolean;
+  @Prop @Watch('contextChanged') privateMode: boolean;
   @Prop voice: boolean;
   @Prop provider: HomeProvider;
-  @Prop @Watch('refreshClipboard') preview: string;
+  @Prop @Watch('contextChanged') preview: string;
   @Prop sites: FrequentSite[];
   icons: SiteIcons = new SiteIcons();
   private input: TextInputController | undefined = canIUse('SystemCapability.ArkUI.ArkUI.Full') ?
@@ -65,9 +88,10 @@ export struct PhoneOmnibox {
   private results: Scroller = new Scroller();
   private mounted: boolean = false;
   fetchIcon: (url: string) => void = () => {};
-  suggest: (text: string) => void = () => {};
+  suggest: (text: string, inline?: boolean) => void = () => {};
   submit: () => void = () => {};
   open: (url: string) => void = () => {};
+  activateTab: (id: number, url: string) => void = () => {};
   dismiss: () => void = () => {};
   share: (tab: number, address: string) => void = () => {};
   remove: (url: string) => void = () => {};
@@ -78,11 +102,27 @@ export struct PhoneOmnibox {
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.composing = false;
+    this.composeBase = '';
+    this.composeFull = false;
+    this.armedForQuery = '';
+    this.pastePending = false;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = -1;
+    this.clearCompletion();
     this.refreshClipboard();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.composing = false;
+    this.composeBase = '';
+    this.composeFull = false;
+    this.armedForQuery = '';
+    this.pastePending = false;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = -1;
+    this.clearCompletion();
     this.refreshClipboard();
   }
 
@@ -169,13 +209,272 @@ export struct PhoneOmnibox {
     }
   }
 
-  private change(text: string, placeCursor: boolean): void {
+  private change(text: string, placeCursor: boolean, inline: boolean = false): void {
     if (!text || !this.query) { this.results.scrollTo({ xOffset: 0, yOffset: 0 }); }
+    this.clearCompletion();
     this.query = text;
-    this.suggest(text);
+    this.armedForQuery = inline ? text : '';
+    this.suggest(text, this.completionAllowed());
     if (placeCursor) {
       setTimeout(() => { if (this.query === text) { this.focusInput(text.length); } }, 0);
     }
+  }
+
+  private contextChanged(): void {
+    this.clearCompletion();
+    this.armedForQuery = '';
+    this.composing = false;
+    this.composeBase = '';
+    this.composeFull = false;
+    this.refreshClipboard();
+  }
+
+  private queryChanged(): void {
+    this.clearCompletion();
+    this.refreshClipboard();
+  }
+
+  private suggestionsChanged(): void {
+    this.refreshCompletion();
+  }
+
+  private clearCompletion(): void {
+    if (this.completion) { this.completion = ''; }
+    if (this.completionX !== -1) { this.completionX = -1; }
+  }
+
+  private completionAllowed(): boolean {
+    return this.mounted && !this.privateMode && !this.preview && !this.composing &&
+      !!this.query && this.armedForQuery === this.query;
+  }
+
+  // Chromium alone chooses the default match, its suffix and its destination.
+  private completionRow(): SearchSuggestion | undefined {
+    if (!this.completionAllowed()) { return undefined; }
+    return this.suggestions.find((row: SearchSuggestion) =>
+      row.query === this.query && !!row.defaultRow && !row.search && !!row.inlineCompletion &&
+      /^https?:\/\//i.test(row.url));
+  }
+
+  private refreshCompletion(): void {
+    const next = this.completionRow()?.inlineCompletion || '';
+    if (!next) { this.clearCompletion(); return; }
+    if (this.completion === next) { return; }
+    this.completion = next;
+    this.completionX = -1;
+    this.queueCompletionOverlay();
+  }
+
+  // The TextInput contains only the typed query. Paint the completion suffix
+  // as a separate, non-editable highlight anchored at the caret, so the
+  // native selection/scroll machinery never has to scroll to a long suffix.
+  private syncCompletionOffset(): void {
+    if (!this.mounted || !this.completion) { return; }
+    try {
+      const caret = this.input?.getCaretOffset();
+      if (!caret || caret.index !== this.query.length) { return; }
+      if (caret.x !== this.completionX) { this.completionX = caret.x; }
+    } catch (_) {}
+  }
+
+  private queueCompletionOverlay(attempt: number = 0): void {
+    setTimeout(() => {
+      if (!this.mounted || !this.completion) { return; }
+      let ready = false;
+      try {
+        const caret = this.input?.getCaretOffset();
+        if (caret) {
+          ready = caret.index === this.query.length;
+          if (ready && caret.x !== this.completionX) { this.completionX = caret.x; }
+        }
+      } catch (_) {}
+      if (!ready && attempt < 2) { this.queueCompletionOverlay(attempt + 1); }
+    }, attempt === 0 ? 0 : 16);
+  }
+
+  private completionBackground(): string {
+    try {
+      const color = ColorMetrics.resourceColor(this.colors.selected);
+      return ColorMetrics.rgba(color.red, color.green, color.blue, 0.25).color;
+    } catch (_) {
+      return 'rgba(73, 93, 146, 0.25)';
+    }
+  }
+
+  private codePointWidth(text: string, index: number): number {
+    if (index >= text.length) { return 0; }
+    const high = text.charCodeAt(index);
+    if (high >= 0xD800 && high <= 0xDBFF && index + 1 < text.length) {
+      const low = text.charCodeAt(index + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) { return 2; }
+    }
+    return 1;
+  }
+
+  private oneCodePoint(text: string): boolean {
+    return !!text && this.codePointWidth(text, 0) === text.length;
+  }
+
+  private singleAppend(base: string, value: string): boolean {
+    return value.length > base.length && value.slice(0, base.length) === base &&
+      this.oneCodePoint(value.slice(base.length));
+  }
+
+  private qualifyingAppend(base: string, value: string, options?: TextChangeOptions): boolean {
+    if (!options) { return this.singleAppend(base, value); }
+    if (options.oldContent !== base) { return false; }
+    const beforeStart = options.rangeBefore && options.rangeBefore.start !== undefined ?
+      options.rangeBefore.start : -1;
+    const beforeEnd = options.rangeBefore && options.rangeBefore.end !== undefined ?
+      options.rangeBefore.end : -1;
+    const afterStart = options.rangeAfter && options.rangeAfter.start !== undefined ?
+      options.rangeAfter.start : -1;
+    const afterEnd = options.rangeAfter && options.rangeAfter.end !== undefined ?
+      options.rangeAfter.end : -1;
+    if (afterStart < 0 || afterEnd !== value.length) { return false; }
+    const whole = beforeStart === 0 && beforeEnd === base.length && base.length > 0 &&
+      this.oneCodePoint(value);
+    return whole || (beforeStart === base.length && beforeEnd === base.length &&
+      this.singleAppend(base, value));
+  }
+
+  // Backspace dismisses the inline completion before touching the typed query.
+  private willChange(info: EditableTextChangeValue): boolean {
+    if (!this.mounted || !this.completion || this.completionX < 0 || this.composing || this.pastePending) { return true; }
+    if (info.previewText && info.previewText.value) { return true; }
+    const options = info.options;
+    if (!options || !options.oldContent || options.oldContent !== this.query) { return true; }
+    if (info.content.length >= options.oldContent.length) { return true; }
+    this.clearCompletion();
+    this.armedForQuery = '';
+    return false;
+  }
+
+  private replacesWholeText(options?: TextChangeOptions): boolean {
+    if (!options || !options.oldContent) { return false; }
+    const start = options.rangeBefore && options.rangeBefore.start !== undefined ? options.rangeBefore.start : -1;
+    const end = options.rangeBefore && options.rangeBefore.end !== undefined ? options.rangeBefore.end : -1;
+    return start === 0 && end === options.oldContent.length;
+  }
+
+  private inputChanged(value: string, previewText?: PreviewText, options?: TextChangeOptions): void {
+    const pasted = this.pastePending;
+    this.pastePending = false;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = -1;
+    if (previewText && previewText.value) {
+      if (!this.composing) {
+        this.composing = true;
+        this.composeBase = this.query;
+        this.composeFull = this.replacesWholeText(options);
+      }
+      this.clearCompletion();
+      this.armedForQuery = '';
+      this.change(value, false);
+      return;
+    }
+    if (this.composing) {
+      const base = this.composeBase;
+      const whole = this.composeFull;
+      this.composing = false;
+      this.composeBase = '';
+      this.composeFull = false;
+      const qualifying = (whole && this.oneCodePoint(value)) || this.singleAppend(base, value);
+      this.change(value, false, !pasted && qualifying);
+      return;
+    }
+    if (value === this.query) { return; }
+    this.change(value, false, !pasted && this.qualifyingAppend(this.query, value, options));
+  }
+
+  private selectionChanged(start: number, end: number): void {
+    if (!this.completion) {
+      if (start !== this.query.length || end !== this.query.length) { this.armedForQuery = ''; }
+      return;
+    }
+    if (start !== end) {
+      this.commitCompletionForUser();
+      return;
+    }
+    if (start === this.query.length) {
+      this.syncCompletionOffset();
+      return;
+    }
+    setTimeout(() => {
+      if (!this.mounted || !this.completion) { return; }
+      try {
+        const range = this.input?.getSelection();
+        if (range && range.start === range.end && range.start !== this.query.length) {
+          this.commitCompletionForUser();
+        }
+      } catch (_) {}
+    }, 0);
+  }
+
+  private touched(): void {
+    if (this.completion) { this.commitCompletionForUser(); }
+  }
+
+  private blurred(): void {
+    if (!this.mounted) { return; }
+    // A button in a suggestion row can take focus before its click arrives.
+    // Keep the query and its matching rows unchanged during that handoff.
+    this.clearCompletion();
+    this.armedForQuery = '';
+  }
+
+  private pasteStarted(): void {
+    this.pastePending = true;
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = setTimeout(() => {
+      this.pastePending = false;
+      this.pasteTimer = -1;
+    }, 200);
+  }
+
+  private commitCompletionForUser(): void {
+    if (!this.completion || this.completionX < 0) { return; }
+    this.change(this.query + this.completion, false);
+  }
+
+  private selectCompletion(): void {
+    if (!this.completion || this.completionX < 0) { return; }
+    const start = this.query.length;
+    const full = this.query + this.completion;
+    this.change(full, false);
+    this.applyCompletionSelection(start, full.length, full, 0);
+  }
+
+  private applyCompletionSelection(start: number, end: number, full: string, attempt: number): void {
+    setTimeout(() => {
+      if (!this.mounted || this.query !== full) { return; }
+      this.focusInput();
+      const controller = this.input;
+      if (!controller) { return; }
+      try {
+        controller.setTextSelection(start, end, { menuPolicy: MenuPolicy.SHOW });
+      } catch (_) {
+        if (attempt < 3) { this.applyCompletionSelection(start, end, full, attempt + 1); }
+        return;
+      }
+      setTimeout(() => {
+        if (!this.mounted || this.query !== full) { return; }
+        let applied = false;
+        try {
+          const range = controller.getSelection();
+          applied = !!range && range.start === start && range.end === end;
+        } catch (_) {}
+        if (!applied && attempt < 3) {
+          this.applyCompletionSelection(start, end, full, attempt + 1);
+        }
+      }, 16);
+    }, attempt === 0 ? 0 : 16);
+  }
+
+  private submitCurrent(): void {
+    const row = this.completionRow();
+    if (row && this.completionX >= 0 && row.inlineCompletion === this.completion) { this.open(row.url); }
+    else { this.submit(); }
   }
 
   private showingPage(): boolean {
@@ -190,6 +489,21 @@ export struct PhoneOmnibox {
     if (this.privateMode || this.preview) { return []; }
     return this.suggestions.filter((row: SearchSuggestion) =>
       !(this.showingPage() && row.url === this.currentUrl));
+  }
+
+  // Chromium compares the full destination against tabs in the active profile.
+  private openSuggestionTab(item: SearchSuggestion): number {
+    if (this.privateMode || this.preview || item.query !== this.query ||
+      item.tabId === undefined || item.tabId === this.currentTab) { return -1; }
+    return item.tabId;
+  }
+
+  private switchToOpenTab(item: SearchSuggestion): void {
+    const id = this.openSuggestionTab(item);
+    if (this.mounted && id >= 0 && this.suggestions.some((row: SearchSuggestion) =>
+      row.url === item.url && this.openSuggestionTab(row) === id)) {
+      this.activateTab(id, item.url);
+    }
   }
 
   // Android's sw600dp resources narrow the icon column only when the
@@ -236,6 +550,7 @@ export struct PhoneOmnibox {
 
   // Anchor to the tapped fakebox or expand the existing tablet address bar.
   private focusTransition(): TransitionEffect {
+    if (this.addressHero) { return TransitionEffect.OPACITY.animation({curve: settingsPageSpring}); }
     const width = this.frame().width;
     const start = this.tablet ? this.anchorWidth : this.startWidth;
     const scale = start > 0 && width > 0 ? Math.min(1, start / width) : 1;
@@ -263,17 +578,63 @@ export struct PhoneOmnibox {
     }.width(250)
   }
 
+  private imageTag(image: string): string {
+    let hash = 0;
+    for (let i = 0; i < image.length; i++) {
+      hash = (hash * 31 + image.charCodeAt(i)) | 0;
+    }
+    return image.length + ':' + hash;
+  }
+
+  private knownSiteIcon(url: string): PhoneLeadingIcon | undefined {
+    const image = this.icons.cached(url);
+    if (!image) { return undefined; }
+    return { key: 'cached:' + siteHost(url) + ':' + this.imageTag(image),
+      kind: 'cached', url: url, image: image };
+  }
+
+  private leadingIconModel(): PhoneLeadingIcon {
+    if (this.privateMode) {
+      return { key: 'private', kind: 'private', url: '', image: '' };
+    }
+    const row = this.completionRow();
+    if (row && this.completion && this.completion === row.inlineCompletion) {
+      const url = row.url;
+      return this.knownSiteIcon(url) || { key: 'site:' + url, kind: 'site', url: url, image: '' };
+    }
+    const address = addressDestination(this.query);
+    if (address) {
+      return this.knownSiteIcon(address) || { key: 'globe', kind: 'globe', url: address, image: '' };
+    }
+    if (this.provider.google) {
+      return { key: 'google', kind: 'google', url: '', image: '' };
+    }
+    return { key: 'search:' + (this.provider.site || ''), kind: 'search',
+      url: this.provider.site || '', image: '' };
+  }
+
   @Builder
   leadingIcon() {
     Stack() {
-      if (this.privateMode) {
-        Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.ink)
-      } else if (this.provider.google) {
-        Image($r('app.media.phone_google_g')).width(24).height(24)
-      } else {
-        PhoneSiteIcon({ url: this.provider.site, diameter: 24, searchEngine: true, icons: this.icons,
-          fetch: this.fetchIcon })
-      }
+      ForEach([this.leadingIconModel()], (icon: PhoneLeadingIcon) => {
+        Stack() {
+          if (icon.kind === 'private') {
+            Image($r('app.media.phone_menu_incognito')).width(24).height(24).fillColor(this.colors.ink)
+          } else if (icon.kind === 'google') {
+            Image($r('app.media.phone_google_g')).width(24).height(24)
+          } else if (icon.kind === 'search') {
+            PhoneSiteIcon({ url: icon.url, diameter: 24, searchEngine: true, icons: this.icons,
+              fetch: this.fetchIcon })
+          } else if (icon.kind === 'site') {
+            PhoneSiteIcon({ url: icon.url, diameter: 24, icons: this.icons, fetch: this.fetchIcon })
+          } else if (icon.kind === 'cached') {
+            Image(icon.image).width(24).height(24).objectFit(ImageFit.Contain)
+          } else {
+            Image($r('app.media.phone_image_preview_globe')).width(24).height(24).fillColor(this.colors.subtle)
+          }
+        }.width(48).height(48)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 120, curve: Curve.EaseInOut }))
+      }, (icon: PhoneLeadingIcon) => icon.key)
     }.width(48).height(48).accessibilityLevel('no').onClick(() => this.focusInput())
   }
 
@@ -295,15 +656,36 @@ export struct PhoneOmnibox {
             .backgroundColor(this.colors.page).borderRadius(8)
         }.margin({right:8}).accessibilityText('移除图片').onClick(() => { this.dropImage(); this.focusInput(); })
       }
-      TextInput({ text: this.query, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
-        .id('phoneOmnibox').layoutWeight(1).height(48).padding({left:4}).borderRadius(0)
-        .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
-        .placeholderColor(this.colors.subtle).caretColor(this.colors.accent)
-        .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
-        .enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
-        .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
-        .onChange((value: string) => this.change(value, false))
-        .onSubmit(() => this.submit())
+      Stack({alignContent: Alignment.TopStart}) {
+        TextInput({ text: this.query, controller: this.input, placeholder: this.preview ? '添加搜索字词' : this.hint })
+          .id('phoneOmnibox').width('100%').height(48).padding({left:4}).borderRadius(0)
+          .backgroundColor(Color.Transparent).fontColor(this.colors.ink).fontSize(16)
+          .placeholderColor(this.colors.subtle)
+          .caretColor(this.completion && this.completionX >= 0 ? Color.Transparent : this.colors.accent)
+          .enableAutoFill(false).type(this.preview ? InputType.Normal : InputType.URL)
+          .enterKeyType(this.preview ? EnterKeyType.Search : EnterKeyType.Go)
+          .onVisibleAreaChange([0.01], (visible: boolean) => { if (visible) { this.focusInput(); } })
+          .onWillChange((info: EditableTextChangeValue) => this.willChange(info))
+          .onChange((value: string, previewText?: PreviewText, options?: TextChangeOptions) =>
+            this.inputChanged(value, previewText, options))
+          .onPaste((content: string) => this.pasteStarted())
+          .onTextSelectionChange((start: number, end: number) => this.selectionChanged(start, end))
+          .onContentScroll((_x: number, _y: number) => this.syncCompletionOffset())
+          .onAreaChange((_old: Area, _area: Area) => this.syncCompletionOffset())
+          .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.touched(); } })
+          .onBlur(() => this.blurred())
+          .onSubmit(() => this.submitCurrent())
+        if (this.completion && this.completionX >= 0) {
+          Row() {
+            Text(this.completion)
+              .fontSize(16).fontColor(this.colors.ink)
+              .backgroundColor(this.completionBackground()).maxLines(1)
+          }
+          .height(48).alignItems(VerticalAlign.Center)
+          .position({ x: `${this.completionX}px`, y: 0 })
+          .onClick(() => this.selectCompletion())
+        }
+      }.layoutWeight(1).height(48).clip(true)
       if (this.query) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_clear'), label:'清除文字',
           activate: () => this.change('', true)})
@@ -313,8 +695,10 @@ export struct PhoneOmnibox {
       } else if (!this.query && !this.privateMode && this.voice && !this.showAttachments()) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_mic'), label:'语音搜索', activate:this.startVoice})
       }
-    }.width('calc(100% - 16vp)').height(56).borderRadius(16).padding({left:4,right:4})
-      .backgroundColor(this.colors.module).transition(this.focusTransition())
+    }.width('calc(100% - 16vp)').height(56).borderRadius(16).padding({left:4,right:4}).clip(true)
+      .backgroundColor(this.colors.module)
+      .geometryTransition(this.addressHero)
+      .transition(this.focusTransition())
   }
 
   @Builder
@@ -420,7 +804,10 @@ export struct PhoneOmnibox {
       }.layoutWeight(1).height(56)
         .onClick(() => this.open(item.url))
         .gesture(LongPressGesture().onAction(() => this.confirmRemoval(item)))
-      if (item.fill && item.fill !== this.query) {
+      if (this.openSuggestionTab(item) >= 0) {
+        PhoneActionButton({source:$r('app.media.phone_omnibox_enter_tab'), label:'切换到这个标签页',
+          activate:() => this.switchToOpenTab(item)})
+      } else if (item.fill && item.fill !== this.query) {
         PhoneActionButton({source:$r('app.media.phone_omnibox_refine'), label:'填入 ' + item.fill,
           activate:() => this.change(item.fill, true)})
       } else { Blank().width(12) }

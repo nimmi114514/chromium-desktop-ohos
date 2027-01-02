@@ -1,5 +1,5 @@
 import { PhoneColors } from './PhoneThemeColors';
-import { nativeTabScene } from './PhoneLayout';
+import { nativeTabScene, siteHost } from './PhoneLayout';
 
 // The profile favicon database is consulted only for visible rows and tiles.
 export class SiteIcons {
@@ -38,6 +38,20 @@ export class SiteIcons {
     }
     this.listeners.get(url)?.forEach((fn: (src: string) => void) => fn(image));
     this.listeners.delete(url);
+  }
+
+  // Use an already delivered favicon for typed addresses without starting a fetch.
+  cached(url: string): string {
+    const key = /^https?:\/\//i.test(url) ? url : 'https://' + url;
+    const exact = this.images.get(key);
+    if (exact) { return exact; }
+    const host = siteHost(key);
+    if (!host) { return ''; }
+    let found = '';
+    this.images.forEach((image: string, cachedUrl: string) => {
+      if (!found && siteHost(cachedUrl) === host) { found = image; }
+    });
+    return found;
   }
 }
 

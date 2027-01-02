@@ -61,6 +61,19 @@ test('tablet location text keeps the host and port separate from the deemphasize
   }
 });
 
+test('address bar icons distinguish typed URLs from search queries and normalize hosts', () => {
+  assert.equal(layout.addressDestination('https://example.com/a?q=1'), 'https://example.com/a?q=1');
+  assert.equal(layout.addressDestination('example.com/x'), 'https://example.com/x');
+  assert.equal(layout.addressDestination('localhost:8080'), 'https://localhost:8080');
+  assert.equal(layout.addressDestination('[::1]:8080'), 'https://[::1]:8080');
+  assert.equal(layout.addressDestination('hello world'), '');
+  assert.equal(layout.addressDestination('example'), '');
+  assert.equal(layout.addressDestination('site:example.com'), '');
+  assert.equal(layout.siteHost('https://www.Example.com:8443/x'), 'example.com:8443');
+  assert.equal(layout.siteHost('http://user@www.example.org/'), 'example.org');
+  assert.equal(layout.siteHost('example.com'), '');
+});
+
 test('native pages keep Android list widths and remain usable in split screen', () => {
   for (const [width, list, recent] of [
     [320, 320, 320], [550, 550, 550], [599, 599, 550], [600, 568, 550],

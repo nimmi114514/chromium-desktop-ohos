@@ -229,7 +229,7 @@ export struct PhoneSiteCategory {
   build() {
     PhonePageScroll({ endInset:this.bottom }) {
       Column() {
-        this.controls()
+        if (this.item.key !== 'darkWeb') { this.controls() }
         PreferenceGroup() {
           if (this.item.key === 'desktop' && this.item.enabled) {
             Row({space:14}) {

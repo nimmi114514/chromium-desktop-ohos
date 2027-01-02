@@ -69,9 +69,10 @@ import lazy { ClearPreview, PhoneDeletion } from './PhoneDeletion';
 import lazy { PhoneRecentTabs } from './PhoneRecentTabs';
 import { DiscoverCard, PhoneDiscover } from './PhoneDiscover';
 import { PhoneSiteSearch, SiteSearchEngine as SearchEngine } from './PhoneSiteSearch';
-import { advancedSettings, basicSettings, DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE, MULTIPROCESS_TOGGLE,
+import { advancedSettings, basicSettings, DARK_WEB_TOGGLE, DARK_WEB_LABEL, DARK_WEB_EXCEPTIONS,
+  showDarkWebOptions, DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE, MULTIPROCESS_TOGGLE,
   toolbarActions, searchSettings, rememberSetting, SettingsGroup } from './PhoneSettingsSearch';
-import { AboutPreference, KernelVersion, PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
+import { AboutPreference, KernelVersion, PreferenceCheckbox, PreferenceGroup, PreferenceHeading, PhoneSettingsResults, AddressBarPreview, PhoneActionButton, PreferenceRadio, PreferenceSwitch, PreferenceRow, PreferenceValue } from './PhonePreference';
 import lazy { PhoneHelp } from './PhoneHelp';
 import lazy { PhoneSiteDialog, SiteDialogModel, SiteDialogAnswer, PhoneMenuAction, PhoneFieldBounds, PhoneAutofillRow, PhoneDeviceList, SheetViewport } from './PhoneSiteDialog';
 import lazy { PhoneImagePreview, PhoneImagePreviewInfo, phoneImageContext, PHONE_IMAGE_PREVIEW_COMMAND } from './PhoneImagePreview';
@@ -594,6 +595,9 @@ PersistentStorage.persistProp('phoneGoogleBiometrics', true);
 PersistentStorage.persistProp('phoneShowZoom', false);
 PersistentStorage.persistProp('phoneRecentSettings', '[]');
 PersistentStorage.persistProp('phoneDeveloperEnabled', false);
+// Equivalent to Android's darken-websites-checkbox-in-themes-setting.
+// The actual site preference and its exceptions belong to Chromium.
+PersistentStorage.persistProp('phoneShowDarkWeb', false);
 PersistentStorage.persistProp('phoneMultiprocess', false);
 PersistentStorage.persistProp('phoneCustomHome', '');
 PersistentStorage.persistProp('phoneToolbarShortcutEnabled', false);
@@ -728,6 +732,7 @@ struct PhoneBrowser {
   @State searchingSettings: boolean = false;
   @State settingsQuery: string = '';
   @StorageLink('phoneRecentSettings') recentSettings: string = '[]';
+  @StorageLink('phoneShowDarkWeb') showDarkWeb: boolean = false;
   @StorageLink('phoneDeveloperEnabled') developerEnabled: boolean = false;
   @StorageLink('phoneMultiprocess') multiprocess: boolean = false;
   @StorageProp('phoneProcessLaunch') processLaunch: string = '';
@@ -815,6 +820,7 @@ struct PhoneBrowser {
   @State homeDraft: string = '';
   @State homeInvalid: boolean = false;
   @State private addressLeft: number = 0;
+  @State private addressHero: string = '';
   @State private addressWidth: number = 0;
   @State private addressMenuVisible: boolean = false;
   private fromHomeSearch: boolean = false;
@@ -1628,7 +1634,7 @@ struct PhoneBrowser {
       }
       if (state.siteRequest !== undefined) {
         if (state.siteRequest === this.siteRequest) {
-          this.siteData = this.developerEnabled ? state.siteData || [] : regularSiteData(state.siteData || []);
+          this.siteData = this.developerEnabled && this.showDarkWeb ? state.siteData || [] : regularSiteData(state.siteData || []);
           this.readingSites = false;
         }
         return;
@@ -1637,7 +1643,7 @@ struct PhoneBrowser {
         if (state.siteOrigin !== undefined) {
           if (this.siteSheet) {
             this.siteOrigin = state.siteOrigin;
-            this.pageRules = this.developerEnabled ? state.siteSettings :
+            this.pageRules = this.developerEnabled && this.showDarkWeb ? state.siteSettings :
               state.siteSettings.filter((item: SiteSetting) => item.key !== 'darkWeb');
           }
         } else {
@@ -3590,6 +3596,12 @@ struct PhoneBrowser {
     return this.privateMode || this.regularTabs.length > 0;
   }
 
+  private addressHeroId(fromHomeSearch: boolean = false): string {
+    if (this.editing || this.pageFullscreen || this.signinStage || this.finding || this.library) { return ''; }
+    if (fromHomeSearch) { return this.showStartPage && !this.privateMode ? 'phoneHomeSearchHero' : ''; }
+    return this.largeScreen || !this.showStartPage || this.privateMode ? 'phoneAddressHero' : '';
+  }
+
   private editAddress(fromHomeSearch: boolean = false): void {
     this.toolbarPopup = undefined;
     this.pendingHomeAction = undefined;
@@ -3598,17 +3610,29 @@ struct PhoneBrowser {
     if (!this.navigationReady() && !(this.awaitingRestore && this.showStartPage)) { return; }
     this.menuOpen = false;
     const recent = this.library === '最近打开的标签页';
+    this.addressHero = this.searchImage ? '' : this.addressHeroId(fromHomeSearch);
     if (recent) { this.library = ''; }
     this.fromHomeSearch = fromHomeSearch || !!this.searchImage;
     // On touch focus the active URL is context for EditUrlSuggestion, not
     // typed input. The recent-tabs overlay is not the tab underneath it.
     this.address = recent ? 'chrome://recent-tabs' :
       this.showStartPage || omniboxPage(this.currentUrl, this.privateMode) ? '' : this.currentUrl;
-    this.editing = true;
+    if (this.addressHero) {
+      this.getUIContext().animateTo({ curve: settingsPageSpring }, () => { this.editing = true; });
+    } else {
+      this.editing = true;
+    }
     this.requestSuggestions(this.address);
   }
 
-  private requestSuggestions(text: string): void {
+  private switchSuggestionTab(id: number, url: string): void {
+    if (!this.editing || this.privateMode || this.awaitingRestore || id === this.activeId ||
+        !this.suggestions.some((row: SearchSuggestion) =>
+          row.tabId === id && row.url === url && row.query === this.address)) { return; }
+    this.action('switchSuggestionTab', JSON.stringify({ id, url, tab: this.activeId }));
+  }
+
+  private requestSuggestions(text: string, inline: boolean = false): void {
     if (!this.editing || this.privateMode || this.awaitingRestore || this.searchImage) {
       this.suggestions = [];
       return;
@@ -3625,7 +3649,7 @@ struct PhoneBrowser {
       // Restoring a document directly may never have mounted the NTP.
       if (!this.showStartPage && omniboxPage(this.currentUrl, this.privateMode)) { this.send('topsites'); }
     }
-    this.send(text ? 'suggest' : 'suggestFocus', text);
+    this.send(text ? (inline ? 'suggestInline' : 'suggest') : 'suggestFocus', text);
   }
 
   private useClipboard(item: ClipboardSuggestion): void {
@@ -3656,6 +3680,7 @@ struct PhoneBrowser {
   private stopEditing(): void {
     if (!this.editing) { return; }
     this.editing = false;
+    this.addressHero = '';
     this.searchImage = undefined;
     if (!this.privateMode && !this.awaitingRestore) { this.send('suggest', ''); }
     this.suggestions = [];
@@ -4526,7 +4551,7 @@ struct PhoneBrowser {
             .onClick(() => this.action('bookmark'))
         }
       }.width('100%').height(48)
-    }.layoutWeight(1).height(48).opacity(this.editing ? 0 : 1)
+    }.layoutWeight(1).height(48).opacity(this.editing ? 0 : 1).geometryTransition(this.addressHeroId())
       .onAreaChange((_old: Area, area: Area) => {
         this.addressLeft = Number(area.position.x);
         this.addressWidth = Number(area.width);
@@ -4563,7 +4588,7 @@ struct PhoneBrowser {
           this.addressStatus()
           this.addressText()
         }.height(40).layoutWeight(1).borderRadius(20).clip(true)
-          .backgroundColor(this.colors.field)
+          .backgroundColor(this.colors.field).geometryTransition(this.addressHeroId())
       } else {
         Blank().layoutWeight(1)
         Button({ type: ButtonType.Circle }) { this.accountAvatar(28, true) }
@@ -5519,6 +5544,8 @@ struct PhoneBrowser {
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
       Column() {
         PhoneOmnibox({
+          addressHero:this.addressHero,
+          activateTab:(id: number, url: string) => this.switchSuggestionTab(id, url),
           clipboardTab: this.pageVisible && !this.awaitingRestore && !this.privateMode && !this.library &&
             !this.tabSheet && !this.signinStage && !this.signinSheet && !this.voiceRequest ? this.activeId : -1,
           selectClipboard: (item: ClipboardSuggestion) => this.useClipboard(item),
@@ -5533,7 +5560,7 @@ struct PhoneBrowser {
           hint:this.searchHint(), privateMode:this.privateMode, voice:this.voiceCapable, provider:this.homeProvider,
           preview:this.searchImage?.jpeg || '', sites:this.privateMode ? [] : this.sites, icons:this.icons,
           fetchIcon:(url: string) => { if (!this.privateMode) { this.send('favicon', url); } },
-          suggest:(text: string) => this.requestSuggestions(text), submit:() => this.submitAddress(),
+          suggest:(text: string, inline: boolean = false) => this.requestSuggestions(text, inline), submit:() => this.submitAddress(),
           open:(url: string) => this.openBrowserLink(url), dismiss:() => this.stopEditing(),
           share:(tab: number, address: string) => this.shareOmniboxPage(tab, address),
           remove:(url: string) => { if (!this.privateMode && this.editing) { this.send('deleteSuggestion', url); } },
@@ -7062,6 +7089,7 @@ struct PhoneBrowser {
     }.id('phoneNtpSearch').width('100%').height(this.homeProvider.aiLabel ? 72 : 64)
       .padding({ left: this.homeProvider.images ? 9 : 0, right: this.voiceCapable ? 8 : 20 })
       .backgroundColor(this.ntpAccent()).borderRadius(36).clip(true)
+      .geometryTransition(this.addressHeroId(true))
       .opacity(this.editing && !this.largeScreen ? 0 : this.ntpHeaderOpacity()).enabled(this.ntpHeaderOpacity() > 0)
   }
 
@@ -7127,7 +7155,11 @@ struct PhoneBrowser {
         } else {
           Column().height(24)
         }
-        this.homeSearchBox()
+        if (this.editing && this.addressHero === 'phoneHomeSearchHero') {
+          Column().width('100%').height(this.homeProvider.aiLabel ? 72 : 64)
+        } else {
+          this.homeSearchBox()
+        }
         if (this.homeProvider.aiLabel) {
           Row({space: 8}) {
             this.homeAction($r('app.media.phone_menu_ai'), this.homeProvider.aiLabel,
@@ -7158,7 +7190,7 @@ struct PhoneBrowser {
         }
       }.id('phoneNtpPrimary').width(this.ntpSearchWidth()).onAppear(() => this.requestDiscover())
     }.id('phoneNtpContent').width('100%').alignItems(HorizontalAlign.Center)
-      .translate({y:this.editing && !this.largeScreen && this.fromHomeSearch ?
+      .translate({y:this.editing && !this.largeScreen && this.fromHomeSearch && !this.addressHero ?
         -Math.max(0, this.searchOriginY() - 56 + (this.homeProvider.aiLabel ? 72 : 64)) : 0})
       .animation({duration:225, curve:Curve.FastOutSlowIn})
       .padding({left:this.ntpInset(), right:this.ntpInset(), bottom:16})
@@ -10370,7 +10402,8 @@ struct PhoneBrowser {
 
   private openPreference(name: string, match: string = ''): void {
     // Settings URLs and restored search results also enter through here.
-    if (!this.developerEnabled && (name === DEVELOPER_OPTIONS || name === 'site/darkWeb')) { return; }
+    if (name === DEVELOPER_OPTIONS && !this.developerEnabled) { return; }
+    if (name === 'site/darkWeb' && !this.darkWebExceptionsVisible()) { return; }
     if (name === '通行密钥' || name === '自动填充和密码') {
       this.readPasskeySettings();
     }
@@ -10394,7 +10427,7 @@ struct PhoneBrowser {
     if (name === '账号') { this.openAccount(); return; }
     if (name === '删除浏览数据') { this.advancedDeletion(6); return; }
     if (name === '通知') { this.openNotificationSettings(); return; }
-    if (name === '网站设置' || name === DEVELOPER_OPTIONS) { this.send('siteSettings'); }
+    if (name === '网站设置' || name === '主题') { this.send('siteSettings'); }
     if (name === '缩放') {
       this.siteZooms = [];
       this.send('siteSettings', JSON.stringify({rulesFor:'zoom'}));
@@ -10429,6 +10462,7 @@ struct PhoneBrowser {
     const saved = this.privateMode ? '[]' : this.recentSettings;
     if (!this.settingsQuery.trim() && saved === '[]') { return []; }
     return searchSettings(this.settingsQuery, {
+      showDarkWeb: this.showDarkWeb, colorScheme: this.browserColorScheme,
       developerEnabled: this.developerEnabled, siteSearchEnabled: this.siteSearchEnabled,
       showMultiprocess: this.processLaunch !== '',
       hasRecentEngines: !this.siteSearchEnabled && this.recentEngines().length > 0,
@@ -10888,6 +10922,30 @@ struct PhoneBrowser {
     this.send('siteSettings', JSON.stringify(query));
   }
 
+  private darkWebVisible(): boolean {
+    return showDarkWebOptions(this.developerEnabled, this.showDarkWeb, this.browserColorScheme);
+  }
+
+  private darkWebSetting(): SiteSetting | undefined {
+    return this.siteSettings.find((item: SiteSetting) => item.key === 'darkWeb');
+  }
+
+  private darkWebExceptionsVisible(): boolean {
+    return this.darkWebVisible() && !!this.darkWebSetting()?.canAdd;
+  }
+
+  private changeDarkWeb(on: boolean): void {
+    const item = this.darkWebSetting();
+    if (!this.darkWebVisible() || !item?.editable || item.enabled === on) { return; }
+    this.send('siteSettings', JSON.stringify({ darkWeb: on }));
+  }
+
+  @Builder
+  darkWebCheckbox() {
+    PreferenceCheckbox({ label: DARK_WEB_LABEL, checked: !!this.darkWebSetting()?.enabled,
+      available: !!this.darkWebSetting()?.editable, change: (on: boolean) => this.changeDarkWeb(on) })
+  }
+
   private siteStatus(key: string): string {
     const item = this.siteSettings.find((rule: SiteSetting) => rule.key === key);
     return item ? siteSummary(item) : '';
@@ -11041,7 +11099,8 @@ struct PhoneBrowser {
           this.preferencesList(() => ['主题', '工具栏中的快捷方式'])
         } else if (name === DEVELOPER_OPTIONS && this.developerEnabled) {
           PreferenceGroup() {
-            this.siteCategory(['darkWeb'])
+            PreferenceSwitch({ label: DARK_WEB_TOGGLE, isOn: this.showDarkWeb,
+              change: (on: boolean) => { this.showDarkWeb = on; } })
             PreferenceSwitch({ label: SITE_SEARCH_TOGGLE, isOn: this.siteSearchConfigured,
               available: this.siteSearchWritable,
               detail: this.siteSearchConfigured === this.siteSearchEnabled ?
@@ -11074,12 +11133,23 @@ struct PhoneBrowser {
             isSelected: this.browserColorScheme === 'system', available: !!this.browserColorScheme,
             detail: '在设备开启深色主题时启用深色主题',
             choose: () => this.send('themeSetColorScheme', 'system') })
+          if (this.browserColorScheme === 'system' && this.darkWebVisible()) {
+            this.darkWebCheckbox()
+          }
           PreferenceRadio({ label: '浅色', value: 'light', group: 'theme',
             isSelected: this.browserColorScheme === 'light', available: !!this.browserColorScheme,
             choose: () => this.send('themeSetColorScheme', 'light') })
           PreferenceRadio({ label: '深色', value: 'dark', group: 'theme',
             isSelected: this.browserColorScheme === 'dark', available: !!this.browserColorScheme,
             choose: () => this.send('themeSetColorScheme', 'dark') })
+          if (this.browserColorScheme === 'dark' && this.darkWebVisible()) {
+            this.darkWebCheckbox()
+          }
+          if (this.darkWebExceptionsVisible()) {
+            PreferenceGroup() {
+              PreferenceRow({ label: DARK_WEB_EXCEPTIONS, open: () => this.openPreference('site/darkWeb') })
+            }
+          }
         } else if (name === '无障碍') {
           this.zoomSettings()
           PreferenceHeading({ label: '网页内容' })
@@ -11192,7 +11262,7 @@ struct PhoneBrowser {
           PhoneActionButton({ source: $r('app.media.phone_close'), label: '清除搜索内容', activate: () => { this.languageQuery = ''; } })
         }
       } else {
-        Text(this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : name === '网站访问权限' ? this.accessGroup.name : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
+        Text(name === 'site/darkWeb' ? DARK_WEB_EXCEPTIONS : this.isLanguagePicker(name) ? '选择语言' : name === '网站详情' ? this.siteHost : name === '网站访问权限' ? this.accessGroup.name : ((name.startsWith('site/') ? siteLabels.get(name.substring(5)) : '') || name || '设置')).fontSize(22)
           .fontColor(this.colors.ink).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.isLanguagePicker(name)) {
           PhoneActionButton({ source: $r('app.media.phone_search'), label: '搜索语言', activate: () => { this.searchingLanguage = true; } })
@@ -12389,19 +12459,16 @@ struct PhoneBrowser {
       }
       if (this.selectionMenu && !this.menuOpen && !this.library && !this.editing && !this.tabSheet) {
         if (deviceInfo.sdkApiVersion >= 23 && this.surfaceBounds) {
-          ForEach([this.selectionMenu.id * 2 + (this.selectionExpanded ? 1 : 0)], (key: number) => {
-            PhoneNativeSelection({ model: this.selectionMenu!, expanded: key % 2 === 1,
-              expand: () => { this.selectionExpanded = true; },
+          ForEach([this.selectionMenu.id], (key: number) => {
+            PhoneNativeSelection({ model: this.selectionMenu!, systemOverflow: true,
               onReset: () => {
-                const id = Math.floor(key / 2);
-                if (this.selectionMenu?.id === id && this.touchedSelectionId !== id &&
-                  this.selectionExpanded === (key % 2 === 1)) {
-                  this.finishSiteDialog(id, 'clearSelection');
+                if (this.selectionMenu?.id === key && this.touchedSelectionId !== key) {
+                  this.finishSiteDialog(key, 'clearSelection');
                 }
               },
-              answer: (choice: string) => this.finishSiteDialog(Math.floor(key / 2), choice),
-              share: (text: string) => this.runSelectionAction(Math.floor(key / 2), 'share', text),
-              search: (text: string) => this.runSelectionAction(Math.floor(key / 2), 'search', text) })
+              answer: (choice: string) => this.finishSiteDialog(key, choice),
+              share: (text: string) => this.runSelectionAction(key, 'share', text),
+              search: (text: string) => this.runSelectionAction(key, 'search', text) })
               .width(Math.max(8, this.getUIContext().px2vp(this.surfaceBounds!.width) * (this.selectionMenu!.anchorWidth || 0) / 100))
               .position({ x: Math.max(0, (this.selectionMenu!.anchorX || 0) - (this.selectionMenu!.anchorWidth || 0) / 2) + '%',
                 y: this.selectionPlacement(this.selectionMenu).center - selectionAnchorHeight / 2 })

@@ -653,7 +653,7 @@
 
  using namespace ohos::adapter;
 
-@@ -78,6 +393,7364 @@
+@@ -78,6 +393,7467 @@
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
  }
@@ -1673,6 +1673,9 @@
 +         base::StartsWith(text, "about:", base::CompareCase::INSENSITIVE_ASCII);
 +}
 +
++int PhoneWidget(BrowserWindowInterface* browser);
++bool PhoneOmniboxTarget(tabs::TabInterface* tab, Profile* profile);
++
 +class PhoneOmnibox final : public base::SupportsUserData::Data,
 +                           public AutocompleteController::Observer {
 + public:
@@ -1695,17 +1698,20 @@
 +    return *box;
 +  }
 +
-+  void Suggest(const std::string& text, const GURL& current, int tab,
-+               bool on_focus, bool ntp) {
++  void Suggest(BrowserWindowInterface* browser, const std::string& text,
++               const GURL& current, bool on_focus, bool ntp, bool allow_inline) {
 +    // Like AutocompleteControllerAndroid, a focused, empty omnibox starts
 +    // zero-prefix suggestions. Dismissing the UI must still stop providers.
 +    active_ = on_focus || !text.empty();
 +    query_ = text;
-+    tab_ = tab;
 +    if (!active_) {
 +      controller_.Stop(AutocompleteStopReason::kClobbered);
 +      return;
 +    }
++    targets_.clear();
++    window_ = browser->GetWeakPtr();
++    tab_ = static_cast<int>(
++        browser->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
 +    AutocompleteInput input(base::UTF8ToUTF16(text),
 +                            ntp ? metrics::OmniboxEventProto::NTP
 +                                : metrics::OmniboxEventProto::OTHER,
@@ -1713,10 +1719,36 @@
 +    input.set_current_url(ntp ? GURL("chrome://newtab/") : current);
 +    if (on_focus)
 +      input.set_focus_type(metrics::OmniboxFocusType::INTERACTION_FOCUS);
-+    input.set_prevent_inline_autocomplete(true);
++    input.set_prevent_inline_autocomplete(
++        !allow_inline || on_focus || PhoneInternalInput(text));
 +    if (PhoneInternalInput(text))
 +      input.set_omit_asynchronous_matches(true);
 +    controller_.Start(input);
++  }
++
++  void SwitchTab(const std::string& value) {
++    auto* tabs = ActiveStrip();
++    auto request = base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC);
++    const auto* url = request ? request->FindString("url") : nullptr;
++    if (!tabs || !url || request->FindInt("tab") != tab_)
++      return;
++    // Editing ends before the click arrives. Only accept a destination and
++    // handle from the last published list, and recheck the live page.
++    auto found = targets_.find(*url);
++    if (found == targets_.end() || request->FindInt("id") != found->second.id)
++      return;
++    const auto target = found->second;
++    targets_.clear();
++    int index = 0;
++    for (auto* tab : *tabs) {
++      if (static_cast<int>(tab->GetHandle().raw_value()) == target.id) {
++        if (PhoneOmniboxTarget(tab, profile_) &&
++            tab->GetContents()->GetVisibleURL() == target.url)
++          tabs->ActivateTabAt(index);
++        return;
++      }
++      ++index;
++    }
 +  }
 +
 +  void DeleteSuggestion(const std::string& destination) {
@@ -1732,8 +1764,29 @@
 +  }
 +
 +  void OnResultChanged(AutocompleteController* controller, bool) override {
-+    if (!active_)
++    auto* tabs = active_ ? ActiveStrip() : nullptr;
++    if (!tabs)
 +      return;
++    targets_.clear();
++    const auto* service = TemplateURLServiceFactory::GetForProfile(profile_);
++    // TabMatcherAndroid strips open tabs without query context and matches
++    // destinations with the current input, retaining search intent on both.
++    auto strip = [service](const GURL& url, const AutocompleteInput& input) {
++      return AutocompleteMatch::GURLToStrippedGURL(
++          url, input, service, std::u16string(), /*keep_search_intent_params=*/true);
++    };
++    std::map<GURL, tabs::TabInterface*> open;
++    if (!PhoneInternalInput(query_) && !controller->result().empty()) {
++      const AutocompleteInput blank;
++      for (auto* tab : *tabs) {
++        if (!PhoneOmniboxTarget(tab, profile_))
++          continue;
++        auto key = strip(tab->GetContents()->GetVisibleURL(), blank);
++        if (key.is_valid())
++          open.emplace(std::move(key), tab);
++      }
++    }
++    const auto* default_match = controller->result().default_match();
 +    base::ListValue rows;
 +    for (const auto& match : controller->result()) {
 +      const GURL& target = match.destination_url;
@@ -1750,7 +1803,26 @@
 +      row.Set("url", match.destination_url.spec());
 +      row.Set("title", base::UTF16ToUTF8(match.contents));
 +      row.Set("detail", base::UTF16ToUTF8(match.description));
-+      row.Set("search", AutocompleteMatch::IsSearchType(match.type));
++      const bool search = AutocompleteMatch::IsSearchType(match.type);
++      row.Set("search", search);
++      row.Set("query", query_);
++      row.Set("defaultRow", &match == default_match);
++      if (target.SchemeIsHTTPOrHTTPS() && !target.has_username() && !target.has_password()) {
++        if (&match == default_match && !search &&
++            !controller->input().prevent_inline_autocomplete() &&
++            !match.inline_autocompletion.empty()) {
++          row.Set("inlineCompletion", base::UTF16ToUTF8(match.inline_autocompletion));
++        }
++        if (!open.empty()) {
++          auto found = open.find(strip(target, controller->input()));
++          if (found != open.end()) {
++            auto* tab = found->second;
++            int id = static_cast<int>(tab->GetHandle().raw_value());
++            row.Set("tabId", id);
++            targets_[target.spec()] = {id, tab->GetContents()->GetVisibleURL()};
++          }
++        }
++      }
 +      row.Set("fill", base::UTF16ToUTF8(match.fill_into_edit));
 +      row.Set("history", AutocompleteMatch::IsSearchHistoryType(match.type));
 +      row.Set("deletable", match.SupportsDeletion());
@@ -1765,6 +1837,21 @@
 +  }
 +
 + private:
++  TabStripModel* ActiveStrip() const {
++    if (!window_ || window_->IsDeleteScheduled() || PhoneWidget(window_.get()) != widget_ ||
++        window_->GetProfile() != profile_ || profile_->IsOffTheRecord())
++      return nullptr;
++    auto* tabs = window_->GetTabStripModel();
++    auto* active = tabs->GetActiveTab();
++    return active && static_cast<int>(active->GetHandle().raw_value()) == tab_ ? tabs : nullptr;
++  }
++
++  struct Target {
++    int id;
++    GURL url;
++  };
++  std::map<std::string, Target> targets_;
++  base::WeakPtr<BrowserWindowInterface> window_;
 +  raw_ptr<Profile> profile_;
 +  int widget_;
 +  std::string query_;
@@ -4207,6 +4294,18 @@
 +  auto* state = static_cast<PhonePreviewId*>(
 +      tab->GetContents()->GetUserData(&PhonePreviewId::kKey));
 +  return state && state->archived_at > 0;
++}
++
++bool PhoneOmniboxTarget(tabs::TabInterface* tab, Profile* profile) {
++  auto* page = tab->GetContents();
++  if (tab->IsActivated() || tab->IsVisible() || page->GetBrowserContext() != profile ||
++      profile->IsOffTheRecord() || PhoneArchived(tab) || PendingPhoneClose(page) ||
++      IsEmptyPhoneHubSlot(page) || IsPhonePasskeyRecoveryTab(page))
++    return false;
++  auto* signin = DiceTabHelper::FromWebContents(page);
++  const GURL& url = page->GetVisibleURL();
++  return !(signin && signin->IsChromeSigninPage()) && url.is_valid() &&
++         url.SchemeIsHTTPOrHTTPS() && !url.has_username() && !url.has_password();
 +}
 +
 +int64_t PhoneLastUsed(tabs::TabInterface* tab) {
@@ -6833,15 +6932,19 @@
 +  } else if (action == "favicon") {
 +    PhoneIcons::Read(contents, browser->GetProfile(), PhoneWidget(browser), GURL(value));
 +  } else if (action == "suggest" || action == "suggestFocus" ||
++             action == "suggestInline" || action == "switchSuggestionTab" ||
 +             action == "deleteSuggestion") {
++    if (browser->GetProfile()->IsOffTheRecord())
++      return;
 +    auto& omnibox = PhoneOmnibox::For(contents, browser->GetProfile(), PhoneWidget(browser));
-+    if (action == "deleteSuggestion") {
++    if (action == "switchSuggestionTab") {
++      omnibox.SwitchTab(value);
++    } else if (action == "deleteSuggestion") {
 +      omnibox.DeleteSuggestion(value);
 +    } else {
 +      const GURL& current = contents->GetVisibleURL();
-+      omnibox.Suggest(value, current,
-+                      static_cast<int>(tabs->GetActiveTab()->GetHandle().raw_value()),
-+                      action == "suggestFocus", PhoneStartPage(current));
++      omnibox.Suggest(browser, value, current, action == "suggestFocus",
++                      PhoneStartPage(current), action == "suggestInline");
 +    }
 +  } else if (action == "homeAI" || action == "homeImage" || action == "homeVoice") {
 +    auto* service = TemplateURLServiceFactory::GetForProfile(browser->GetProfile());
@@ -8018,7 +8121,7 @@
  }
 
  // static
-@@ -128,12 +7789,68 @@
+@@ -128,12 +7892,69 @@
 
  void ExecuteCommandSingleton::OnExecute(CommandParameter& param,
                                          std::shared_ptr<CommandResult> result) {
@@ -8076,7 +8179,8 @@
 +              action != "saveRegular" && action != "resumeRegular" && action != "overview" && action != "themeInitColorScheme" &&
 +              !(action == "siteSettings" && param.url.empty()) &&
 +              action != "watchBookmark" && action != "readHub" && action != "writeHub" && action != "account" && action != "accountSelect" &&
-+              action != "favicon" && action != "suggest" && action != "engines" && action != "doodle" && action != "discover" &&
++              action != "favicon" && action != "suggest" && action != "suggestInline" &&
++              action != "engines" && action != "doodle" && action != "discover" &&
 +              action != "toolbarInset" && action != "keyboardShown" && action != "phoneGpmReply" &&
 +              action != "phoneCable" && action != "phoneCableAdvert" &&
 +              action != "phonePasskeySettings" && action != "privatePasswords" && action != "library" &&

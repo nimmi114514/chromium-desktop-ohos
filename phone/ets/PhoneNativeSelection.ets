@@ -11,6 +11,7 @@ export struct PhoneNativeSelection {
   answer: (key: string) => void = () => {};
   share: (text: string) => void = () => {};
   search: (text: string) => void = () => {};
+  systemOverflow: boolean = false;
   expanded: boolean = false;
   copyWithText: boolean = false;
   expand: () => void = () => {};
@@ -60,13 +61,26 @@ export struct PhoneNativeSelection {
       }
     }
     if (this.model.selectedText) {
+      // Regular pages use the Android selection order after Chromium's editing
+      // commands. ArkUI fits the row and folds the remaining services itself.
+      if (this.systemOverflow) {
+        add(TextMenuItemId.SEARCH, '搜索');
+        add(TextMenuItemId.SHARE, '分享');
+      }
       for (const item of system) {
         if ([TextMenuItemId.COPY, TextMenuItemId.CUT, TextMenuItemId.PASTE, TextMenuItemId.SELECT_ALL,
              TextMenuItemId.SHARE, TextMenuItemId.SEARCH].some(id => id.equals(item.id))) { continue; }
+        if (this.systemOverflow) {
+          // Only Chromium can offer autofill for the focused web field.
+          if (!item.id.equals(TextMenuItemId.passwordVault) && !item.id.equals(TextMenuItemId.autoFill)) {
+            result.push(item);
+          }
+          continue;
+        }
         const showOnFirstRow = item.id.equals(TextMenuItemId.TRANSLATE);
         if (this.expanded ? !showOnFirstRow : showOnFirstRow) { result.push(item); }
       }
-      if (!this.expanded) { add(this.custom('more'), '更多'); }
+      if (!this.systemOverflow && !this.expanded) { add(this.custom('more'), '更多'); }
     }
     return result;
   }

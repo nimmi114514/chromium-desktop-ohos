@@ -284,3 +284,36 @@ test('a working system authenticator without the web permission remains disabled
   p.readPasskeySettings('system');
   assert.deepEqual(p.calls, []);
 });
+
+test('preloading leaves a pending vault restart ticket untouched and vault startup skips regular restore', () => {
+  const source = read('EntryAbility');
+  const start = source.indexOf('  onCreate(');
+  const body = source.slice(start, source.indexOf('\n  }', start) + 4);
+  const flags = new Map();
+  const nonce = '12345678-1234-1234-1234-123456789012';
+  const io = {
+    readTextSync() { return [nonce, Date.now(), 'p:0'].join('|'); },
+    unlinkSync() { this.used = true; },
+    used: false
+  };
+  class Parent {
+    context = {cacheDir:'/cache', getApplicationContext: () => ({tempDir:'/tmp'})};
+    onCreate() { this.requestAtStartup = flags.get('phoneVaultRequest'); }
+    setWindowTitle() {}
+  }
+  const Entry = Function('Parent', 'AbilityConstant', 'AppStorage', 'consumeVaultRequest', 'expirePhoneFiles',
+    'return ' + stripTypeScriptTypes('class Entry extends Parent {\n' + body + '\n}'))(
+      Parent, {LaunchReason:{CONTINUATION:3}, LastExitReason:{}},
+      {setOrCreate:(key,value) => flags.set(key,value)}, createVault(io, {}).consumeVaultRequest, () => {});
+  for (const launchReason of [2, 11]) {
+    const preloaded = new Entry();
+    preloaded.onCreate({}, {launchReason, lastExitReason:0});
+    assert.equal(preloaded.requestAtStartup, '');
+    assert.equal(io.used, false);
+  }
+  const restarted = new Entry();
+  restarted.onCreate({parameters:{phoneVaultNonce:nonce}}, {launchReason:0, lastExitReason:0});
+  assert.equal(restarted.requestAtStartup, 'p:0');
+  assert.equal(restarted.allowEarlyPhoneRestore, false);
+  assert.equal(io.used, true);
+});

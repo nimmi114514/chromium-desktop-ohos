@@ -106,7 +106,8 @@ test('settings have destinations and the UI and native site permission lists agr
     if (key === 'darkWeb') {
       assert.ok(!categories.includes("'darkWeb'"));
       assert.match(ui, /\['主题', '工具栏中的快捷方式'\]/);
-      assert.match(ui, /name === DEVELOPER_OPTIONS && this\.developerEnabled\) \{\s*PreferenceGroup\(\) \{\s*this\.siteCategory\(\['darkWeb'\]\)/);
+      assert.match(ui, /PreferenceSwitch\(\{ label: DARK_WEB_TOGGLE, isOn: this\.showDarkWeb/);
+      assert.doesNotMatch(ui, /this\.siteCategory\(\['darkWeb'\]\)/);
     } else { assert.ok(categories.includes("'" + key + "'"), key); }
   }
   assert.equal(model.privacyPages.length, new Set(model.privacyPages).size);

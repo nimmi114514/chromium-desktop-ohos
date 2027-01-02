@@ -6,6 +6,7 @@
     "versionName": "1.1.4",
     "icon": "$media:phone_launcher",
     "label": "$string:phone_app_name",
-    "configuration": "$profile:configuration"
+    "configuration": "$profile:configuration",
+    "appPreloadPhase": "windowStageCreated"
   }
 }

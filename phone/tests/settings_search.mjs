@@ -8,7 +8,7 @@ const moduleURL = source => 'data:text/javascript,' + encodeURIComponent(stripTy
 const securityURL = moduleURL(read('../ets/PhoneSecurityModel.ets'));
 const security = await import(securityURL);
 const { searchSettings, rememberSetting, advancedSettings, basicSettings, SITE_SEARCH_TOGGLE,
-  DEVELOPER_OPTIONS } = await import(moduleURL(
+  DARK_WEB_TOGGLE, DARK_WEB_LABEL, DARK_WEB_EXCEPTIONS, showDarkWebOptions, DEVELOPER_OPTIONS } = await import(moduleURL(
   read('../ets/PhoneSettingsSearch.ets').replaceAll("'./PhoneSecurityModel'", JSON.stringify(securityURL))));
 const ui = read('../ets/PhoneBrowser.ets');
 const setting = key => ({ key, enabled: true, editable: true });
@@ -70,6 +70,7 @@ test('child preferences are searchable by their label and description and open t
     assert.ok(matches(query).some(row => row.title === title && row.page === page), query);
   }
   for (const [key, label] of security.siteLabels) {
+    if (key === 'darkWeb') { continue; }
     assert.ok(matches(label, { developerEnabled: true }).some(row => row.page === 'site/' + key && row.title === label), key);
   }
 });
@@ -124,7 +125,8 @@ test('each site and privacy group has stable, distinct destinations and the UI i
 
 function searchPage(width) {
   const methods = ['openSettingsSearch', 'closeSettingsSearch', 'openSettingsResult', 'selectSettingsCategory',
-    'changeSiteSearch', 'openPreference', 'settingsListScroller', 'pushSetting', 'currentSettingsPage', 'navigateBack',
+    'changeSiteSearch', 'openPreference', 'darkWebVisible', 'darkWebSetting', 'darkWebExceptionsVisible',
+    'changeDarkWeb', 'settingsListScroller', 'pushSetting', 'currentSettingsPage', 'navigateBack',
     'consumeSettingsBack', 'isLanguagePicker', 'extraPage', 'advancedDeletion'].map(name => {
     const start = ui.indexOf('  private ' + name + '(');
     const end = ui.indexOf('\n  }', start);
@@ -134,9 +136,9 @@ function searchPage(width) {
   const spring = {};
   class DeviceUserAuthAdapter { checkScreenLockAvailable(done) { done(true); } }
   const Page = Function('splitSettings', 'settingsPageSpring', 'DeviceUserAuthAdapter',
-    'DEVELOPER_OPTIONS', stripTypeScriptTypes('class Page {\n' +
+    'showDarkWebOptions', 'DEVELOPER_OPTIONS', stripTypeScriptTypes('class Page {\n' +
     methods.join('\n') + '\n}') + '\nreturn Page;')(w => w >= 840, spring, DeviceUserAuthAdapter,
-    DEVELOPER_OPTIONS);
+    showDarkWebOptions, DEVELOPER_OPTIONS);
   const stack = [];
   const messages = [];
   const animations = [];
@@ -522,35 +524,55 @@ test('leaving Developer options invalidates a pending multiprocess confirmation'
   assert.equal(dialogs.length, 0);
 });
 
-test('locked developer options hide the page, descriptions, exceptions and stale recent results', () => {
-  const enabled = {...state, developerEnabled: true};
-  const saved = rememberSetting(rememberSetting('[]', 'site/darkWeb', '自动调暗网站'), DEVELOPER_OPTIONS, DEVELOPER_OPTIONS);
-  assert.deepEqual(searchSettings('', state, saved), []);
-  assert.equal(searchSettings('', enabled, saved)[0].items.length, 2);
+test('web theme search follows the developer switch, scheme, native permission and recent entries', () => {
+  const saved = JSON.stringify(['site/darkWeb\n自动调暗网站', 'site/darkWeb\n强制网页深色模式']);
   assert.deepEqual(matches('developer'), []);
-  assert.equal(matches('developer', enabled)[0].page, DEVELOPER_OPTIONS);
-  for (const query of ['强制网页深色模式', '自动调暗网站', '强制深色模式', '随 Chromium 的深色主题开启',
-    '浅色网页转换为深色', '指定网站保留原有配色', '添加网站例外情况']) {
-    const sites = [{...setting('darkWeb'), canAdd: true}];
-    assert.ok(!matches(query, {sites}).some(item => item.page === 'site/darkWeb'));
-    assert.ok(matches(query, {sites, developerEnabled:true}).some(item => item.page === 'site/darkWeb'), query);
+  assert.equal(matches('自动调暗网站', {developerEnabled:true})[0].title, DARK_WEB_TOGGLE);
+  for (const developerEnabled of [false, true]) {
+    for (const showDarkWeb of [false, true]) {
+      for (const colorScheme of ['', 'system', 'dark', 'light']) {
+        const options = {developerEnabled, showDarkWeb, colorScheme};
+        const visible = developerEnabled && showDarkWeb && ['system','dark'].includes(colorScheme);
+        const sites = [{...setting('darkWeb'), canAdd:true}];
+        assert.equal(matches(DARK_WEB_TOGGLE, options).length, Number(developerEnabled));
+        assert.equal(matches(DARK_WEB_LABEL, options).length, Number(visible));
+        assert.equal(matches(DARK_WEB_EXCEPTIONS, {...options, sites}).length, Number(visible));
+        assert.deepEqual(matches(DARK_WEB_EXCEPTIONS, options), []);
+        const recent = searchSettings('', {...state,...options}, saved).flatMap(group => group.items);
+        assert.deepEqual(recent.map(row => [row.title,row.page]), visible ? [[DARK_WEB_LABEL,'主题']] : []);
+      }
+    }
   }
-  const groups = searchSettings('自动调暗网站', enabled);
-  assert.ok(matches('添加网站例外情况').some(item => item.page === '第三方 Cookie'));
-  assert.deepEqual(groups.map(g => g.heading), [DEVELOPER_OPTIONS]);
-  assert.equal(groups[0].items[0].page, 'site/darkWeb');
-  assert.equal(groups[0].items[0].title, '强制网页深色模式');
-  assert.doesNotMatch(ui.slice(ui.indexOf('  sitePreferences(category:'), ui.indexOf('  preferenceDetail(name:')), /darkWeb/);
 });
 
-test('the renamed dark mode keeps old recent results, the activation condition and site exceptions', () => {
-  const title = '强制网页深色模式';
-  const page = 'site/darkWeb';
-  const saved = JSON.stringify([page + '\n自动调暗网站', page + '\n' + title]);
-  const recent = searchSettings('', {...state, developerEnabled:true}, saved);
-  assert.deepEqual(recent[0].items.map(row => row.title), [title]);
-  assert.deepEqual(searchSettings('', state, saved), []);
-  assert.equal(matches('强制深色模式', {developerEnabled:true})[0].title, title);
+test('theme changes never rewrite the native choice or site exceptions', () => {
+  assert.match(ui, /PersistentStorage.persistProp\('phoneShowDarkWeb', false\)/);
+  const theme = ui.split("} else if (name === '主题') {")[1].split("} else if (name === '无障碍')")[0];
+  assert.deepEqual([...theme.matchAll(/browserColorScheme === '(\w+)' && this.darkWebVisible\(\)/g)]
+    .map(match => match[1]), ['system', 'dark']);
+  assert.doesNotMatch(theme, /send\('siteSettings'/);
+  for (const width of [390,900]) {
+    const {page,messages} = searchPage(width);
+    Object.assign(page, {developerEnabled:true,showDarkWeb:true,browserColorScheme:'system',siteSettings:[]});
+    page.changeDarkWeb(true);
+    const item = {...setting('darkWeb'), editable:false};
+    page.siteSettings = [item];
+    page.changeDarkWeb(false);
+    item.editable = true;
+    page.changeDarkWeb(true);
+    page.browserColorScheme = 'light';
+    page.changeDarkWeb(false);
+    page.browserColorScheme = 'dark';
+    page.showDarkWeb = false;
+    page.changeDarkWeb(false);
+    assert.deepEqual(messages, []);
+    page.showDarkWeb = true;
+    page.changeDarkWeb(false);
+    item.enabled = false;
+    page.browserColorScheme = 'system';
+    page.changeDarkWeb(true);
+    assert.deepEqual(messages, [['siteSettings','{"darkWeb":false}'], ['siteSettings','{"darkWeb":true}']]);
+  }
   assert.equal(security.siteSummary(setting('darkWeb')), '随 Chromium 的深色主题开启');
   assert.equal(security.siteSummary({...setting('darkWeb'), enabled:false}), '已关闭');
   assert.match(security.siteDescriptions.get('darkWeb').detail, /Chromium 使用深色主题时.*浅色网页转换为深色/);
@@ -701,10 +723,14 @@ test('developer options only configure site search and the search engine page re
     page.developerEnabled = true;
     page.openPreference(DEVELOPER_OPTIONS);
     page.openPreference('site/darkWeb');
-    assert.deepEqual(stack, [DEVELOPER_OPTIONS, 'site/darkWeb']);
-    assert.deepEqual(messages, [['siteSettings'], ['engines'], ['siteSettings', '{"rulesFor":"darkWeb"}']]);
+    assert.deepEqual(stack, [DEVELOPER_OPTIONS]);
+    Object.assign(page, {showDarkWeb:true, browserColorScheme:'dark', siteSettings:[{...setting('darkWeb'),canAdd:true}]});
+    page.openPreference('主题');
+    page.openPreference('site/darkWeb');
+    assert.deepEqual(stack, [DEVELOPER_OPTIONS, '主题', 'site/darkWeb']);
+    assert.deepEqual(messages, [['engines'], ['siteSettings'], ['siteSettings', '{"rulesFor":"darkWeb"}']]);
     page.navigateBack();
-    assert.equal(stack.at(-1), DEVELOPER_OPTIONS);
+    assert.equal(stack.at(-1), '主题');
     for (const siteSearchEnabled of [false, true]) {
       const settings = searchPage(width);
       Object.assign(settings.page, {siteSearchEnabled, siteSearchConfigured:!siteSearchEnabled});

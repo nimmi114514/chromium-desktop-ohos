@@ -6,6 +6,14 @@ import { dataTypes, cookieChoices, cookieDetails, secureDnsDescription, httpsSum
 export const toolbarActions: string[] = ['打开新的标签页', '分享此页', '添加到书签', '翻译'];
 export const basicSettings: string[] = ['搜索引擎', '地址栏', '隐私与安全', '安全检查', '默认浏览器', '自动填充和密码'];
 export const DEVELOPER_OPTIONS = 'Developer options';
+export const DARK_WEB_TOGGLE = '在主题设置中显示网页深色选项';
+export const DARK_WEB_LABEL = '尽可能对网站应用深色主题';
+export const DARK_WEB_EXCEPTIONS = '网页深色主题例外情况';
+
+export function showDarkWebOptions(developer: boolean, show: boolean, scheme: string): boolean {
+  return developer && show && (scheme === 'system' || scheme === 'dark');
+}
+
 export const MULTIPROCESS_TOGGLE = '多进程模式';
 export const SITE_SEARCH_TOGGLE = '手动添加搜索引擎';
 
@@ -31,6 +39,8 @@ export interface SettingsGroup {
 // custom URLs, site exceptions, form values or the user's browsing history.
 export interface SettingsSearchState {
   developerEnabled?: boolean;
+  showDarkWeb?: boolean;
+  colorScheme?: string;
   showMultiprocess?: boolean;
   siteSearchEnabled?: boolean;
   hasRecentEngines?: boolean;
@@ -234,14 +244,12 @@ function siteSettings(index: SettingsIndex, state: SettingsSearchState): void {
   index.link(parent, '缩放');
   index.link(parent, '已存储的数据');
   state.sites.forEach((site: SiteSetting) => {
-    if (site.key === 'darkWeb' && !state.developerEnabled) { return; }
-    const parent = site.key === 'darkWeb' ? DEVELOPER_OPTIONS : '网站设置';
+    if (site.key === 'darkWeb') { return; }
     const title = siteLabels.get(site.key);
     if (!title) { return; }
     const page = 'site/' + site.key;
     const choices = siteDescriptions.get(site.key);
-    index.add(parent, title, siteSummary(site), page,
-      site.key === 'darkWeb' ? ['自动调暗网站', '强制深色模式'] : []);
+    index.add(parent, title, siteSummary(site), page);
     if (choices) {
       index.add(parent, choices.allow, choices.detail, page);
       if (choices.block) { index.add(parent, choices.block, '', page); }
@@ -272,8 +280,9 @@ function recentKeys(saved: string): string[] {
       keys.every((key: string) => typeof key === 'string' && key.includes('\n'))) {
       // Saved results use the displayed title as part of their key.
       const renamed = keys.map((key: string) => {
-        if (key === settingsKey('site/darkWeb', '自动调暗网站')) {
-          return settingsKey('site/darkWeb', siteLabels.get('darkWeb')!);
+        if (key === settingsKey('site/darkWeb', '自动调暗网站') ||
+            key === settingsKey('site/darkWeb', siteLabels.get('darkWeb')!)) {
+          return settingsKey('主题', DARK_WEB_LABEL);
         }
         return key;
       });
@@ -296,6 +305,8 @@ export function searchSettings(query: string, state: SettingsSearchState, saved:
   const index = new SettingsIndex(query.trim(), recent);
   accountSettings(index, state);
   if (state.developerEnabled) {
+    index.add(DEVELOPER_OPTIONS, DARK_WEB_TOGGLE, '', DEVELOPER_OPTIONS,
+      ['强制网页深色模式', '自动调暗网站', '强制深色模式']);
     index.add(DEVELOPER_OPTIONS, SITE_SEARCH_TOGGLE);
     if (state.showMultiprocess) { index.add(DEVELOPER_OPTIONS, MULTIPROCESS_TOGGLE); }
   }
@@ -328,6 +339,12 @@ export function searchSettings(query: string, state: SettingsSearchState, saved:
   index.rows('工具栏中的快捷方式', toolbarActions);
   index.add('主题', '系统默认设置', '在设备开启深色主题时启用深色主题');
   index.rows('主题', ['浅色', '深色']);
+  if (showDarkWebOptions(!!state.developerEnabled, !!state.showDarkWeb, state.colorScheme || '')) {
+    index.add('主题', DARK_WEB_LABEL, '', '主题', ['强制网页深色模式', '自动调暗网站', '强制深色模式']);
+    if (state.sites.some((site: SiteSetting) => site.key === 'darkWeb' && site.canAdd)) {
+      index.add('主题', DARK_WEB_EXCEPTIONS, '', 'site/darkWeb', ['添加网站例外情况', '保留网页原有配色']);
+    }
+  }
   index.add('无障碍', '默认缩放设置', '在您访问的所有网站上放大或缩小文字和图片');
   index.add('无障碍', '显示缩放选项', '在主菜单中显示缩放选项');
   if (state.preferences.some((item: SiteSetting) => item.key === 'forceZoom')) {

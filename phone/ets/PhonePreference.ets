@@ -188,6 +188,28 @@ export struct PreferenceSwitch {
 }
 
 @Component
+export struct PreferenceCheckbox {
+  @Consume('phoneColors') colors: PhoneColors;
+  @Prop label: string;
+  @Prop checked: boolean = false;
+  @Prop available: boolean = true;
+  change: (checked: boolean) => void = () => {};
+
+  build() {
+    Row({ space: 16 }) {
+      Checkbox().select(this.checked).selectedColor(this.colors.accent).width(20).height(20)
+        .shape(CheckBoxShape.ROUNDED_SQUARE)
+        .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
+      Text(this.label).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 56, right: 20, top: 10, bottom: 10 })
+      .enabled(this.available).focusable(true).accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.CHECKBOX).accessibilityText(this.label)
+      .accessibilityChecked(this.checked)
+      .onClick(() => { if (this.available) { this.change(!this.checked); } })
+  }
+}
+
+@Component
 export struct PreferenceRow {
   @Consume('phoneColors') colors: PhoneColors;
   @Prop label: string;
