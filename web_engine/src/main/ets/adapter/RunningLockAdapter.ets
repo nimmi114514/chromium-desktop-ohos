@@ -40,6 +40,11 @@ const TAG: string = 'RunningLock';
 @injectable()
 export class RunningLockAdapter extends BaseAdapter {
   private ctxAdapter: ContextAdapter;
+  // Blink creates independent blockers for each video and Screen Wake Lock.
+  // WindowKit exposes a single boolean, not a counted lock.
+  private requests: number = 0;
+  private owner?: window.Window;
+  private updates: Promise<void> = Promise.resolve();
 
   constructor(@inject(ContextAdapter) ctxAdapter: ContextAdapter) {
     super();
@@ -48,29 +53,35 @@ export class RunningLockAdapter extends BaseAdapter {
 
   @LogMethod
   start() {
-    this.keepScreenOn(true);
+    this.requests++;
+    if (this.owner) {
+      return;
+    }
+    const target = this.ctxAdapter.getActiveProxy().getWindow();
+    if (target) {
+      this.owner = target;
+      this.setKeepScreenOn(target, true);
+    }
   }
 
   @LogMethod
   stop() {
-    this.keepScreenOn(false);
+    if (this.requests === 0 || --this.requests > 0) {
+      return;
+    }
+    // Focus can change during playback. Release the window we actually locked.
+    const target = this.owner;
+    this.owner = undefined;
+    if (target) {
+      this.setKeepScreenOn(target, false);
+    }
   }
 
-  private keepScreenOn(isKeepScreenOn: boolean) {
-    window.getLastWindow(this.ctxAdapter.getActiveContext()).then((data) => {
-      try {
-        data.setWindowKeepScreenOn(isKeepScreenOn, (err: BusinessError) => {
-          const errCode: number = err.code;
-          if (errCode) {
-            LogUtil.error(TAG, 'Failed to set the screen on. Cause: ' + JSON.stringify(err));
-            return;
-          }
-        });
-      } catch (exception) {
-        LogUtil.error(TAG, 'Failed to set the screen on. Cause: ' + JSON.stringify(exception));
-      }
-    }).catch((err: BusinessError) => {
-      LogUtil.error(TAG, 'Failed to obtain the top window. Cause: ' + JSON.stringify(err));
-    });
+  private setKeepScreenOn(target: window.Window, enabled: boolean): void {
+    // Serialize rapid play/pause transitions, including asynchronous failures.
+    this.updates = this.updates.then(() => target.setWindowKeepScreenOn(enabled))
+      .catch((err: BusinessError) => {
+        LogUtil.error(TAG, 'Failed to update screen wake lock: ' + err.code);
+      });
   }
 }
